@@ -77,31 +77,31 @@ afterEach(() => {
 });
 
 describe("native compaction adapters", () => {
-  test.each([
-    "gpt-6.2-astra",
-    "gpt-6.2-sol",
-  ])("compacts %s with reusable instructions before retained history", async (modelId) => {
-    let capturedBody: Record<string, unknown> = {};
-    globalThis.fetch = (async (_url: string | URL, init?: RequestInit) => {
-      capturedBody = JSON.parse(String(init?.body));
-      return new Response(JSON.stringify(currentCompactionPayload()));
-    }) as unknown as typeof fetch;
-    const result = await createOpenAINativeCompaction("test-key")({
-      model: resolveModel({ provider: "openai", modelId }),
-      systemPrompt: [{ label: "base", content: "Reusable instructions" }],
-      messages: [{ role: "user", content: "Continue", timestamp: 0 }],
-      compactionSummary: { type: "compaction", encrypted_content: "prior" },
-    });
-    expect(result.status).toBe("ok");
-    expect(capturedBody).toEqual({
-      model: modelId,
-      input: [
-        { type: "message", role: "developer", content: [{ type: "input_text", text: "Reusable instructions" }] },
-        { type: "compaction", encrypted_content: "prior" },
-        { type: "message", role: "user", content: [{ type: "input_text", text: "Continue" }] },
-      ],
-    });
-  });
+  test.each(["gpt-6.2-astra", "gpt-6.2-sol"])(
+    "compacts %s with reusable instructions before retained history",
+    async (modelId) => {
+      let capturedBody: Record<string, unknown> = {};
+      globalThis.fetch = (async (_url: string | URL, init?: RequestInit) => {
+        capturedBody = JSON.parse(String(init?.body));
+        return new Response(JSON.stringify(currentCompactionPayload()));
+      }) as unknown as typeof fetch;
+      const result = await createOpenAINativeCompaction("test-key")({
+        model: resolveModel({ provider: "openai", modelId }),
+        systemPrompt: [{ label: "base", content: "Reusable instructions" }],
+        messages: [{ role: "user", content: "Continue", timestamp: 0 }],
+        compactionSummary: { type: "compaction", encrypted_content: "prior" },
+      });
+      expect(result.status).toBe("ok");
+      expect(capturedBody).toEqual({
+        model: modelId,
+        input: [
+          { type: "message", role: "developer", content: [{ type: "input_text", text: "Reusable instructions" }] },
+          { type: "compaction", encrypted_content: "prior" },
+          { type: "message", role: "user", content: [{ type: "input_text", text: "Continue" }] },
+        ],
+      });
+    },
+  );
 
   test("OpenAI adapter posts to /responses/compact with auth header", async () => {
     let capturedUrl = "";
@@ -627,7 +627,7 @@ describe("native compaction adapters", () => {
 
     expect(capturedUrl).toBe("https://api.anthropic.com/v1/messages");
     expect(capturedHeaders["x-api-key"]).toBe("sk-ant");
-    expect(capturedHeaders["anthropic-version"]).toBe("2023-06-01");
+    expect(capturedHeaders["anthropic-version"]).toBe("2026-10-21");
     expect(capturedHeaders["anthropic-beta"]).toBe("compact-2026-01-12");
     expect(capturedBody.model).toBe(TEST_ANTHROPIC_MODEL_ID);
     expect(capturedBody.max_tokens).toBe(4096);
@@ -704,5 +704,23 @@ describe("native compaction adapters", () => {
       role: "user",
       content: [{ type: "text", text: "follow-up" }],
     });
+  });
+
+  test("Anthropic adapter throws non-unsupported failures with and without an error body", async () => {
+    const request = {
+      model: ANTHROPIC_MODEL,
+      systemPrompt: [],
+      messages: [{ role: "user" as const, content: "hello", timestamp: 1 }],
+    };
+    globalThis.fetch = mock(
+      async () => new Response("overloaded upstream", { status: 503 }),
+    ) as unknown as typeof fetch;
+    const withBody = await createAnthropicNativeCompaction("sk-ant")(request).catch((error: unknown) => error);
+    expect((withBody as Error).message).toStartWith("Anthropic native compaction failed (503) ");
+    expect((withBody as Error).message).toContain("overloaded upstream");
+
+    globalThis.fetch = mock(async () => new Response("", { status: 500 })) as unknown as typeof fetch;
+    const withoutBody = await createAnthropicNativeCompaction("sk-ant")(request).catch((error: unknown) => error);
+    expect((withoutBody as Error).message).toBe("Anthropic native compaction failed (500)");
   });
 });

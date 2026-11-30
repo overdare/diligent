@@ -341,7 +341,7 @@ describe("ThreadStore", () => {
 
     const toolItem = store.getItems().find((item) => item.kind === "tool_result");
     expect(toolItem).toBeDefined();
-    if (!toolItem || toolItem.kind !== "tool_result") throw new Error("Expected tool_result item");
+    if (toolItem?.kind !== "tool_result") throw new Error("Expected tool_result item");
 
     const readHeader = stripAnsi(toolItem.header);
     expect(readHeader).toBe("⏺ read");
@@ -368,7 +368,7 @@ describe("ThreadStore", () => {
 
     const toolItem = store.getItems().find((item) => item.kind === "tool_result");
     expect(toolItem).toBeDefined();
-    if (!toolItem || toolItem.kind !== "tool_result") throw new Error("Expected tool_result item");
+    if (toolItem?.kind !== "tool_result") throw new Error("Expected tool_result item");
 
     expect(stripAnsi(toolItem.header)).toContain("bash - pwd");
     expect(toolItem.summaryLine).toBe("⎿  Command completed");
@@ -396,7 +396,7 @@ describe("ThreadStore", () => {
 
     const toolItem = store.getItems().find((item) => item.kind === "tool_result");
     expect(toolItem).toBeDefined();
-    if (!toolItem || toolItem.kind !== "tool_result") throw new Error("Expected tool_result item");
+    if (toolItem?.kind !== "tool_result") throw new Error("Expected tool_result item");
 
     const header = stripAnsi(toolItem.header);
     expect(header).toContain("✗ bash - exit 1");
@@ -424,7 +424,7 @@ describe("ThreadStore", () => {
 
     const toolItem = store.getItems().find((item) => item.kind === "tool_result");
     expect(toolItem).toBeDefined();
-    if (!toolItem || toolItem.kind !== "tool_result") throw new Error("Expected tool_result item");
+    if (toolItem?.kind !== "tool_result") throw new Error("Expected tool_result item");
 
     const header = stripAnsi(toolItem.header);
     expect(header).toContain("read - README.md");
@@ -567,5 +567,21 @@ describe("ThreadStore", () => {
     store.handleEvent({ type: "tool_start", toolCallId: "wait_1", toolName: "wait", input: { ids: ["child-abc"] } });
     const lines = renderTranscript(store, 100).map(stripAnsi);
     expect(lines.some((line) => line.includes("Waiting for Holly"))).toBe(true);
+  });
+
+  test("compaction_end commits rounded-k token summary with optional summary prefix", () => {
+    const store = new ThreadStore({ requestRender: () => {} });
+    store.handleEvent({ type: "compaction_start" } as never);
+    store.handleEvent({ type: "compaction_end", tokensBefore: 1500, tokensAfter: 499, summary: "  trimmed  " });
+    store.handleEvent({ type: "compaction_start" } as never);
+    store.handleEvent({ type: "compaction_end", tokensBefore: 0, tokensAfter: 1499, summary: "   " });
+
+    const plain = store
+      .getItems()
+      .filter((item) => "kind" in item && item.kind === "plain")
+      .flatMap((item) => ("lines" in item ? item.lines : []))
+      .map(stripAnsi);
+    expect(plain).toContain("⏺ Compacted: trimmed, 2k → 0k tokens");
+    expect(plain).toContain("⏺ Compacted: 0k → 1k tokens");
   });
 });

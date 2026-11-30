@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { LocalImageLoader } from "@diligent/core/image-contract";
 import { getDefaultModelRef } from "@diligent/core/model-registry";
-import type { ImageGenerationFn, Model } from "@diligent/core/provider-contract";
+import type { ImageGenerationFn, Model, SystemSection } from "@diligent/core/provider-contract";
 import { ProviderManager } from "@diligent/core/provider-contract";
 import type { Tool, ToolOutputFileStore } from "@diligent/core/tool-contract";
 import { z } from "zod";
@@ -15,7 +15,7 @@ import { createYoloPermissionEngine } from "../../src/approval";
 import type { RuntimeConfig } from "../../src/config/runtime";
 import { toolOutputStore } from "../../src/infrastructure";
 
-import { writeKnowledge } from "../../src/knowledge/store";
+import { upsertMemory } from "../../src/memory/repository";
 import type { BundledToolProvider, BundledToolProviderContext } from "../../src/tools/bundled-provider";
 import { makeAssistant, makeStreamFn } from "../helpers/collab";
 
@@ -54,7 +54,7 @@ function makeRuntimeConfig(overrides?: Partial<RuntimeConfig>): RuntimeConfig {
     model,
     mode: "default",
     effort: "medium",
-    reminders: { planIntervalTurns: 0, knowledgeIntervalTurns: 0 },
+    reminders: { planIntervalTurns: 0, memoryIntervalTurns: 0 },
     systemPrompt: [{ label: "base", content: "test" }],
     streamFunction: () => {
       throw new Error("not implemented");
@@ -85,7 +85,7 @@ afterEach(async () => {
 });
 
 describe("createAppServerConfig", () => {
-  it("refreshes knowledge guidance from the mode-filtered catalog and propagates shared instructions to children", async () => {
+  it("refreshes memory guidance from the mode-filtered catalog and propagates shared instructions to children", async () => {
     const root = await mkdtemp(join(tmpdir(), "prompt-assembly-"));
     tempHomes.push(root);
     const observed: string[] = [];
@@ -96,7 +96,7 @@ describe("createAppServerConfig", () => {
       systemPrompt: [
         { label: "base", content: "Shared baseline" },
         shared,
-        { label: "knowledge_instruction", content: "Stale write instruction" },
+        { label: "memory_instruction", content: "Stale write instruction" },
       ],
       streamFunction: (model, context, options) => {
         observed.push(context.systemPrompt.map((section) => section.content).join("\n"));
@@ -112,9 +112,9 @@ describe("createAppServerConfig", () => {
       approve: async () => ({ decision: "once" }),
       ask: async () => null,
     });
-    const instruction = agent.systemPrompt.find((section) => section.label === "knowledge_instruction")?.content ?? "";
-    expect(instruction).toContain("search_knowledge");
-    expect(instruction).not.toContain("update_knowledge");
+    const instruction = agent.systemPrompt.find((section) => section.label === "memory_instruction")?.content ?? "";
+    expect(instruction).toContain("search_memory");
+    expect(instruction).not.toContain("update_memory");
     expect(instruction).not.toContain("Stale write instruction");
     const child = agent.registry!.spawn({
       prompt: "Inspect the requested files",
@@ -125,7 +125,7 @@ describe("createAppServerConfig", () => {
     expect(observed).toHaveLength(1);
     expect(observed[0]).toContain(shared.content);
     expect(observed[0]).toContain("Plan Mode");
-    expect(observed[0]).not.toContain("update_knowledge");
+    expect(observed[0]).not.toContain("update_memory");
   });
 
   it("produces a valid config from a minimal RuntimeConfig", () => {
@@ -143,7 +143,6 @@ describe("createAppServerConfig", () => {
     expect(config.modelConfig).toBeDefined();
     expect(config.modelConfig?.currentModel).toMatchObject({ provider: "anthropic", modelId: TEST_ANTHROPIC_MODEL_ID });
     expect(config.defaultEffort).toBe("medium");
-    expect(config.skillNames).toEqual([]);
   });
 
   it("propagates explicit plugin discovery through config and agent assembly", async () => {
@@ -236,21 +235,102 @@ describe("createAppServerConfig", () => {
     expect(config.defaultEffort).toBe("high");
   });
 
-  it("passes skill names for slash disambiguation", () => {
-    const runtimeConfig = makeRuntimeConfig({
-      skills: [
-        {
-          name: "tidy-plan",
-          description: "desc",
-          path: "/tmp/skills/tidy-plan/SKILL.md",
-          baseDir: "/tmp/skills/tidy-plan",
-          source: "project",
-          disableModelInvocation: false,
-        },
-      ],
-    });
-    const config = createAppServerConfig({ cwd: "/tmp/test", runtimeConfig });
-    expect(config.skillNames).toEqual(["tidy-plan"]);
+  it("gives a new thread the skills installed in its own cwd after the server started", async () => {
+    const originalHome = process.env.HOME;
+    const fakeHome = await mkdtemp(join(tmpdir(), "diligent-factory-home-"));
+    const startupCwd = await mkdtemp(join(tmpdir(), "diligent-factory-startup-"));
+    const threadCwd = await mkdtemp(join(tmpdir(), "diligent-factory-thread-"));
+    tempHomes.push(fakeHome, startupCwd, threadCwd);
+    process.env.HOME = fakeHome;
+
+    try {
+      const runtimeConfig = makeRuntimeConfig({ diligent: { tools: { codeMode: "off" } } });
+      const config = createAppServerConfig({ cwd: startupCwd, runtimeConfig });
+
+      const skillDir = join(threadCwd, ".diligent", "skills", "FunctionalAsset");
+      await mkdir(skillDir, { recursive: true });
+      await writeFile(
+        join(skillDir, "SKILL.md"),
+        ["---", "name: functional-asset", "description: Build functional assets", "---", "", "# Steps"].join("\n"),
+      );
+
+      const agent = await config.createAgent({
+        cwd: threadCwd,
+        mode: "default",
+        effort: "medium",
+        model: runtimeConfig.model,
+        approve: async () => ({ decision: "once" }),
+        ask: async () => null,
+      });
+      const skillsSection = agent.systemPrompt.find((section) => section.label === "skills")?.content ?? "";
+      const skillTool = agent.tools.find((tool) => tool.name === "skill");
+      const loaded = await skillTool?.execute(
+        { name: "functional-asset" },
+        { toolCallId: "tc", signal: new AbortController().signal, abort: () => {} },
+      );
+
+      expect(skillsSection).toContain("functional-asset");
+      expect(loaded?.output).toContain("# Steps");
+      expect(await config.getSkillNames?.(threadCwd)).toEqual(["functional-asset"]);
+      expect(await config.getSkillNames?.(startupCwd)).toEqual([]);
+    } finally {
+      if (originalHome === undefined) {
+        delete process.env.HOME;
+      } else {
+        process.env.HOME = originalHome;
+      }
+    }
+  });
+
+  it("keeps the skill catalog in place of the earlier catalog, or before the agent and instruction sections", async () => {
+    const originalHome = process.env.HOME;
+    const fakeHome = await mkdtemp(join(tmpdir(), "diligent-factory-home-"));
+    const cwd = await mkdtemp(join(tmpdir(), "diligent-factory-cwd-"));
+    tempHomes.push(fakeHome, cwd);
+    process.env.HOME = fakeHome;
+
+    try {
+      const skillDir = join(cwd, ".diligent", "skills", "tidy-plan");
+      await mkdir(skillDir, { recursive: true });
+      await writeFile(
+        join(skillDir, "SKILL.md"),
+        ["---", "name: tidy-plan", "description: Tidy a plan", "---", "", "# Steps"].join("\n"),
+      );
+      const promptLabels = new Set(["base", "skill_usage_guardrail", "skills", "agents", "instructions"]);
+      const labelsFor = async (systemPrompt: SystemSection[]) => {
+        const runtimeConfig = makeRuntimeConfig({ systemPrompt, diligent: { tools: { codeMode: "off" } } });
+        const agent = await createAppServerConfig({ cwd, runtimeConfig }).createAgent({
+          cwd,
+          mode: "default",
+          effort: "medium",
+          model: runtimeConfig.model,
+          approve: async () => ({ decision: "once" }),
+          ask: async () => null,
+        });
+        return agent.systemPrompt.map((section) => section.label).filter((label) => promptLabels.has(label));
+      };
+
+      expect(
+        await labelsFor([
+          { label: "base", content: "base" },
+          { label: "skill_usage_guardrail", content: "stale guardrail" },
+          { label: "skills", content: "stale catalog" },
+          { label: "agents", content: "agents" },
+        ]),
+      ).toEqual(["base", "skills", "agents"]);
+      expect(
+        await labelsFor([
+          { label: "base", content: "base" },
+          { label: "instructions", content: "instructions" },
+        ]),
+      ).toEqual(["base", "skills", "instructions"]);
+    } finally {
+      if (originalHome === undefined) {
+        delete process.env.HOME;
+      } else {
+        process.env.HOME = originalHome;
+      }
+    }
   });
 
   it("merges overrides for toImageUrl and openBrowser", () => {
@@ -573,7 +653,7 @@ describe("createAppServerConfig", () => {
     const hookCalls: string[] = [];
     let factoryCalls = 0;
     const runtimeConfig = makeRuntimeConfig({
-      reminders: { planIntervalTurns: 2, knowledgeIntervalTurns: 0 },
+      reminders: { planIntervalTurns: 2, memoryIntervalTurns: 0 },
       streamFunction: makeStreamFn([makeAssistant("one"), makeAssistant("two")]),
     });
     const bundledToolProviders: BundledToolProvider[] = [
@@ -605,11 +685,11 @@ describe("createAppServerConfig", () => {
     expect(hookCalls).toEqual(["product", "product"]);
   });
 
-  it("shows the model a knowledge reminder after the configured turns without update_knowledge", async () => {
+  it("shows the model a memory reminder after the configured turns without update_memory", async () => {
     const seenByModel: string[] = [];
     const stream = makeStreamFn([makeAssistant("one"), makeAssistant("two")]);
     const runtimeConfig = makeRuntimeConfig({
-      reminders: { planIntervalTurns: 0, knowledgeIntervalTurns: 1 },
+      reminders: { planIntervalTurns: 0, memoryIntervalTurns: 1 },
       streamFunction: (model, context, options) => {
         seenByModel.push(JSON.stringify(context.messages));
         return stream(model, context, options);
@@ -628,8 +708,8 @@ describe("createAppServerConfig", () => {
     await agent.prompt({ role: "user", content: "second", timestamp: Date.now() });
 
     expect(seenByModel).toHaveLength(2);
-    expect(seenByModel[0]).not.toContain("record it with update_knowledge");
-    expect(seenByModel[1]).toContain("record it with update_knowledge");
+    expect(seenByModel[0]).not.toContain("record it with update_memory");
+    expect(seenByModel[1]).toContain("record it with update_memory");
   });
 
   it("refreshes provider tools through the same mode, plugin and product filters", async () => {
@@ -658,7 +738,7 @@ describe("createAppServerConfig", () => {
       transformTools: (tools, { provider }) => {
         transformedProviders.push(provider);
         return tools.filter(
-          (tool) => tool.name !== "read" && !(provider === "chatgpt" && tool.name === "search_knowledge"),
+          (tool) => tool.name !== "read" && !(provider === "chatgpt" && tool.name === "search_memory"),
         );
       },
     });
@@ -673,7 +753,7 @@ describe("createAppServerConfig", () => {
     const agent = await config.createAgent(request);
     const previousTools = agent.tools;
     const prompt = agent.systemPrompt;
-    expect(prompt.find((section) => section.label === "knowledge_instruction")?.content).toContain("search_knowledge");
+    expect(prompt.find((section) => section.label === "memory_instruction")?.content).toContain("search_memory");
     const registry = agent.registry!;
     registry.restoreAgent("existing-child", "Child");
     const children = registry.getKnownAgents();
@@ -688,34 +768,31 @@ describe("createAppServerConfig", () => {
     expect(agent.tools.find((tool) => tool.name === "provider_tool")?.description).toBe("Tool for chatgpt");
     expect(previousTools.find((tool) => tool.name === "provider_tool")?.description).toBe("Tool for anthropic");
     expect(transformedProviders).toEqual(["anthropic", "chatgpt"]);
-    expect(agent.systemPrompt.filter((section) => section.label !== "knowledge_instruction")).toEqual(
-      prompt.filter((section) => section.label !== "knowledge_instruction"),
+    expect(agent.systemPrompt.filter((section) => section.label !== "memory_instruction")).toEqual(
+      prompt.filter((section) => section.label !== "memory_instruction"),
     );
-    expect(agent.systemPrompt.some((section) => section.label === "knowledge_instruction")).toBe(false);
+    expect(agent.systemPrompt.some((section) => section.label === "memory_instruction")).toBe(false);
     expect(agent.registry).toBe(registry);
     expect(registry.getKnownAgents()).toEqual(children);
   });
 
-  it("reads the latest persisted knowledge whenever it creates an agent", async () => {
-    const projectRoot = await mkdtemp(join(tmpdir(), "diligent-factory-knowledge-"));
+  it("reads the latest persisted memory whenever it creates an agent", async () => {
+    const projectRoot = await mkdtemp(join(tmpdir(), "diligent-factory-memory-"));
     tempHomes.push(projectRoot);
     const runtimeConfig = makeRuntimeConfig({
       systemPrompt: [
         { label: "base", content: "test" },
-        { label: "knowledge", content: "stale knowledge from startup" },
+        { label: "memory", content: "stale memory from startup" },
       ],
     });
     const config = createAppServerConfig({ cwd: projectRoot, runtimeConfig });
     const paths = await config.resolvePaths(projectRoot);
-    await writeKnowledge(paths.knowledge, [
-      {
-        id: "project.preference",
-        timestamp: "2026-07-12T00:00:00.000Z",
-        type: "preference",
-        content: "Use npm for package scripts.",
-        confidence: 0.8,
-      },
-    ]);
+    await upsertMemory(paths.memory, {
+      id: "package-scripts",
+      type: "feedback",
+      description: "Use npm for package scripts.",
+      content: "Use npm for package scripts.",
+    });
 
     const firstAgent = await config.createAgent({
       cwd: projectRoot,
@@ -726,15 +803,12 @@ describe("createAppServerConfig", () => {
       ask: async () => null,
     });
 
-    await writeKnowledge(paths.knowledge, [
-      {
-        id: "project.preference",
-        timestamp: "2026-07-12T00:01:00.000Z",
-        type: "preference",
-        content: "Use Bun for package scripts.",
-        confidence: 0.8,
-      },
-    ]);
+    await upsertMemory(paths.memory, {
+      id: "package-scripts",
+      type: "feedback",
+      description: "Use Bun for package scripts.",
+      content: "Use Bun for package scripts.",
+    });
     const nextSessionAgent = await config.createAgent({
       cwd: projectRoot,
       mode: "default",
@@ -744,43 +818,13 @@ describe("createAppServerConfig", () => {
       ask: async () => null,
     });
 
-    const firstKnowledge = firstAgent.systemPrompt.filter((section) => section.label === "knowledge");
-    const nextKnowledge = nextSessionAgent.systemPrompt.filter((section) => section.label === "knowledge");
-    expect(firstKnowledge).toHaveLength(1);
-    expect(firstKnowledge[0]?.content).toContain("Use npm for package scripts.");
-    expect(nextKnowledge).toHaveLength(1);
-    expect(nextKnowledge[0]?.content).toContain("Use Bun for package scripts.");
-    expect(nextKnowledge[0]?.content).not.toContain("stale knowledge from startup");
-  });
-
-  it("creates agents with readable knowledge when the store contains a corrupt line", async () => {
-    const projectRoot = await mkdtemp(join(tmpdir(), "diligent-factory-knowledge-"));
-    tempHomes.push(projectRoot);
-    const config = createAppServerConfig({
-      cwd: projectRoot,
-      runtimeConfig: makeRuntimeConfig({ systemPrompt: [{ label: "base", content: "test" }] }),
-    });
-    const paths = await config.resolvePaths(projectRoot);
-    const valid = {
-      id: "project.preference",
-      timestamp: "2026-07-12T00:00:00.000Z",
-      type: "preference",
-      content: "Use Bun for package scripts.",
-      confidence: 0.8,
-    };
-    await writeFile(join(paths.knowledge, "knowledge.jsonl"), `${JSON.stringify(valid)}\n{"id":"trunc\n`);
-
-    const agent = await config.createAgent({
-      cwd: projectRoot,
-      mode: "default",
-      effort: "medium",
-      model: { provider: "anthropic", modelId: TEST_ANTHROPIC_MODEL_ID },
-      approve: async () => ({ decision: "once" }),
-      ask: async () => null,
-    });
-
-    const knowledge = agent.systemPrompt.find((section) => section.label === "knowledge");
-    expect(knowledge?.content).toContain("Use Bun for package scripts.");
+    const firstMemory = firstAgent.systemPrompt.filter((section) => section.label === "memory");
+    const nextMemory = nextSessionAgent.systemPrompt.filter((section) => section.label === "memory");
+    expect(firstMemory).toHaveLength(1);
+    expect(firstMemory[0]?.content).toContain("Use npm for package scripts.");
+    expect(nextMemory).toHaveLength(1);
+    expect(nextMemory[0]?.content).toContain("Use Bun for package scripts.");
+    expect(nextMemory[0]?.content).not.toContain("stale memory from startup");
   });
 
   it("keeps collab registry parent tools aligned with execute mode filtering", async () => {
@@ -869,7 +913,6 @@ describe("reloadConfig", () => {
     try {
       const runtimeConfig = makeRuntimeConfig();
       const config = createAppServerConfig({ cwd: projectRoot, runtimeConfig });
-      expect(config.skillNames).toEqual([]);
 
       const skillDir = join(projectRoot, ".diligent", "skills", "my-skill");
       await mkdir(skillDir, { recursive: true });
@@ -884,7 +927,6 @@ describe("reloadConfig", () => {
       expect(result?.skills).toEqual([{ name: "my-skill", description: "A reloaded skill" }]);
       expect(runtimeConfig.discoveredSkills.map((skill) => skill.name)).toEqual(["my-skill"]);
       expect(runtimeConfig.skills.map((skill) => skill.name)).toEqual(["my-skill"]);
-      expect(config.skillNames).toEqual(["my-skill"]);
     } finally {
       if (originalHome === undefined) {
         delete process.env.HOME;
@@ -922,7 +964,6 @@ describe("reloadConfig", () => {
       expect(result?.skills).toEqual([]);
       expect(runtimeConfig.discoveredSkills.map((skill) => skill.name)).toEqual(["my-skill"]);
       expect(runtimeConfig.skills).toEqual([]);
-      expect(config.skillNames).toEqual([]);
     } finally {
       if (originalHome === undefined) {
         delete process.env.HOME;
@@ -946,7 +987,7 @@ describe("filterToolsByMode", () => {
       tool("mcp_run_tool"),
       tool("bash"),
       tool("write"),
-      tool("update_knowledge"),
+      tool("update_memory"),
     ]).map((entry) => entry.name);
 
     expect(filtered).toEqual(["read", "web_action", "catalog_search", "mcp_run_tool"]);

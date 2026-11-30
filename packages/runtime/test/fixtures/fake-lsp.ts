@@ -65,7 +65,9 @@ function publish(uri: string): void {
   const document = documents.get(uri);
   if (!document) return;
   const diagnostics = lines(uri).flatMap((text, line) => {
-    const severity = text.includes("ERROR") ? 1 : text.includes("WARN") ? 2 : undefined;
+    let severity: number | undefined;
+    if (text.includes("ERROR")) severity = 1;
+    else if (text.includes("WARN")) severity = 2;
     if (!severity) return [];
     return [
       {
@@ -115,7 +117,7 @@ connection.onRequest((method, params) => {
       return [...documents.keys()].flatMap((uri) =>
         lines(uri).flatMap((text, line) => {
           const name = text.match(/function (\w+)/)?.[1];
-          if (!name || !name.includes(p.query)) return [];
+          if (!name?.includes(p.query)) return [];
           return [
             {
               name,

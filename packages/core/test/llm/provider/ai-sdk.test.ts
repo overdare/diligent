@@ -253,7 +253,10 @@ describe("AI SDK stream bridge", () => {
       { type: "tool_call_start", id: "call-1", name: "read_file" },
       { type: "tool_call_delta", id: "call-1", delta: '{"path":"README.md"}' },
       { type: "tool_call_end", id: "call-1", name: "read_file", input: { path: "README.md" } },
-      { type: "usage", usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 2, cacheWriteTokens: 1 } },
+      {
+        type: "usage",
+        usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 2, cacheWriteTokens: 1, reasoningTokens: 2 },
+      },
       {
         type: "done",
         stopReason: "tool_use",
@@ -271,7 +274,7 @@ describe("AI SDK stream bridge", () => {
             },
           ],
           model: model,
-          usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 2, cacheWriteTokens: 1 },
+          usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 2, cacheWriteTokens: 1, reasoningTokens: 2 },
           stopReason: "tool_use",
           timestamp: expect.any(Number),
         },

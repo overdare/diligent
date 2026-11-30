@@ -2,6 +2,7 @@
 
 import { toSerializableError } from "@diligent/core/agent";
 import { resolveModel, sameModelRef } from "@diligent/core/model-registry";
+import { createLogger } from "@diligent/logging";
 import type { GoalController, GoalWorkScope } from "../goals/controller";
 import type { GoalToolHost } from "../goals/tools";
 import { runCombinedHooks } from "../hooks/runner";
@@ -36,6 +37,8 @@ const BUILTIN_COMMAND_NAMES = new Set([
   "reload",
   "skills",
 ]);
+
+const logger = createLogger({ scope: "runtime.app-server.turn" });
 
 interface GoalTurnOptions {
   goal: GoalController;
@@ -115,72 +118,85 @@ async function initializeTurnRuntime(
   }
 }
 
+/** Active skill names for slash disambiguation; a failed lookup sends the message as typed. */
+async function loadSlashSkillNames(ctx: ThreadHandlersContext, cwd: string): Promise<Set<string>> {
+  try {
+    return new Set(await ctx.getSkillNames(cwd));
+  } catch (error) {
+    logger.warn("skill_names.failed", {
+      message: "Skill names could not be loaded; slash message sent unchanged",
+      fields: { cwd },
+      error,
+    });
+    return new Set();
+  }
+}
+
 /**
  * Resolve the slash-skill invocation (if any), normalize attachments, and assemble the
  * user message object that will be passed to the session manager.
  */
-function prepareTurnMessage(
+async function prepareTurnMessage(
   ctx: ThreadHandlersContext,
   params: TurnStartParams,
   runtime: ThreadRuntime,
-): { userMessage: UserMessage; content: UserMessage["content"] } {
+): Promise<UserMessage> {
   const timestamp = Date.now();
-  const slashSkill = parseSlashSkillInvocation(params.message, new Set(ctx.getSkillNames()));
-  const messageForTurn = slashSkill
-    ? [
-        `The user invoked /${slashSkill.skillName}.`,
-        `Before any other action, call the "skill" tool with {"name":"${slashSkill.skillName}"}.`,
-        slashSkill.args
-          ? `After loading the skill, continue with this additional user instruction:\n${slashSkill.args}`
-          : "After loading the skill, continue with the user's request.",
-      ].join("\n\n")
-    : params.message;
+  let slashSkill: ReturnType<typeof parseSlashSkillInvocation> = null;
+  if (params.message.trimStart().startsWith("/")) {
+    slashSkill = parseSlashSkillInvocation(params.message, await loadSlashSkillNames(ctx, runtime.cwd));
+  }
+  let messageForTurn: string;
+  if (slashSkill) {
+    let followUpInstruction: string = "After loading the skill, continue with the user's request.";
+    if (slashSkill.args) {
+      followUpInstruction = `After loading the skill, continue with this additional user instruction:\n${slashSkill.args}`;
+    }
+    messageForTurn = [
+      `The user invoked /${slashSkill.skillName}.`,
+      `Before any other action, call the "skill" tool with {"name":"${slashSkill.skillName}"}.`,
+      followUpInstruction,
+    ].join("\n\n");
+  } else {
+    messageForTurn = params.message;
+  }
 
   const normalizedAttachments = params.attachments?.map((attachment) =>
     normalizeLocalImageAttachment(attachment, runtime.cwd),
   );
 
-  const content =
-    params.content && params.content.length > 0
-      ? params.content
-      : normalizedAttachments && normalizedAttachments.length > 0
-        ? [
-            ...((messageForTurn.trim().length > 0 ? [{ type: "text", text: messageForTurn }] : []) as Array<{
-              type: "text";
-              text: string;
-            }>),
-            ...normalizedAttachments,
-          ]
-        : messageForTurn;
+  let content: UserMessage["content"] = messageForTurn;
+  if (params.content && params.content.length > 0) {
+    content = params.content as UserMessage["content"];
+  } else if (normalizedAttachments && normalizedAttachments.length > 0) {
+    const textBlocks: Array<{ type: "text"; text: string }> = [];
+    if (messageForTurn.trim().length > 0) textBlocks.push({ type: "text", text: messageForTurn });
+    content = [...textBlocks, ...normalizedAttachments] as UserMessage["content"];
+  }
 
-  return {
-    userMessage: { role: "user" as const, content: content as UserMessage["content"], timestamp },
-    content: content as UserMessage["content"],
-  };
+  return { role: "user", content, timestamp };
 }
-
-type HookOutcome = { blocked: true } | { blocked: false; userMessage: UserMessage };
 
 /**
  * Collect and run UserPromptSubmit hooks (shell + plugin). If a hook blocks the prompt,
- * emit error/turn-end notifications and return blocked. If a hook supplies additional
+ * emit error/turn-end notifications and return null. If a hook supplies additional
  * context, prepend it to the user message and return the augmented message.
  */
 async function applyUserPromptHooks(
   ctx: ThreadHandlersContext,
   params: TurnStartParams,
   runtime: ThreadRuntime,
-  content: UserMessage["content"],
   userMessage: UserMessage,
   turnId: string,
   userMessageId: string,
-): Promise<HookOutcome> {
+): Promise<UserMessage | null> {
+  const { content } = userMessage;
   const shellHandlers = ctx.hooks?.UserPromptSubmit ?? [];
   const { onUserPromptSubmit: pluginHandlers } = await ctx.getPluginHooks(runtime.cwd);
-  if (runtime.currentTurnId !== turnId) return { blocked: true };
+  if (runtime.currentTurnId !== turnId) return null;
 
   if (shellHandlers.length === 0 && pluginHandlers.length === 0) {
-    return { blocked: false, userMessage };
+    return userMessage;
   }
 
   const hookInput = {
@@ -195,7 +211,7 @@ async function applyUserPromptHooks(
   };
 
   const hookResult = await runCombinedHooks(shellHandlers, pluginHandlers, hookInput, runtime.cwd);
-  if (runtime.currentTurnId !== turnId) return { blocked: true };
+  if (runtime.currentTurnId !== turnId) return null;
 
   if (hookResult.blocked) {
     runtime.turnWork = undefined;
@@ -208,7 +224,7 @@ async function applyUserPromptHooks(
         fatal: false,
       },
     });
-    if (runtime.currentTurnId !== null) return { blocked: true };
+    if (runtime.currentTurnId !== null) return null;
     await ctx.emit({
       method: DILIGENT_SERVER_NOTIFICATION_METHODS.TURN_COMPLETED,
       params: { threadId: runtime.id, turnId },
@@ -218,16 +234,16 @@ async function applyUserPromptHooks(
         method: DILIGENT_SERVER_NOTIFICATION_METHODS.THREAD_STATUS_CHANGED,
         params: { threadId: runtime.id, status: "idle" },
       });
-    return { blocked: true };
+    return null;
   }
 
   if (hookResult.additionalContext) {
     const originalText = typeof content === "string" ? content : params.message;
     const augmentedContent = `${hookResult.additionalContext}\n\n${originalText}`;
-    return { blocked: false, userMessage: { ...userMessage, content: augmentedContent as UserMessage["content"] } };
+    return { ...userMessage, content: augmentedContent as UserMessage["content"] };
   }
 
-  return { blocked: false, userMessage };
+  return userMessage;
 }
 
 export async function handleTurnStart(
@@ -258,6 +274,7 @@ export async function handleTurnStart(
       if (!consuming) runtime.goal?.wake();
     });
   };
+  // biome-ignore lint/plugin/no-tiny-function: eight checks must agree on what the current turn is
   const isCurrent = () => runtime.currentTurnId === turnId && !controller.signal.aborted;
   const createGoal: NonNullable<GoalToolHost["create"]> = async (input, signal) => {
     signal.throwIfAborted();
@@ -312,23 +329,23 @@ export async function handleTurnStart(
     if (goal) await goal.waitForChildren(controller.signal);
     if (!isCurrent()) return { accepted: true };
 
-    const { userMessage, content } = internal
-      ? {
-          userMessage: { role: "user" as const, content: params.message, timestamp: Date.now() },
-          content: params.message,
-        }
-      : prepareTurnMessage(ctx, params, runtime);
     const userItemId = generateEntryId();
-    const hookOutcome = internal
-      ? { blocked: false as const, userMessage }
-      : await applyUserPromptHooks(ctx, params, runtime, content, userMessage, turnId, userItemId);
-    if (hookOutcome.blocked || !isCurrent()) return { accepted: true };
+    let userMessage: UserMessage | null;
+    if (internal) {
+      userMessage = { role: "user", content: params.message, timestamp: Date.now() };
+    } else {
+      userMessage = await prepareTurnMessage(ctx, params, runtime);
+      if (!isCurrent()) return { accepted: true };
+      userMessage = await applyUserPromptHooks(ctx, params, runtime, userMessage, turnId, userItemId);
+    }
+    if (!userMessage || !isCurrent()) return { accepted: true };
     if (goal) {
       scope = (await goal.beginRun()) ?? undefined;
       if ((!scope && internal) || !isCurrent()) return { accepted: true };
       // An explicit user message is still handled if its goal just exhausted a limit.
       if (scope) {
         runtime.goalScope = scope;
+        // biome-ignore lint/plugin/no-tiny-function: listener identity: added and removed by reference
         const abort = () => controller.abort();
         scope.signal.addEventListener("abort", abort, { once: true });
         unlinkAbort = () => scope?.signal.removeEventListener("abort", abort);
@@ -352,13 +369,10 @@ export async function handleTurnStart(
               .map((block) => block.text)
               .join("\n");
             goal!.observe(scope!.identity, { id: event.itemId, kind: "answer", text });
-            hasActivity ||= event.message.content.some((block) =>
-              block.type === "text"
-                ? !!block.text.trim()
-                : block.type === "thinking"
-                  ? !!block.thinking.trim() || !!block.providerState
-                  : true,
-            );
+            hasActivity ||= event.message.content.some((block) => {
+              if (block.type === "text") return !!block.text.trim();
+              return block.type === "thinking" ? !!block.thinking.trim() || !!block.providerState : true;
+            });
           }
           if (event.type === "usage") scope!.recordUsage({ sessionId: runtime.id, coreTurnId, ...event.usage });
         });
@@ -366,20 +380,19 @@ export async function handleTurnStart(
     }
     if (!internal) runtime.goalCreation = creation;
 
-    const finalUserMessage = hookOutcome.userMessage;
     if (!internal)
       await ctx.emit({
         method: DILIGENT_SERVER_NOTIFICATION_METHODS.AGENT_EVENT,
         params: {
           threadId: runtime.id,
           turnId,
-          event: { type: "user_message", itemId: userItemId, message: finalUserMessage },
+          event: { type: "user_message", itemId: userItemId, message: userMessage },
           threadStatus: "busy",
         },
       });
     if (!isCurrent()) return { accepted: true, userMessageId: userItemId };
     const runPromise = runtime.manager
-      .runWithOutcome(finalUserMessage, {
+      .runWithOutcome(userMessage, {
         signal: controller.signal,
         userMessageId: userItemId,
         ...(internal ? { internal: { source: "goal" as const } } : { observationPrompt: params.message }),
@@ -396,9 +409,11 @@ export async function handleTurnStart(
       .consumeTurn(
         runtime,
         runPromise.catch((error: unknown) => {
-          outcome = controller.signal.aborted
-            ? { status: "interrupted" }
-            : { status: "failed", error: toSerializableError(error) };
+          if (controller.signal.aborted) {
+            outcome = { status: "interrupted" };
+          } else {
+            outcome = { status: "failed", error: toSerializableError(error) };
+          }
           throw error;
         }),
         turnId,
@@ -444,9 +459,11 @@ export async function handleTurnStart(
       });
     return { accepted: true, userMessageId: internal ? undefined : userItemId };
   } catch (error) {
-    outcome = controller.signal.aborted
-      ? { status: "interrupted" }
-      : { status: "failed", error: toSerializableError(error) };
+    if (controller.signal.aborted) {
+      outcome = { status: "interrupted" };
+    } else {
+      outcome = { status: "failed", error: toSerializableError(error) };
+    }
     if (isCurrent()) await ctx.consumeTurn(runtime, Promise.reject(error), turnId);
     throw error;
   } finally {
@@ -513,21 +530,14 @@ export async function handleTurnSteer(
   const normalizedAttachments = attachments?.map((attachment) =>
     normalizeLocalImageAttachment(attachment, runtime.cwd),
   );
-  const message =
-    normalizedAttachments && normalizedAttachments.length > 0
-      ? {
-          role: "user" as const,
-          content: [
-            ...(content.trim().length > 0 ? ([{ type: "text", text: content }] as const) : []),
-            ...normalizedAttachments,
-          ],
-          timestamp: Date.now(),
-        }
-      : {
-          role: "user" as const,
-          content,
-          timestamp: Date.now(),
-        };
+  let messageContent: UserMessage["content"] = content;
+  if (normalizedAttachments && normalizedAttachments.length > 0) {
+    messageContent = [
+      ...(content.trim().length > 0 ? ([{ type: "text", text: content }] as const) : []),
+      ...normalizedAttachments,
+    ];
+  }
+  const message = { role: "user" as const, content: messageContent, timestamp: Date.now() };
   const queuedSteerId = runtime.manager.steer(message, steerId);
   return { queued: true, steerId: queuedSteerId };
 }

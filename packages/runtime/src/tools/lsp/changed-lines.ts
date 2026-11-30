@@ -35,9 +35,13 @@ export function changedLineRanges(before: string, after: string): LineRange[] {
   if (oldMiddle.length === 0 && newMiddle.length === 0) return [];
 
   const marked = diffMarks(oldMiddle, newMiddle);
-  const lines = marked
-    ? [...marked].map((index) => index + prefix + 1)
-    : rangeOf(prefix + 1, Math.max(prefix + 1, prefix + newMiddle.length));
+  let lines: number[];
+  if (marked) {
+    lines = [...marked].map((index) => index + prefix + 1);
+  } else {
+    const end = Math.max(prefix + 1, prefix + newMiddle.length);
+    lines = Array.from({ length: end - prefix }, (_, index) => prefix + 1 + index);
+  }
   return toRanges(lines.filter((line) => line >= 1 && line <= b.length));
 }
 
@@ -103,10 +107,6 @@ function diffMarks(a: string[], b: string[]): Set<number> | undefined {
     marks.add(position);
   }
   return marks;
-}
-
-function rangeOf(start: number, end: number): number[] {
-  return Array.from({ length: end - start + 1 }, (_, index) => start + index);
 }
 
 function toRanges(lines: number[]): LineRange[] {

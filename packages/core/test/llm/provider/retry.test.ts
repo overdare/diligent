@@ -230,7 +230,9 @@ describe("withRetry", () => {
     await stream.result().catch(() => {});
 
     expect(callCount()).toBe(1);
-    expect(events.some((e) => e.type === "done")).toBe(true);
+    const done = events.find((e) => e.type === "done");
+    expect(done).toBeDefined();
+    expect(done && "retry" in done).toBe(false);
   });
 
   test("retries on retryable errors and eventually succeeds", async () => {
@@ -245,6 +247,7 @@ describe("withRetry", () => {
       retryCallbacks.push({ attempt, delayMs });
     });
 
+    const startedAt = Date.now();
     const stream = retried(testModel, testContext, testOptions);
     const events: ProviderEvent[] = [];
     for await (const event of stream) {
@@ -254,7 +257,11 @@ describe("withRetry", () => {
 
     expect(callCount()).toBe(3); // 2 failures + 1 success
     expect(retryCallbacks.length).toBe(2);
-    expect(events.some((e) => e.type === "done")).toBe(true);
+    const done = events.find((e) => e.type === "done");
+    if (done?.type !== "done") throw new Error("expected a done event");
+    // The successful attempt carries its attempt count, summed backoff, and start time.
+    expect(done.retry).toEqual({ attempts: 3, delayMs: 3, finalAttemptStartedAt: expect.any(Number) });
+    expect(done.retry!.finalAttemptStartedAt).toBeGreaterThanOrEqual(startedAt);
   });
 
   test("logs one structured attempt failure with provider diagnostics", async () => {

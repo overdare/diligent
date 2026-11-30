@@ -1,6 +1,6 @@
 // Debug-viewer local DTOs (D095/DV-01):
 // - Core-level concepts may be mirrored by convention.
-// - Runtime session/knowledge types are intentionally NOT imported.
+// - Runtime session/memory types are intentionally NOT imported.
 // - Duplicate only fields required by debug-viewer UX/parsing.
 
 // Content blocks (mirrors core/src/types.ts)
@@ -189,16 +189,15 @@ export type SessionEntry =
   | SteeringEntry
   | ErrorEntry;
 
-// Knowledge (D081)
-export interface KnowledgeEntry {
+// Memory: one `<id>.md` file per memory in the project memory directory
+export interface MemoryEntry {
   id: string;
-  timestamp: number;
-  sessionId: string;
-  type: "pattern" | "discovery" | "preference" | "correction" | "backlog";
+  name: string;
+  description: string;
+  type: "user" | "feedback" | "project" | "reference";
   content: string;
-  confidence: number;
-  supersedes?: string;
-  tags: string[];
+  modified: string;
+  sessionId?: string;
 }
 
 // Derived types

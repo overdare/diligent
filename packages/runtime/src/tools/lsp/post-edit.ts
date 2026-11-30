@@ -1,7 +1,7 @@
 // @summary Post-write language server sync and diagnostics note appended to successful edit/write/apply_patch results
 import type { Diagnostic } from "vscode-languageserver-protocol";
 import { changedLineRanges, intersectsRanges } from "./changed-lines";
-import { diagnosticSummary } from "./format";
+import { countLabel, diagnosticSummary } from "./format";
 import type { LspWorkspace } from "./workspace";
 
 /** One file a write tool changed. `after` is undefined when the file was deleted. */
@@ -63,6 +63,7 @@ export function createPostWriteHook(workspace: LspWorkspace, options: PostWriteH
       const deadline = AbortSignal.timeout(budgetMs);
       const signal = hookOptions?.signal ? AbortSignal.any([hookOptions.signal, deadline]) : deadline;
       const startedAt = Date.now();
+      // biome-ignore lint/plugin/no-tiny-function: one shared countdown bounds every file check and its baseline
       const remaining = () => Math.max(0, budgetMs - (Date.now() - startedAt));
       const reports = await Promise.all(
         files.map((file) => checkFile(workspace, file, signal, remaining).catch(() => undefined)),
@@ -104,10 +105,13 @@ async function checkFile(
   if (errors.length === 0) return undefined;
 
   const changed = file.before === undefined ? undefined : changedLineRanges(file.before, file.after);
-  const isEdited = (diagnostic: Diagnostic) =>
-    !changed || intersectsRanges(changed, diagnostic.range.start.line + 1, diagnostic.range.end.line + 1);
-  const edited = errors.filter(isEdited);
-  const elsewhere = errors.filter((diagnostic) => !isEdited(diagnostic));
+  const edited: Diagnostic[] = [];
+  const elsewhere: Diagnostic[] = [];
+  for (const diagnostic of errors) {
+    const inEdit =
+      !changed || intersectsRanges(changed, diagnostic.range.start.line + 1, diagnostic.range.end.line + 1);
+    (inEdit ? edited : elsewhere).push(diagnostic);
+  }
 
   let baseline: Diagnostic[] | undefined;
   if (elsewhere.length > 0 && file.before !== undefined) {
@@ -121,18 +125,14 @@ async function checkFile(
     }
   }
 
-  return {
-    server: spec.name,
-    path: file.path,
-    edited,
-    elsewhere: elsewhere.length,
-    newElsewhere: baseline
-      ? countNew(
-          elsewhere,
-          baseline.filter((d) => d.severity === ERROR_SEVERITY),
-        )
-      : undefined,
-  };
+  let newElsewhere: number | undefined;
+  if (baseline) {
+    newElsewhere = countNew(
+      elsewhere,
+      baseline.filter((d) => d.severity === ERROR_SEVERITY),
+    );
+  }
+  return { server: spec.name, path: file.path, edited, elsewhere: elsewhere.length, newElsewhere };
 }
 
 /** Errors in `current` not matched by an error with the same message, code and source in `baseline`. */
@@ -152,6 +152,7 @@ function countNew(current: Diagnostic[], baseline: Diagnostic[]): number {
   return added;
 }
 
+// biome-ignore lint/plugin/no-tiny-function: baseline and current errors must be keyed identically
 function diagnosticKey(diagnostic: Diagnostic): string {
   return JSON.stringify([diagnostic.message, diagnostic.code ?? null, diagnostic.source ?? null]);
 }
@@ -161,11 +162,11 @@ function formatReports(workspace: LspWorkspace, reports: FileReport[]): string |
   let listed = 0;
   for (const report of reports) {
     const parts: string[] = [];
-    if (report.edited.length > 0) parts.push(`${plural(report.edited.length, "error")} in edited lines`);
+    if (report.edited.length > 0) parts.push(`${countLabel(report.edited.length, "error")} in edited lines`);
     if (report.newElsewhere === undefined && report.elsewhere > 0) {
-      parts.push(`${plural(report.elsewhere, "error")} elsewhere (pre-existing errors not excluded)`);
+      parts.push(`${countLabel(report.elsewhere, "error")} elsewhere (pre-existing errors not excluded)`);
     } else if (report.newElsewhere) {
-      parts.push(`${plural(report.newElsewhere, "new error")} elsewhere`);
+      parts.push(`${countLabel(report.newElsewhere, "new error")} elsewhere`);
     }
     if (parts.length === 0) continue;
     const path = workspace.displayPath(report.path);
@@ -177,8 +178,4 @@ function formatReports(workspace: LspWorkspace, reports: FileReport[]): string |
     }
   }
   return lines.length > 0 ? lines.join("\n") : undefined;
-}
-
-function plural(count: number, noun: string): string {
-  return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }

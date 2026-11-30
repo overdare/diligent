@@ -14,11 +14,19 @@ let tmpRoot = "";
 const TEST_ANTHROPIC_MODEL_ID = "claude-sonnet-5";
 let originalStorageNamespace: string | undefined;
 
+// Assigning `undefined` to process.env stores the string "undefined" (Node semantics, Bun >= 1.4).
+function restoreHomeEnv(home: string | undefined, userProfile: string | undefined): void {
+  if (home === undefined) delete process.env.HOME;
+  else process.env.HOME = home;
+  if (userProfile === undefined) delete process.env.USERPROFILE;
+  else process.env.USERPROFILE = userProfile;
+}
+
 function makePaths(base: string): DiligentPaths {
   return {
     root: join(base, ".diligent"),
     sessions: join(base, ".diligent", "sessions"),
-    knowledge: join(base, ".diligent", "knowledge"),
+    memory: join(base, ".diligent", "memory"),
     skills: join(base, ".diligent", "skills"),
     images: join(base, ".diligent", "images"),
   };
@@ -55,29 +63,28 @@ describe("loadRuntimeConfig", () => {
       await writeFile(configPath, JSON.stringify({ provider }));
       expect((await loadRuntimeConfig(tmpRoot, paths)).reminders).toEqual({
         planIntervalTurns: 6,
-        knowledgeIntervalTurns: 0,
+        memoryIntervalTurns: 0,
       });
 
       await writeFile(
         configPath,
-        JSON.stringify({ provider, planReminderIntervalTurns: 0, knowledge: { nudgeInterval: 3 } }),
+        JSON.stringify({ provider, planReminderIntervalTurns: 0, memory: { nudgeInterval: 3 } }),
       );
       expect((await loadRuntimeConfig(tmpRoot, paths)).reminders).toEqual({
         planIntervalTurns: 0,
-        knowledgeIntervalTurns: 3,
+        memoryIntervalTurns: 3,
       });
 
       await writeFile(
         configPath,
-        JSON.stringify({ provider, planReminderIntervalTurns: 2, knowledge: { enabled: false, nudgeInterval: 3 } }),
+        JSON.stringify({ provider, planReminderIntervalTurns: 2, memory: { enabled: false, nudgeInterval: 3 } }),
       );
       expect((await loadRuntimeConfig(tmpRoot, paths)).reminders).toEqual({
         planIntervalTurns: 2,
-        knowledgeIntervalTurns: 0,
+        memoryIntervalTurns: 0,
       });
     } finally {
-      process.env.HOME = originalHome;
-      process.env.USERPROFILE = originalUserProfile;
+      restoreHomeEnv(originalHome, originalUserProfile);
     }
   });
 
@@ -132,7 +139,7 @@ describe("loadRuntimeConfig", () => {
     const paths = makePaths(tmpRoot);
     const isolatedHome = join(tmpRoot, ".isolated-home");
     await mkdir(paths.sessions, { recursive: true });
-    await mkdir(paths.knowledge, { recursive: true });
+    await mkdir(paths.memory, { recursive: true });
     await mkdir(paths.skills, { recursive: true });
     await mkdir(paths.images, { recursive: true });
     await mkdir(join(isolatedHome, ".diligent"), { recursive: true });
@@ -160,8 +167,7 @@ describe("loadRuntimeConfig", () => {
     try {
       config = await loadRuntimeConfig(tmpRoot, paths);
     } finally {
-      process.env.HOME = originalHome;
-      process.env.USERPROFILE = originalUserProfile;
+      restoreHomeEnv(originalHome, originalUserProfile);
     }
 
     expect(config.agents).toHaveLength(1);
@@ -180,7 +186,7 @@ describe("loadRuntimeConfig", () => {
     const paths = makePaths(tmpRoot);
     const isolatedHome = join(tmpRoot, ".isolated-home");
     await mkdir(paths.sessions, { recursive: true });
-    await mkdir(paths.knowledge, { recursive: true });
+    await mkdir(paths.memory, { recursive: true });
     await mkdir(paths.skills, { recursive: true });
     await mkdir(paths.images, { recursive: true });
     await mkdir(join(isolatedHome, ".diligent"), { recursive: true });
@@ -207,8 +213,7 @@ describe("loadRuntimeConfig", () => {
       expect(config.agentDefinitions.some((agent) => agent.name === "general")).toBe(true);
       expect(config.systemPrompt.some((section) => section.label === "agents")).toBe(false);
     } finally {
-      process.env.HOME = originalHome;
-      process.env.USERPROFILE = originalUserProfile;
+      restoreHomeEnv(originalHome, originalUserProfile);
     }
   });
 
@@ -217,7 +222,7 @@ describe("loadRuntimeConfig", () => {
     const paths = makePaths(tmpRoot);
     const isolatedHome = join(tmpRoot, ".isolated-home");
     await mkdir(paths.sessions, { recursive: true });
-    await mkdir(paths.knowledge, { recursive: true });
+    await mkdir(paths.memory, { recursive: true });
     await mkdir(paths.skills, { recursive: true });
     await mkdir(paths.images, { recursive: true });
     await mkdir(join(isolatedHome, ".diligent"), { recursive: true });
@@ -236,8 +241,7 @@ describe("loadRuntimeConfig", () => {
       expect(first.diligent.userId).toBe(stored);
       expect(stored).toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i);
     } finally {
-      process.env.HOME = originalHome;
-      process.env.USERPROFILE = originalUserProfile;
+      restoreHomeEnv(originalHome, originalUserProfile);
     }
   });
 
@@ -246,7 +250,7 @@ describe("loadRuntimeConfig", () => {
     const paths = makePaths(tmpRoot);
     const isolatedHome = join(tmpRoot, ".isolated-home");
     await mkdir(paths.sessions, { recursive: true });
-    await mkdir(paths.knowledge, { recursive: true });
+    await mkdir(paths.memory, { recursive: true });
     await mkdir(paths.skills, { recursive: true });
     await mkdir(paths.images, { recursive: true });
     await mkdir(join(isolatedHome, ".diligent"), { recursive: true });
@@ -263,8 +267,7 @@ describe("loadRuntimeConfig", () => {
       expect(config.diligent.userId).toBe("explicit-user");
       expect(await Bun.file(fallbackPath).exists()).toBe(false);
     } finally {
-      process.env.HOME = originalHome;
-      process.env.USERPROFILE = originalUserProfile;
+      restoreHomeEnv(originalHome, originalUserProfile);
     }
   });
 
@@ -275,13 +278,13 @@ describe("loadRuntimeConfig", () => {
     const brandedPaths: DiligentPaths = {
       root: join(tmpRoot, ".sample-host"),
       sessions: join(tmpRoot, ".sample-host", "sessions"),
-      knowledge: join(tmpRoot, ".sample-host", "knowledge"),
+      memory: join(tmpRoot, ".sample-host", "memory"),
       skills: join(tmpRoot, ".sample-host", "skills"),
       images: join(tmpRoot, ".sample-host", "images"),
     };
     const isolatedHome = join(tmpRoot, ".isolated-home");
     await mkdir(brandedPaths.sessions, { recursive: true });
-    await mkdir(brandedPaths.knowledge, { recursive: true });
+    await mkdir(brandedPaths.memory, { recursive: true });
     await mkdir(brandedPaths.skills, { recursive: true });
     await mkdir(brandedPaths.images, { recursive: true });
     await mkdir(join(isolatedHome, ".sample-host"), { recursive: true });
@@ -296,8 +299,7 @@ describe("loadRuntimeConfig", () => {
       expect(config.diligent.userId).toBe("sample-host-user");
       expect(config.authStore.mode).toBe("auto");
     } finally {
-      process.env.HOME = originalHome;
-      process.env.USERPROFILE = originalUserProfile;
+      restoreHomeEnv(originalHome, originalUserProfile);
     }
   });
 
@@ -306,7 +308,7 @@ describe("loadRuntimeConfig", () => {
     const paths = makePaths(tmpRoot);
     const isolatedHome = join(tmpRoot, ".isolated-home");
     await mkdir(paths.sessions, { recursive: true });
-    await mkdir(paths.knowledge, { recursive: true });
+    await mkdir(paths.memory, { recursive: true });
     await mkdir(paths.skills, { recursive: true });
     await mkdir(paths.images, { recursive: true });
     await mkdir(join(isolatedHome, ".diligent"), { recursive: true });
@@ -336,8 +338,7 @@ describe("loadRuntimeConfig", () => {
       expect(config.model?.provider).toBe("vertex");
       expect(config.model).toMatchObject(getDefaultModelRef("vertex"));
     } finally {
-      process.env.HOME = originalHome;
-      process.env.USERPROFILE = originalUserProfile;
+      restoreHomeEnv(originalHome, originalUserProfile);
     }
   });
 
@@ -346,7 +347,7 @@ describe("loadRuntimeConfig", () => {
     const paths = makePaths(tmpRoot);
     const isolatedHome = join(tmpRoot, ".isolated-home");
     await mkdir(paths.sessions, { recursive: true });
-    await mkdir(paths.knowledge, { recursive: true });
+    await mkdir(paths.memory, { recursive: true });
     await mkdir(paths.skills, { recursive: true });
     await mkdir(paths.images, { recursive: true });
     await mkdir(join(isolatedHome, ".diligent"), { recursive: true });
@@ -362,8 +363,7 @@ describe("loadRuntimeConfig", () => {
       expect(config.model?.provider).toBe("openai");
       expect(config.model).toMatchObject(getDefaultModelRef("openai"));
     } finally {
-      process.env.HOME = originalHome;
-      process.env.USERPROFILE = originalUserProfile;
+      restoreHomeEnv(originalHome, originalUserProfile);
     }
   });
 
@@ -372,7 +372,7 @@ describe("loadRuntimeConfig", () => {
     const paths = makePaths(tmpRoot);
     const isolatedHome = join(tmpRoot, ".isolated-home");
     await mkdir(paths.sessions, { recursive: true });
-    await mkdir(paths.knowledge, { recursive: true });
+    await mkdir(paths.memory, { recursive: true });
     await mkdir(paths.skills, { recursive: true });
     await mkdir(paths.images, { recursive: true });
     await mkdir(join(isolatedHome, ".diligent"), { recursive: true });
@@ -396,8 +396,7 @@ describe("loadRuntimeConfig", () => {
       expect(config.model?.provider).toBe("zai-coding-plan");
       expect(config.model).toMatchObject(getDefaultModelRef("zai-coding-plan"));
     } finally {
-      process.env.HOME = originalHome;
-      process.env.USERPROFILE = originalUserProfile;
+      restoreHomeEnv(originalHome, originalUserProfile);
     }
   });
 
@@ -406,7 +405,7 @@ describe("loadRuntimeConfig", () => {
     const paths = makePaths(tmpRoot);
     const isolatedHome = join(tmpRoot, ".isolated-home");
     await mkdir(paths.sessions, { recursive: true });
-    await mkdir(paths.knowledge, { recursive: true });
+    await mkdir(paths.memory, { recursive: true });
     await mkdir(paths.skills, { recursive: true });
     await mkdir(paths.images, { recursive: true });
     await mkdir(join(isolatedHome, ".diligent"), { recursive: true });
@@ -423,8 +422,7 @@ describe("loadRuntimeConfig", () => {
       const config = await loadRuntimeConfig(tmpRoot, paths);
       expect(config.authStore.mode).toBe("keyring");
     } finally {
-      process.env.HOME = originalHome;
-      process.env.USERPROFILE = originalUserProfile;
+      restoreHomeEnv(originalHome, originalUserProfile);
     }
   });
 
@@ -433,7 +431,7 @@ describe("loadRuntimeConfig", () => {
     const paths = makePaths(tmpRoot);
     const isolatedHome = join(tmpRoot, ".isolated-home");
     await mkdir(paths.sessions, { recursive: true });
-    await mkdir(paths.knowledge, { recursive: true });
+    await mkdir(paths.memory, { recursive: true });
     await mkdir(paths.skills, { recursive: true });
     await mkdir(paths.images, { recursive: true });
     await mkdir(join(isolatedHome, ".diligent"), { recursive: true });
@@ -480,8 +478,7 @@ describe("loadRuntimeConfig", () => {
       expect(config.providerManager.hasKeyFor("chatgpt")).toBe(false);
       expect(await Bun.file(authFile).exists()).toBe(false);
     } finally {
-      process.env.HOME = originalHome;
-      process.env.USERPROFILE = originalUserProfile;
+      restoreHomeEnv(originalHome, originalUserProfile);
       globalThis.fetch = originalFetch;
     }
   });
@@ -491,7 +488,7 @@ describe("loadRuntimeConfig", () => {
     const paths = makePaths(tmpRoot);
     const isolatedHome = join(tmpRoot, ".isolated-home");
     await mkdir(paths.sessions, { recursive: true });
-    await mkdir(paths.knowledge, { recursive: true });
+    await mkdir(paths.memory, { recursive: true });
     await mkdir(paths.skills, { recursive: true });
     await mkdir(paths.images, { recursive: true });
     await mkdir(join(isolatedHome, ".diligent"), { recursive: true });
@@ -514,8 +511,7 @@ describe("loadRuntimeConfig", () => {
       expect(config.skills).toEqual([]);
       expect(config.systemPrompt.some((section) => section.label === "skills")).toBe(false);
     } finally {
-      process.env.HOME = originalHome;
-      process.env.USERPROFILE = originalUserProfile;
+      restoreHomeEnv(originalHome, originalUserProfile);
     }
   });
 
@@ -524,7 +520,7 @@ describe("loadRuntimeConfig", () => {
     const paths = makePaths(tmpRoot);
     const isolatedHome = join(tmpRoot, ".isolated-home");
     await mkdir(paths.sessions, { recursive: true });
-    await mkdir(paths.knowledge, { recursive: true });
+    await mkdir(paths.memory, { recursive: true });
     await mkdir(paths.skills, { recursive: true });
     await mkdir(paths.images, { recursive: true });
     await mkdir(join(isolatedHome, ".diligent"), { recursive: true });
@@ -544,8 +540,7 @@ describe("loadRuntimeConfig", () => {
       expect(config.skills).toEqual([]);
       expect(config.configLayers.project?.skills?.enabled).toBe(false);
     } finally {
-      process.env.HOME = originalHome;
-      process.env.USERPROFILE = originalUserProfile;
+      restoreHomeEnv(originalHome, originalUserProfile);
     }
   });
 });

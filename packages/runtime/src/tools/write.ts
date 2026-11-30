@@ -15,11 +15,10 @@ const WriteParams = z.object({
 
 /** Content a write replaces, read only when a post-write hook needs it. */
 async function contentBeforeWrite(path: string, options: WriteToolOptions | undefined): Promise<string | undefined> {
-  return options?.postWrite
-    ? Bun.file(path)
-        .text()
-        .catch(() => undefined)
-    : undefined;
+  if (!options?.postWrite) return undefined;
+  return Bun.file(path)
+    .text()
+    .catch(() => undefined);
 }
 
 export function createWriteTool(

@@ -1,7 +1,7 @@
 // @summary Responses API SSE event state machine and handleResponsesAPIEvents for OpenAI-format providers
 import type { EventStream } from "../../../event-stream";
 import type { ContentBlock } from "../../../types";
-import type { Model, ProviderEvent, ProviderResult } from "../../types";
+import type { Model, ProviderEvent, ProviderExchange, ProviderResult } from "../../types";
 import { ProviderError, ProviderErrorType } from "../../types";
 import { OpenAIContentAccumulator } from "./content-accumulator";
 import { mapStopReason, mapUsage } from "./responses";
@@ -204,10 +204,10 @@ function reduceResponsesAPIEvent(
 
     case "reasoning_done": {
       const provider: "openai" | "chatgpt" = model.provider === "chatgpt" ? "chatgpt" : "openai";
-      const providerState =
-        event.itemId && event.encryptedContent
-          ? { provider, itemId: event.itemId, encryptedContent: event.encryptedContent }
-          : undefined;
+      let providerState: { provider: "openai" | "chatgpt"; itemId: string; encryptedContent: string } | undefined;
+      if (event.itemId && event.encryptedContent) {
+        providerState = { provider, itemId: event.itemId, encryptedContent: event.encryptedContent };
+      }
       return state.accumulator.flushThinking(event.summaryText, "prepend", providerState);
     }
 
@@ -327,20 +327,38 @@ function extractReasoningSummaryText(summary: unknown): string {
 /**
  * Process OpenAI Responses API SSE events from an async iterable.
  * Works for both SDK streams (openai.ts) and raw-parsed objects (chatgpt.ts).
+ * With `exchange`, pushes `exchange` snapshots at the first server event and at the first event
+ * showing generation started (an output item, content part, or any delta, including reasoning that
+ * stays encrypted until its item ends). `response.created` precedes prefill, so it is not generation.
  */
 export async function handleResponsesAPIEvents(
   iter: AsyncIterable<Record<string, unknown>>,
   stream: EventStream<ProviderEvent, ProviderResult>,
   model: Model,
   signal?: AbortSignal,
+  exchange?: Omit<ProviderExchange, "firstEventAt" | "firstTokenAt">,
 ): Promise<void> {
   const state = createResponsesAPIState();
   let terminalState: "success" | "error" | undefined;
+  const progress: ProviderExchange | undefined = exchange && { ...exchange };
 
   for await (const event of iter) {
     if (signal?.aborted) {
       state.accumulator.abort();
       break;
+    }
+    if (progress && progress.firstTokenAt === undefined) {
+      const now = Date.now();
+      const type = typeof event.type === "string" ? event.type : "";
+      const firstEvent = progress.firstEventAt === undefined;
+      const generating =
+        type === "response.output_item.added" ||
+        type === "response.content_part.added" ||
+        type === "response.reasoning_summary_part.added" ||
+        type.endsWith(".delta");
+      if (firstEvent) progress.firstEventAt = now;
+      if (generating) progress.firstTokenAt = now;
+      if (firstEvent || generating) stream.push({ type: "exchange", exchange: { ...progress } });
     }
     const decodedEvent = decodeResponsesAPIEvent(event);
     if (!decodedEvent) continue;

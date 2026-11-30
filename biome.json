@@ -1,5 +1,5 @@
 {
-  "$schema": "https://biomejs.dev/schemas/2.4.4/schema.json",
+  "$schema": "https://biomejs.dev/schemas/2.6.8/schema.json",
   "vcs": {
     "enabled": true,
     "clientKind": "git",
@@ -19,10 +19,22 @@
       "arrowParentheses": "always"
     }
   },
+  "markdown": {
+    "formatter": {
+      "enabled": false
+    }
+  },
+  "plugins": [
+    "./scripts/lint/no-multiline-ternary.grit",
+    {
+      "path": "./scripts/lint/no-tiny-function.grit",
+      "includes": ["**", "!**/test/**", "!**/*.test.ts", "!**/*.test.tsx", "!packages/e2e/**"]
+    }
+  ],
   "linter": {
     "enabled": true,
     "rules": {
-      "recommended": true,
+      "preset": "recommended",
       "complexity": {
         "noForEach": "off"
       },
@@ -34,7 +46,8 @@
       "style": {
         "noNonNullAssertion": "off",
         "useNodejsImportProtocol": "off",
-        "noParameterAssign": "off"
+        "noParameterAssign": "off",
+        "noNestedTernary": "error"
       },
       "suspicious": {
         "noExplicitAny": "warn",

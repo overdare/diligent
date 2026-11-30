@@ -63,6 +63,7 @@ import { shutdownLspManager } from "../tools/lsp";
 import { collectPluginHooks, type PluginDiscoveryMode } from "../tools/plugin-loader";
 import { ShellProcessRegistry } from "../tools/shell-processes";
 import type { UserInputRequest, UserInputResponse } from "../tools/user-input-types";
+import { defaultTerminalSpawner, type TerminalSpawner } from "../util/process";
 import type { ConfigReloadResult } from "./config-handlers";
 import type { ExperimentConfigManager } from "./experiment-handlers";
 import { resolveFilePreviewCwd } from "./file-handlers";
@@ -129,6 +130,8 @@ export interface DiligentAppServerConfig {
   cwd?: string;
   /** Assembly-owned plugin discovery behavior (default `global`). */
   pluginDiscovery?: PluginDiscoveryMode;
+  /** Optional host-owned PTY backend. Defaults to the built-in POSIX backend, when available. */
+  terminalSpawner?: TerminalSpawner;
   getInitializeResult?: () => Record<string, unknown> | Promise<Record<string, unknown>>;
   resolvePaths: (cwd: string) => Promise<DiligentPaths>;
   createAgent: (args: CreateAgentArgs) => RuntimeAgent | Promise<RuntimeAgent>;
@@ -156,8 +159,8 @@ export interface DiligentAppServerConfig {
   openBrowser?: (url: string) => void;
   /** Convert an absolute image path to a URL for web clients (omit if not needed) */
   toImageUrl?: (absPath: string) => string | undefined;
-  /** Loaded skill names for slash-command disambiguation in turn/start. */
-  skillNames?: string[];
+  /** Active skill names for a thread cwd, used for slash-command disambiguation in turn/start. */
+  getSkillNames?: (cwd: string) => Promise<string[]>;
   /** Default effort from config (defaults to "medium") */
   defaultEffort?: ThinkingEffort;
   /** Permission policy engine loaded from runtime config (yolo/rules). */
@@ -302,6 +305,7 @@ export class DiligentAppServer {
     if (!conn) return;
     for (const runtime of this.threads.values()) {
       if (runtime.goalCreation?.connectionId === connectionId) runtime.goalCreation = undefined;
+      runtime.shellProcesses?.closeTerminals(connectionId);
     }
     // A transport loss is not a user pause. Existing work and durable questions survive;
     // new automatic runs wait for a connection and are woken by connect().
@@ -412,10 +416,10 @@ export class DiligentAppServer {
       const result = await dispatchClientRequest(this.buildRequestDispatchContext(), connectionId, parsed.data);
       return JSONRPCResponseSchema.parse({ id: request.data.id, result });
     } catch (error) {
-      const code =
-        error instanceof Error && typeof (error as unknown as { code?: unknown }).code === "number"
-          ? (error as unknown as { code: number }).code
-          : -32000;
+      let code: number = -32000;
+      if (error instanceof Error && typeof (error as unknown as { code?: unknown }).code === "number") {
+        code = (error as unknown as { code: number }).code;
+      }
       const message = error instanceof Error ? error.message : String(error);
       return this.errorResponse(request.data.id, code, message);
     }
@@ -484,14 +488,18 @@ export class DiligentAppServer {
       for (const registry of wiredRegistries) registry.setCollabEventHandler(undefined);
       if (runtime.currentTurnId === turnId) {
         resetTurnRuntimeState(runtime);
-        if (terminal)
+        if (terminal) {
+          let method: "turn/completed" | "turn/interrupted";
+          if (terminal === "completed") {
+            method = DILIGENT_SERVER_NOTIFICATION_METHODS.TURN_COMPLETED;
+          } else {
+            method = DILIGENT_SERVER_NOTIFICATION_METHODS.TURN_INTERRUPTED;
+          }
           await this.emit({
-            method:
-              terminal === "completed"
-                ? DILIGENT_SERVER_NOTIFICATION_METHODS.TURN_COMPLETED
-                : DILIGENT_SERVER_NOTIFICATION_METHODS.TURN_INTERRUPTED,
+            method,
             params: { threadId: runtime.id, turnId },
           });
+        }
         // A client may already have started a replacement from the terminal notification.
         if (runtime.currentTurnId === null)
           await this.emit({
@@ -505,19 +513,19 @@ export class DiligentAppServer {
   private async emitFromAgentEvent(threadId: string, turnId: string, event: AgentEvent): Promise<void> {
     const runtime = this.threads.get(threadId);
     if (!runtime || runtime.currentTurnId !== turnId) return;
-    const outboundEvent =
-      event.type === "error"
-        ? {
-            ...event,
-            error: presentRuntimeError(event.error, {
-              provider: this.resolveRuntimeProvider(runtime),
-              operation: "agent_turn",
-              retrySafe: true,
-            }),
-          }
-        : event.type === "compaction_end"
-          ? { ...event, summary: "Compacted" }
-          : event;
+    let outboundEvent = event;
+    if (event.type === "error") {
+      outboundEvent = {
+        ...event,
+        error: presentRuntimeError(event.error, {
+          provider: this.resolveRuntimeProvider(runtime),
+          operation: "agent_turn",
+          retrySafe: true,
+        }),
+      };
+    } else if (event.type === "compaction_end") {
+      outboundEvent = { ...event, summary: "Compacted" };
+    }
     const parsedAgentEvent = AgentEventSchema.safeParse(outboundEvent);
     if (parsedAgentEvent.success) {
       await this.emit({
@@ -698,6 +706,10 @@ export class DiligentAppServer {
     if (runtime) runtime.consecutivePolicyDenials = 0;
     if (policy?.action === "allow") return { decision: "once" };
 
+    let onUnavailable: (() => Promise<void>) | undefined;
+    if (runtime?.goalScope || runtime?.goal?.hasChildren) {
+      onUnavailable = () => runtime.goal!.pause("interaction_unavailable");
+    }
     const decision = await requestApprovalFromConnections({
       threadId,
       request,
@@ -705,10 +717,7 @@ export class DiligentAppServer {
       pendingServerRequests: this.pendingServerRequests,
       allocateServerRequestId: () => this.allocateServerRequestId(),
       signal,
-      onUnavailable:
-        runtime?.goalScope || runtime?.goal?.hasChildren
-          ? () => runtime.goal!.pause("interaction_unavailable")
-          : undefined,
+      onUnavailable,
       waitForConnection: !!runtime?.goalScope || !!runtime?.goal?.hasChildren,
     });
 
@@ -836,8 +845,15 @@ export class DiligentAppServer {
       abortController: null,
       currentTurnId: null,
       isRunning: false,
-      shellProcesses: new ShellProcessRegistry(),
+      shellProcesses: new ShellProcessRegistry(this.config.terminalSpawner),
     };
+    if (runtime.shellProcesses) {
+      runtime.shellProcesses.interactiveConnection = (sessionId) => {
+        if (runtime.manager.sessionId !== sessionId) return undefined;
+        const initiator = this.turnInitiators.get(runtime.id);
+        return initiator && this.connections.get(initiator)?.interactiveTerminal ? initiator : undefined;
+      };
+    }
 
     const paths = await this.config.resolvePaths(cwd);
     // Track the resolved selection independently from config/set's immediate model update.
@@ -903,7 +919,7 @@ export class DiligentAppServer {
         return agent;
       },
       compaction: this.config.compaction,
-      knowledgePath: paths.knowledge,
+      memoryPath: paths.memory,
       onStop: (context) =>
         this.runStopHooksFor({
           sessionId: runtime.manager.sessionId,
@@ -1114,6 +1130,7 @@ export class DiligentAppServer {
       serverVersion: this.serverVersion,
       getInitializeResult: this.config.getInitializeResult,
       getConnection: (id) => this.connections.get(id),
+      terminalAvailable: !!(this.config.terminalSpawner ?? defaultTerminalSpawner),
       setConnectionCurrentThreadId: (connectionId, threadId) => {
         const conn = this.connections.get(connectionId);
         if (conn) conn.currentThreadId = threadId;
@@ -1207,15 +1224,11 @@ export class DiligentAppServer {
       getDisabledToolNames: () =>
         resolveExperimentGates(this.config.experimentConfig?.getExperiments() ?? []).disabledToolNames,
       getMcpServers: () => this.config.mcpServers,
-      getSkillNames: () => this.getSkillNames(),
+      getSkillNames: async (cwd: string) => (await this.config.getSkillNames?.(cwd)) ?? [],
       setActiveThreadId: (threadId: string | null) => {
         this.activeThreadId = threadId;
       },
     };
-  }
-
-  private getSkillNames(): string[] {
-    return this.config.skillNames ?? [];
   }
 
   private errorResponse(

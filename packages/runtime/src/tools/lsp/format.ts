@@ -35,10 +35,8 @@ export class SourceLines {
     let lines = this.cache.get(path);
     if (!lines) {
       const override = this.overrides.get(path);
-      lines =
-        override !== undefined
-          ? Promise.resolve(splitLines(override))
-          : readFile(path, "utf-8").then(splitLines, () => undefined);
+      if (override !== undefined) lines = Promise.resolve(splitLines(override));
+      else lines = readFile(path, "utf-8").then(splitLines, () => undefined);
       this.cache.set(path, lines);
     }
     return (await lines)?.[line - 1];
@@ -86,13 +84,11 @@ export function hoverText(hover: Hover | null | undefined): string {
   if (!hover) return "";
   const parts = Array.isArray(hover.contents) ? hover.contents : [hover.contents];
   return parts
-    .map((part: MarkedString | MarkupContent) =>
-      typeof part === "string"
-        ? part
-        : "language" in part
-          ? `\`\`\`${part.language}\n${part.value}\n\`\`\``
-          : part.value,
-    )
+    .map((part: MarkedString | MarkupContent) => {
+      if (typeof part === "string") return part;
+      if ("language" in part) return `\`\`\`${part.language}\n${part.value}\n\`\`\``;
+      return part.value;
+    })
     .filter((text) => text.trim().length > 0)
     .join("\n\n")
     .trim();
@@ -194,4 +190,8 @@ export function diagnosticEntries(path: string, diagnostics: Diagnostic[]): Resu
 export function diagnosticSummary(diagnostic: Diagnostic): string {
   const message = typeof diagnostic.message === "string" ? diagnostic.message : diagnostic.message.value;
   return message.split("\n")[0] ?? "";
+}
+
+export function countLabel(count: number, noun: string): string {
+  return `${count} ${noun}${count === 1 ? "" : "s"}`;
 }

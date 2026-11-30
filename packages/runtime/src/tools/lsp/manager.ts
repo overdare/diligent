@@ -73,7 +73,14 @@ export class LspManager {
    * server is not running.
    */
   async acquire(spec: LspServerSpec, root: string, options: AcquireOptions): Promise<LspClient | undefined> {
-    const key = entryKey(spec, root);
+    const key = JSON.stringify([
+      spec.name,
+      spec.command,
+      spec.args,
+      spec.initOptions ?? null,
+      spec.settings ?? null,
+      root,
+    ]);
     let entry = this.entries.get(key);
     if (entry?.client?.alive) {
       this.touch(entry);
@@ -149,16 +156,12 @@ export class LspManager {
 
   status(): LspServerStatus[] {
     return [...this.entries.values()].flatMap((entry): LspServerStatus[] => {
-      const state: LspServerStatus["state"] | undefined = entry.failed
-        ? "failed"
-        : entry.starting
-          ? "starting"
-          : entry.client?.alive
-            ? "running"
-            : entry.crashes > 0
-              ? "restarting"
-              : undefined;
-      if (!state) return [];
+      let state: LspServerStatus["state"];
+      if (entry.failed) state = "failed";
+      else if (entry.starting) state = "starting";
+      else if (entry.client?.alive) state = "running";
+      else if (entry.crashes > 0) state = "restarting";
+      else return [];
       return [
         {
           name: entry.spec.name,
@@ -187,15 +190,11 @@ export class LspManager {
   }
 }
 
-/** A server identity includes its launch spec, so a config change starts a fresh process. */
-function entryKey(spec: LspServerSpec, root: string): string {
-  return JSON.stringify([spec.name, spec.command, spec.args, spec.initOptions ?? null, spec.settings ?? null, root]);
-}
-
 function raceAbort<T>(promise: Promise<T>, signal: AbortSignal | undefined): Promise<T> {
   if (!signal) return promise;
   signal.throwIfAborted();
   const aborted = Promise.withResolvers<never>();
+  // biome-ignore lint/plugin/no-tiny-function: removeEventListener needs the same listener reference
   const onAbort = () => aborted.reject(signal.reason);
   signal.addEventListener("abort", onAbort, { once: true });
   return Promise.race([promise, aborted.promise]).finally(() => signal.removeEventListener("abort", onAbort));

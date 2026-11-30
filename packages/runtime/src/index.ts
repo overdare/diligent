@@ -99,7 +99,7 @@ export type {
 export {
   applyToolConfigPatch,
   buildSystemPrompt,
-  buildSystemPromptWithKnowledge,
+  buildSystemPromptWithMemory,
   DEFAULT_CONFIG,
   DiligentConfigSchema,
   discoverInstructions,
@@ -121,8 +121,8 @@ export { resolveExperimentGates, resolveExperimentStates } from "./experiments";
 export type { HookInput, HookResult, PluginHookFn } from "./hooks/runner";
 export type { DiligentPaths } from "./infrastructure";
 export { ensureDiligentDir, resolvePaths } from "./infrastructure";
-export type { KnowledgeConfig, KnowledgeEntry, KnowledgeType } from "./knowledge";
-export { appendKnowledge, buildKnowledgeSection, rankKnowledge, readKnowledge, writeKnowledge } from "./knowledge";
+export type { MemoryEntry, MemoryType } from "./memory";
+export { buildMemorySection, readMemory, readMemoryIndex } from "./memory";
 export { ProtocolNotificationAdapter } from "./notification-adapter";
 export type { SystemPromptVars } from "./prompt";
 export { buildBaseSystemPrompt } from "./prompt";
@@ -188,6 +188,7 @@ export type {
   PluginManifest,
   PluginStateEntry,
   RuntimeToolHost,
+  SkillCatalog,
   TextGenerationFn,
   TextGenerationInput,
   TextGenerationOptions,
@@ -215,9 +216,9 @@ export {
   createReadImageTool,
   createReadTool,
   createRequestUserInputTool,
-  createSearchKnowledgeTool,
+  createSearchMemoryTool,
   createSkillTool,
-  createUpdateKnowledgeTool,
+  createUpdateMemoryTool,
   createWriteAbsoluteTool,
   createWriteTool,
   FORK_TOOL_FOR_CHILD,
@@ -231,3 +232,4 @@ export {
   requestToolApproval,
   requestToolUserInput,
 } from "./tools";
+export type { TerminalChild, TerminalSpawner, TerminalSpawnOptions } from "./util/process";

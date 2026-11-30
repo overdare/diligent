@@ -18,6 +18,7 @@ import { buildLspInputSummary, summarizeRenderText } from "../render-payload";
 import { splitLines } from "./changed-lines";
 import { type LspClient, LspRequestTimeoutError, pathToUri } from "./client";
 import {
+  countLabel,
   diagnosticEntries,
   documentSymbolEntries,
   formatEntries,
@@ -110,9 +111,8 @@ export function createLspTool(options: LspToolOptions): Tool<typeof LspParams> {
       } catch (error) {
         if (ctx.signal.aborted) throw error;
         const timedOut = signal.aborted || error instanceof LspRequestTimeoutError;
-        const message = timedOut
-          ? `lsp ${args.action} timed out after ${timeoutMs / 1000}s`
-          : `lsp ${args.action} failed: ${error instanceof Error ? error.message : String(error)}`;
+        let message = `lsp ${args.action} failed: ${error instanceof Error ? error.message : String(error)}`;
+        if (timedOut) message = `lsp ${args.action} timed out after ${timeoutMs / 1000}s`;
         return errorResult(args, message);
       }
     },
@@ -160,6 +160,7 @@ async function runAction(args: LspArgs, context: ActionContext): Promise<ToolRes
       signal: context.signal,
     });
   }
+  // biome-ignore lint/plugin/no-tiny-function: binds the action's timeout and abort signal to every request
   const request = <R>(method: string, params: unknown) =>
     client.request<R>(method, params, { timeoutMs: context.timeoutMs, signal: context.signal });
   const sources = new SourceLines(new Map([[path, text]]));
@@ -319,7 +320,11 @@ async function rename(
     ].join("\n");
     return {
       output,
-      render: { ...diff, outputSummary: `Preview: ${scope}`, blocks: [...diff.blocks, textBlock(output)] },
+      render: {
+        ...diff,
+        outputSummary: `Preview: ${scope}`,
+        blocks: [...diff.blocks, { type: "text", title: "Output", text: output }],
+      },
     };
   }
 
@@ -335,7 +340,7 @@ async function rename(
   );
   if (approval.decision === "reject") {
     const rejection = resolveRejectedApproval(approval, context.ctx);
-    return { output: rejection.output, render: errorRender(args, rejection.output), metadata: rejection.metadata };
+    return { ...errorResult(args, rejection.output), metadata: rejection.metadata };
   }
 
   // Approval can take minutes: write nothing when any file changed since the edits were computed.
@@ -355,7 +360,11 @@ async function rename(
   const output = [`Renamed ${where} to \`${args.new_name}\`: ${scope}`, ...lines].join("\n");
   return {
     output,
-    render: { ...diff, outputSummary: `Renamed: ${scope}`, blocks: [...diff.blocks, textBlock(output)] },
+    render: {
+      ...diff,
+      outputSummary: `Renamed: ${scope}`,
+      blocks: [...diff.blocks, { type: "text", title: "Output", text: output }],
+    },
   };
 }
 
@@ -412,15 +421,16 @@ function statusResult(args: LspArgs, workspace: LspWorkspace): ToolResult {
   const lines = [`Post-edit diagnostics: ${workspace.postEditDiagnostics}`, "Configured servers:"];
   for (const server of servers) {
     const running = states.filter((state) => state.name === server.name);
-    const detail = running.length
-      ? running
-          .map((state) => {
-            const crashes = state.crashes ? `, ${state.crashes} crash(es)` : "";
-            const error = state.error ? `: ${state.error.split("\n")[0]}` : "";
-            return `${state.state} at ${workspace.displayPath(state.root) || "."} (${state.openDocuments} open${crashes})${error}`;
-          })
-          .join("; ")
-      : "not started";
+    let detail = "not started";
+    if (running.length) {
+      detail = running
+        .map((state) => {
+          const crashes = state.crashes ? `, ${state.crashes} crash(es)` : "";
+          const error = state.error ? `: ${state.error.split("\n")[0]}` : "";
+          return `${state.state} at ${workspace.displayPath(state.root) || "."} (${state.openDocuments} open${crashes})${error}`;
+        })
+        .join("; ");
+    }
     lines.push(`- ${server.name} [${server.fileTypes.join(" ")}] ${server.command}: ${detail}`);
   }
   if (servers.length === 0) lines.push("- none");
@@ -455,22 +465,14 @@ function renameDiffPayload(args: LspArgs, workspace: LspWorkspace, changes: File
   };
 }
 
-function textBlock(text: string): ToolRenderPayload["blocks"][number] {
-  return { type: "text", title: "Output", text };
-}
-
-function errorRender(args: LspArgs, output: string): ToolRenderPayload {
-  return {
-    inputSummary: buildLspInputSummary(args),
-    outputSummary: summarizeRenderText(output.split("\n", 1)[0], 120),
-    blocks: [{ type: "text", title: "Error", text: output, isError: true }],
-  };
-}
-
 function errorResult(args: LspArgs, output: string): ToolResult {
-  return { output, render: errorRender(args, output), metadata: { error: true } };
-}
-
-function countLabel(count: number, noun: string): string {
-  return `${count} ${noun}${count === 1 ? "" : "s"}`;
+  return {
+    output,
+    render: {
+      inputSummary: buildLspInputSummary(args),
+      outputSummary: summarizeRenderText(output.split("\n", 1)[0], 120),
+      blocks: [{ type: "text", title: "Error", text: output, isError: true }],
+    },
+    metadata: { error: true },
+  };
 }

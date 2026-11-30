@@ -133,6 +133,7 @@ export function resolveCommand(
   const windows = platform === "win32";
   const extensions = windows ? (env.PATHEXT ?? ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean) : [];
   const hasKnownExtension = extensions.some((ext) => command.toLowerCase().endsWith(ext.toLowerCase()));
+  // biome-ignore lint/plugin/no-tiny-function: path commands and PATH lookups expand PATHEXT the same way
   const candidatesFor = (base: string) =>
     windows && !hasKnownExtension ? [base, ...extensions.map((ext) => base + ext)] : [base];
 
@@ -203,11 +204,12 @@ export function resolveLspServers(
 function selectTypescriptServer(catalog: LspServerCatalog, nativeTsc: (tscPath: string) => boolean): LspServerCatalog {
   const native = catalog.servers.find((server) => server.name === "typescript-native");
   if (!native) return catalog;
-  const useNative = nativeTsc(native.command);
-  const dropped = useNative ? "typescript" : "typescript-native";
-  const reason = useNative
-    ? "TypeScript 7+ project: typescript-native is used instead"
-    : "`tsc` is not TypeScript 7+; typescript-language-server is needed";
+  let dropped = "typescript-native";
+  let reason = "`tsc` is not TypeScript 7+; typescript-language-server is needed";
+  if (nativeTsc(native.command)) {
+    dropped = "typescript";
+    reason = "TypeScript 7+ project: typescript-native is used instead";
+  }
   const keep = catalog.servers.filter((server) => server.name !== dropped);
   const unavailable = catalog.unavailable.filter((server) => server.name !== dropped);
   return { servers: keep, unavailable: [...unavailable, { name: dropped, reason }] };

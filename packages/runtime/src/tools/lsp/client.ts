@@ -328,6 +328,7 @@ function lookupSection(settings: Record<string, unknown> | undefined, section: s
   return value ?? null;
 }
 
+// biome-ignore lint/plugin/no-tiny-function: the command and every argument need the same cmd.exe quoting
 function quoteForCmd(value: string): string {
   return /[\s"&|<>^]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value;
 }

@@ -38,6 +38,38 @@ structured context notice in both live events and `thread/read` while keeping th
 message internal. Older untagged reminder messages remain visible because only explicit entry
 metadata controls visibility.
 
+### Assistant message timing
+
+Assistant messages produced by the agent loop carry an optional `timing` object, and `usage` carries
+optional `reasoningTokens` when the provider reports them. Both reach the session JSONL and
+`thread/read` with no extra writer; messages persisted before these fields existed load unchanged.
+All durations are milliseconds from `requestStartedAt`, the epoch time the successful attempt's
+request was sent (the local stream start when the provider does not report it):
+
+- `firstEventMs`: first server event of any kind, such as Responses `response.created`. Network
+  plus queueing; it arrives before prefill.
+- `firstTokenMs`: first event showing generation started, including reasoning that stays hidden or
+  encrypted until its item ends. For Responses this is the first output item, content part, or delta.
+  Use it as time to first token; `(totalMs - firstTokenMs) / outputTokens` approximates time per
+  output token.
+- `firstOutputMs`: first output Diligent could surface: thinking, text, a tool call, or a content
+  block. A tool-call-only response records it at the tool call start.
+- `totalMs`: until the provider's terminal event.
+- `attempts` and `retryDelayMs`: present only after a retry.
+- `transport` (`websocket` or `http_sse`), `connectionReused`, `chained` (only new input was sent on
+  top of a connection-local previous response), `requestBytes`, and `inputItems` describe the
+  request actually sent.
+- `effort` and `fastMode`: the reasoning effort and fast mode requested from a model that supports them.
+
+Providers report what they can: ChatGPT (WebSocket and HTTP/SSE) and OpenAI Responses report the
+exchange fields (OpenAI Responses omits `requestBytes` because its SDK serializes the request),
+while other providers record `requestStartedAt`, `firstOutputMs`, and `totalMs` from the agent
+loop. With OpenTelemetry export enabled, the ChatGPT `diligent.exchange` span mirrors
+these as `diligent.first_event_ms`, `diligent.first_token_ms`, `diligent.first_output_ms`,
+`diligent.transport`, `diligent.connection_reused`, `diligent.chained`, `diligent.request_bytes`,
+`diligent.input_items`, `diligent.reasoning_effort`, `diligent.service_tier`, and
+`llm.token_count.completion_details.reasoning`, next to the text-only `diligent.first_text_ms`.
+
 ## Starting and resuming threads
 
 ### `thread/start`
@@ -236,10 +268,10 @@ user-context injections, but cannot run tools, mutate Agent history directly, or
 protocol. A throwing loop hook is logged and disabled for that Agent without failing the turn.
 The built-in main-Agent plan reminder is enabled by default with a six-turn cadence. Set
 `planReminderIntervalTurns` to `0` to disable it or to another non-negative integer to tune the
-cadence. The built-in main-Agent knowledge reminder uses the same mechanism and is off by default: set
-`knowledge.nudgeInterval` to a positive integer to remind the model to record durable project knowledge with
-`update_knowledge` after that many agent turns without a successful `update_knowledge` call. It never fires only
-because the context was compacted, and `knowledge.enabled: false` turns it off.
+cadence. The built-in main-Agent memory reminder uses the same mechanism and is off by default: set
+`memory.nudgeInterval` to a positive integer to remind the model to record durable project memory with
+`update_memory` after that many agent turns without a successful `update_memory` call. It never fires only
+because the context was compacted, and `memory.enabled: false` turns it off.
 
 Built-in reminders use the same runtime hook. The hook counts agent turns, resets the cadence,
 and wraps reminder text in `<system-reminder>`. Each reminder policy supplies its own text,
