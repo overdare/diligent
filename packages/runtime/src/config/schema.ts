@@ -268,6 +268,9 @@ export const DiligentConfigSchema = z
         // Code mode: `on` adds the JavaScript `exec`/`exec_wait` tools beside direct tools; `only` hides
         // nested-callable tools behind `exec` (see docs/guide/code-mode.md). Default `on`.
         codeMode: z.enum(["off", "on", "only"]).optional(),
+        // Code mode `on`/`only`: nested-callable tools left out of the model's tool list so their schemas are
+        // not sent every turn. They stay callable through `exec`; `describe_tools` returns their declarations.
+        deferred: z.array(z.string()).optional(),
       })
       .optional(),
 

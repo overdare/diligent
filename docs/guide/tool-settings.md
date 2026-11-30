@@ -178,8 +178,9 @@ Normalization rules:
 - plugin tools store only `false` overrides
 - default `conflictPolicy: "error"` is omitted when possible
 - default `codeMode: "on"` is omitted; explicit `off` and `only` overrides are retained
+- file-only `deferred` tool names are retained
 
-`tools.codeMode` (`off` | `on` | `only`) defaults to `on`, providing JavaScript `exec` scripts alongside direct tools. It is file-only; tool-settings writes preserve explicit `off` and `only` choices. See `docs/guide/code-mode.md`.
+`tools.codeMode` (`off` | `on` | `only`) defaults to `on`, providing JavaScript `exec` scripts alongside direct tools. It is file-only; tool-settings writes preserve explicit `off` and `only` choices. `tools.deferred` lists nested-callable tools that code mode keeps out of the model's tool list and declares on request through `describe_tools`. See `docs/guide/code-mode.md`.
 
 ## Conflict policy
 

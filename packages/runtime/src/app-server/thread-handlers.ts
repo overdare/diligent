@@ -121,6 +121,8 @@ export interface ThreadHandlersContext {
     model?: ModelRef,
   ) => Promise<ThreadRuntime>;
   resolveThreadRuntime: (threadId?: string) => Promise<ThreadRuntime>;
+  /** The thread's single live runtime, loaded from disk once; undefined when no session matches. */
+  loadThreadRuntime: (threadId: string) => Promise<ThreadRuntime | undefined>;
   getLatestEffortForCwd: (cwd: string) => Promise<ThinkingEffort>;
   getLatestModelForCwd: (cwd: string) => Promise<ModelRef | undefined>;
   emit: (notification: DiligentServerNotification) => Promise<void>;

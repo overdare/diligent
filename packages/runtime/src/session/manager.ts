@@ -44,6 +44,8 @@ export class SessionManager {
   private orchestrator: TurnOrchestrator;
   private logger: Logger;
   private resumed = false;
+  /** Set synchronously at run entry: one session runs one agent loop at a time. */
+  private runActive = false;
   private readonly sessionsDir: string;
 
   constructor(config: SessionManagerConfig) {
@@ -251,25 +253,32 @@ export class SessionManager {
   }
 
   async runWithOutcome(userMessage: Message, options?: SessionRunOptions): Promise<SessionRunOutcome> {
-    // Root runs must announce busy synchronously, before the host returns turn/start.
-    // Only child runs need asynchronous persisted ancestry resolution.
-    let rootSessionId: string;
-    if (this.persistence.parentSession) {
-      rootSessionId = await resolveSessionRoot(this.sessionId, this.persistence.parentSession, this.sessionsDir);
-    } else {
-      rootSessionId = this.sessionId;
+    // Checked before any await, staging, or hook: a second loop would fork the session tree.
+    if (this.runActive) throw new Error(`A run is already running for session ${this.sessionId}`);
+    this.runActive = true;
+    try {
+      // Root runs must announce busy synchronously, before the host returns turn/start.
+      // Only child runs need asynchronous persisted ancestry resolution.
+      let rootSessionId: string;
+      if (this.persistence.parentSession) {
+        rootSessionId = await resolveSessionRoot(this.sessionId, this.persistence.parentSession, this.sessionsDir);
+      } else {
+        rootSessionId = this.sessionId;
+      }
+      const ambient = getSessionExecutionContext();
+      let rootRequest: SessionExecutionRoot;
+      if (this.persistence.parentSession && ambient?.rootSessionId === rootSessionId) {
+        rootRequest = ambient.rootRequest;
+      } else {
+        rootRequest = { sessionId: rootSessionId, requestId: crypto.randomUUID() };
+      }
+      return await runWithSessionExecutionContext(
+        { sessionId: this.sessionId, rootSessionId, resumed: this.resumed, rootRequest },
+        () => this.orchestrator.runWithOutcome(userMessage, options),
+      );
+    } finally {
+      this.runActive = false;
     }
-    const ambient = getSessionExecutionContext();
-    let rootRequest: SessionExecutionRoot;
-    if (this.persistence.parentSession && ambient?.rootSessionId === rootSessionId) {
-      rootRequest = ambient.rootRequest;
-    } else {
-      rootRequest = { sessionId: rootSessionId, requestId: crypto.randomUUID() };
-    }
-    return runWithSessionExecutionContext(
-      { sessionId: this.sessionId, rootSessionId, resumed: this.resumed, rootRequest },
-      () => this.orchestrator.runWithOutcome(userMessage, options),
-    );
   }
 
   /** Wait for all pending writes to complete. */

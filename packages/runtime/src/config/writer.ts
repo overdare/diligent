@@ -49,6 +49,7 @@ export interface StoredToolsConfig {
   }>;
   conflictPolicy?: Exclude<ConflictPolicy, "error">;
   codeMode?: Exclude<CodeMode, "on">;
+  deferred?: string[];
 }
 
 export interface WriteToolsConfigResult {
@@ -135,7 +136,7 @@ export async function saveGlobalExperimentOverrides(overrides: Record<string, bo
 }
 
 export function normalizeStoredToolsConfig(
-  tools: DiligentConfig["tools"] | (ToolConfigPatch & { codeMode?: CodeMode }) | undefined,
+  tools: DiligentConfig["tools"] | (ToolConfigPatch & { codeMode?: CodeMode; deferred?: string[] }) | undefined,
 ): StoredToolsConfig | undefined {
   if (!tools) return undefined;
 
@@ -144,8 +145,9 @@ export function normalizeStoredToolsConfig(
   const plugins = normalizePluginConfigs(tools.plugins);
   const conflictPolicy = tools.conflictPolicy && tools.conflictPolicy !== "error" ? tools.conflictPolicy : undefined;
   const codeMode = tools.codeMode && tools.codeMode !== "on" ? tools.codeMode : undefined;
+  const deferred = tools.deferred?.length ? tools.deferred : undefined;
 
-  if (webAction === undefined && !normalizedBuiltin && !plugins && !conflictPolicy && !codeMode) {
+  if (webAction === undefined && !normalizedBuiltin && !plugins && !conflictPolicy && !codeMode && !deferred) {
     return undefined;
   }
 
@@ -155,6 +157,7 @@ export function normalizeStoredToolsConfig(
     ...(plugins ? { plugins } : {}),
     ...(conflictPolicy ? { conflictPolicy } : {}),
     ...(codeMode ? { codeMode } : {}),
+    ...(deferred ? { deferred } : {}),
   };
 }
 
@@ -167,13 +170,14 @@ export function applyToolConfigPatch(
   const mergedPlugins = mergePluginPatches(current?.plugins ?? [], patch.plugins ?? []);
   const nextConflictPolicy = patch.conflictPolicy ?? current?.conflictPolicy;
 
-  // Code mode is file-config only; tool-settings patches must keep the stored value intact.
+  // Code mode and deferred tools are file-config only; tool-settings patches must keep the stored values intact.
   return normalizeStoredToolsConfig({
     web_action: nextWebAction,
     builtin: mergedBuiltin,
     plugins: mergedPlugins,
     conflictPolicy: nextConflictPolicy,
     codeMode: current?.codeMode,
+    deferred: current?.deferred,
   });
 }
 

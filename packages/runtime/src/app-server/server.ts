@@ -210,6 +210,8 @@ export class DiligentAppServer {
   private readonly serverVersion: string;
   private readonly threads = new Map<string, ThreadRuntime>();
   private readonly pendingResumes = new Map<string, Promise<ThreadResumeResponse>>();
+  /** In-flight disk loads, so concurrent requests for an unloaded thread share one runtime. */
+  private readonly loadingThreads = new Map<string, Promise<ThreadRuntime | undefined>>();
   private readonly threadListScans = new Map<string, ThreadListScan>();
   private readonly historyPriority = new HistoryPriority();
   private readonly knownCwds = new Set<string>();
@@ -943,29 +945,43 @@ export class DiligentAppServer {
   private async resolveThreadRuntime(threadId?: string): Promise<ThreadRuntime> {
     const id = threadId ?? this.activeThreadId;
     if (!id) throw new Error("No active thread");
+    // An idle resume may be reconciling this thread from disk; admission waits for it.
     await this.pendingResumes.get(id);
+    const runtime = await this.loadThreadRuntime(id);
+    if (!runtime) throw new Error(`Thread not found: ${id}`);
+    this.activeThreadId = id;
+    return runtime;
+  }
 
-    const existing = this.threads.get(id);
-    if (existing) {
-      return existing;
+  /**
+   * Returns the thread's live runtime, loading it from disk at most once. A loaded runtime is never
+   * replaced: a second runtime would run its own agent loop and append to the same session file.
+   */
+  private loadThreadRuntime(threadId: string): Promise<ThreadRuntime | undefined> {
+    const live = this.threads.get(threadId);
+    if (live) return Promise.resolve(live);
+    let loading = this.loadingThreads.get(threadId);
+    if (!loading) {
+      loading = this.loadThreadRuntimeFromDisk(threadId).finally(() => this.loadingThreads.delete(threadId));
+      this.loadingThreads.set(threadId, loading);
     }
+    return loading;
+  }
 
+  private async loadThreadRuntimeFromDisk(threadId: string): Promise<ThreadRuntime | undefined> {
     for (const cwd of this.knownCwds) {
-      const runtime = await this.createThreadRuntime(id, cwd, "default", false);
-      const resumed = await runtime.manager.resume({ sessionId: id });
+      const runtime = await this.createThreadRuntime(threadId, cwd, "default", false);
+      const resumed = await runtime.manager.resume({ sessionId: threadId });
       if (!resumed) continue;
 
       runtime.mode = runtime.manager.getCurrentMode() ?? runtime.mode;
       runtime.effort = runtime.manager.getCurrentEffort() ?? runtime.effort;
       runtime.fastMode = runtime.manager.getCurrentFastMode() ?? false;
       runtime.model = runtime.manager.getCurrentModel() ?? runtime.model;
-      this.threads.set(id, runtime);
-      this.activeThreadId = id;
-
+      this.threads.set(threadId, runtime);
       return runtime;
     }
-
-    throw new Error(`Thread not found: ${id}`);
+    return undefined;
   }
 
   private async getLatestEffortForCwd(cwd: string): Promise<ThinkingEffort> {
@@ -1210,6 +1226,7 @@ export class DiligentAppServer {
         model?: ModelRef,
       ) => this.createThreadRuntime(threadId, cwd, mode, createNew, effort, model),
       resolveThreadRuntime: (threadId?: string) => this.resolveThreadRuntime(threadId),
+      loadThreadRuntime: (threadId: string) => this.loadThreadRuntime(threadId),
       getLatestEffortForCwd: (cwd: string) => this.getLatestEffortForCwd(cwd),
       getLatestModelForCwd: (cwd: string) => this.getLatestModelForCwd(cwd),
       emit: (notification: DiligentServerNotification) => this.emit(notification),

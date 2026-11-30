@@ -5,7 +5,8 @@ import { toToolInputSchema } from "@diligent/core/tool-contract";
 
 export const EXEC_TOOL_NAME = "exec";
 export const EXEC_WAIT_TOOL_NAME = "exec_wait";
-export const DEFAULT_YIELD_TIME_MS = 10_000;
+/** `exec`/`exec_wait` wait at least this long before reporting a running script (see CodeModeSessionOptions). */
+export const MIN_YIELD_TIME_MS = 10_000;
 export const DEFAULT_MAX_OUTPUT_TOKENS = 10_000;
 
 const MAX_SCHEMA_DEPTH = 6;
@@ -18,7 +19,7 @@ const EXEC_DESCRIPTION = `Run JavaScript code to orchestrate/compose tool calls.
 - Nested tools run with the same approvals and permissions as direct tool calls. Independent calls may run concurrently with \`Promise.all\`; tools that are not parallel-safe still run one at a time.
 - Runs plain JavaScript only: no Node or Bun APIs, no require/import, no file system, no network, no console. Do all I/O through \`tools\`.
 - \`code\` is raw JavaScript source, not JSON, quoted strings, or markdown code fences. Write multi-line text (shell heredocs, file contents, patches, reports) as template literals (\`\` \`...\` \`\`); a raw line break inside "..." or '...' is a SyntaxError.
-- \`yield_time_ms\` makes \`exec\` return early while the script keeps running. Defaults to ${DEFAULT_YIELD_TIME_MS} ms. A running script keeps making its nested tool calls in the background until the current turn ends; calls requested after that wait for the next \`${EXEC_WAIT_TOOL_NAME}\`. Before ending your turn, wait on a cell whose remaining steps (cleanup, stop, capture) must happen on time.
+- \`exec\` waits until the script finishes, calls \`yield_control()\`, or runs for \`yield_time_ms\`, which is at least ${MIN_YIELD_TIME_MS} ms (smaller values are raised; pass more to wait longer). Finished results come back in this call, so do not shorten the wait to poll. A running script keeps making its nested tool calls in the background until the current turn ends; calls requested after that wait for the next \`${EXEC_WAIT_TOOL_NAME}\`. Before ending your turn, wait on a cell whose remaining steps (cleanup, stop, capture) must happen on time.
 - Your direct calls of tools that are not parallel-safe wait for the script's in-progress non-parallel nested call, and vice versa.
 - \`max_output_tokens\` sets the token budget for the returned output. Defaults to ${DEFAULT_MAX_OUTPUT_TOKENS} tokens.
 - When the script finishes, its context ends and unawaited promises and pending nested calls are discarded.
@@ -40,7 +41,7 @@ The result starts with one status line: \`Script completed\`, \`Script failed\` 
 export const EXEC_WAIT_DESCRIPTION = `Waits on a yielded \`${EXEC_TOOL_NAME}\` cell and returns new output or completion.
 - Use \`${EXEC_WAIT_TOOL_NAME}\` only after \`${EXEC_TOOL_NAME}\` returns \`Script running with cell ID ...\`.
 - \`cell_id\` identifies the running \`${EXEC_TOOL_NAME}\` cell to resume.
-- \`yield_time_ms\` controls how long to wait for more output before yielding again. Defaults to ${DEFAULT_YIELD_TIME_MS} ms.
+- \`yield_time_ms\` is how long to wait for completion before yielding again: at least ${MIN_YIELD_TIME_MS} ms (smaller values are raised).
 - \`max_tokens\` limits how much new output this call returns. Defaults to ${DEFAULT_MAX_OUTPUT_TOKENS} tokens.
 - \`terminate: true\` stops the running cell; false or omitted waits for output.
 - Returns only the new output since the last yield, or the final completion or termination result for that cell.
@@ -53,31 +54,48 @@ export function toCodeModeIdentifier(name: string): string {
   return identifier || "_";
 }
 
+/** Direct tool that returns declarations of deferred nested tools (`tools.deferred`). */
+export const DESCRIBE_TOOLS_TOOL_NAME = "describe_tools";
+
 /**
  * Builds the `exec` description. In `only` mode the nested tools are hidden from the model's tool
- * list, so their descriptions and TypeScript declarations move into this description.
+ * list, so their descriptions and TypeScript declarations move into this description. Deferred tools are
+ * callable through `tools` too but are declared only on request, through `describe_tools`.
  */
-export function buildExecDescription(codeMode: "on" | "only", nestedTools: Tool[], directOnlyTools: Tool[]): string {
+export function buildExecDescription(
+  codeMode: "on" | "only",
+  declaredNestedTools: Tool[],
+  directOnlyTools: Tool[],
+  hasDeferredTools: boolean,
+): string {
   let directOnly: string = "";
   if (directOnlyTools.length) {
     directOnly = `These tools must be called directly, not through \`tools\`: ${directOnlyTools.map((tool) => `\`${tool.name}\``).join(", ")}.`;
+  }
+  let deferred: string = "";
+  if (hasDeferredTools) {
+    deferred = `More nested tools are callable through \`tools\` but not declared here; call \`${DESCRIBE_TOOLS_TOOL_NAME}\` for their declarations before using them.`;
   }
   if (codeMode === "on") {
     return [
       EXEC_DESCRIPTION,
       "Only tools listed in `ALL_TOOLS` are callable through `tools`, with the same input object as their direct calls.",
       directOnly,
+      deferred,
     ]
       .filter(Boolean)
       .join("\n\n");
   }
-  const sections = nestedTools.map((tool) => {
-    const globalName = toCodeModeIdentifier(tool.name);
-    const heading = globalName === tool.name ? `### \`${globalName}\`` : `### \`${globalName}\` (\`${tool.name}\`)`;
-    const declaration = `declare const tools: { ${globalName}(args: ${renderJsonSchemaType(toToolInputSchema(tool), 1)}): Promise<string>; };`;
-    return `${heading}\n${tool.description.trim()}\n\n\`\`\`ts\n${declaration}\n\`\`\``;
-  });
-  return [EXEC_DESCRIPTION, directOnly, "## Nested tools", ...sections].filter(Boolean).join("\n\n");
+  const sections = declaredNestedTools.map(renderNestedToolDeclaration);
+  return [EXEC_DESCRIPTION, directOnly, deferred, "## Nested tools", ...sections].filter(Boolean).join("\n\n");
+}
+
+/** A nested tool's description plus its TypeScript declaration on the guest `tools` object. */
+export function renderNestedToolDeclaration(tool: Tool): string {
+  const globalName = toCodeModeIdentifier(tool.name);
+  const heading = globalName === tool.name ? `### \`${globalName}\`` : `### \`${globalName}\` (\`${tool.name}\`)`;
+  const declaration = `declare const tools: { ${globalName}(args: ${renderJsonSchemaType(toToolInputSchema(tool), 1)}): Promise<string>; };`;
+  return `${heading}\n${tool.description.trim()}\n\n\`\`\`ts\n${declaration}\n\`\`\``;
 }
 
 /** Renders a JSON Schema as a TypeScript type expression for model-facing declarations. */

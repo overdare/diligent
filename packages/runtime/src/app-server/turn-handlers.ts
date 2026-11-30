@@ -112,6 +112,11 @@ async function initializeTurnRuntime(
     runtime.isRunning = true;
     const turnId = `turn-${crypto.randomUUID().slice(0, 8)}`;
     runtime.currentTurnId = turnId;
+    // Lets an operator tell a second in-process runtime from a second process writing one session.
+    logger.info("turn.admitted", {
+      message: "Turn admitted",
+      fields: { threadId: runtime.id, turnId, pid: process.pid, internal: !!internal },
+    });
     return { runtime, turnId };
   } finally {
     if (!internal) runtime.pendingUserStarts = (runtime.pendingUserStarts ?? 1) - 1;

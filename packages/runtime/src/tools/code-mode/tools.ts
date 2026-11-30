@@ -6,13 +6,15 @@ import { z } from "zod";
 import { hasBuiltinBashWait, isYieldingBash, restrictBash, supportsPrivateBash } from "../bash";
 import { createToolEndRenderPayloadFromInput } from "../render-strategies";
 import { TOOL_CAPABILITIES } from "../tool-metadata";
+import { createDescribeToolsTool } from "./describe-tools";
 import {
   buildExecDescription,
   DEFAULT_MAX_OUTPUT_TOKENS,
-  DEFAULT_YIELD_TIME_MS,
+  DESCRIBE_TOOLS_TOOL_NAME,
   EXEC_TOOL_NAME,
   EXEC_WAIT_DESCRIPTION,
   EXEC_WAIT_TOOL_NAME,
+  MIN_YIELD_TIME_MS,
   toCodeModeIdentifier,
 } from "./description";
 import type { CodeModeCellSnapshot, CodeModeSession, CodeModeToolBinding } from "./session";
@@ -29,7 +31,7 @@ const ExecParams = z.object({
     .int()
     .nonnegative()
     .optional()
-    .describe(`Return early while the script keeps running after this many ms. Defaults to ${DEFAULT_YIELD_TIME_MS}.`),
+    .describe(`Longest wait in ms before returning while the script keeps running; at least ${MIN_YIELD_TIME_MS}.`),
   max_output_tokens: z
     .number()
     .int()
@@ -45,7 +47,7 @@ const ExecWaitParams = z.object({
     .int()
     .nonnegative()
     .optional()
-    .describe(`Wait before yielding more output. Defaults to ${DEFAULT_YIELD_TIME_MS} ms.`),
+    .describe(`Longest wait in ms for more output before yielding again; at least ${MIN_YIELD_TIME_MS}.`),
   max_tokens: z
     .number()
     .int()
@@ -68,6 +70,11 @@ export interface CodeModeAssemblyOptions {
   codeMode: CodeMode;
   session: CodeModeSession;
   outputStore?: ToolOutputFileStore;
+  /**
+   * `tools.deferred`: nested-callable tools kept out of the model's tool list (and out of the `only`
+   * declarations). They stay callable through `exec`; `describe_tools` returns their declarations.
+   */
+  deferredToolNames?: readonly string[];
 }
 
 /**
@@ -85,9 +92,15 @@ export function applyCodeMode(tools: Tool[], options: CodeModeAssemblyOptions): 
   }
   // biome-ignore lint/plugin/no-tiny-function: several filters must agree on which tools are nested
   const isNested = (tool: Tool) => !tool.modelExposure && !TOOL_CAPABILITIES[tool.name]?.codeModeDirect;
+  const deferredNames = new Set(options.deferredToolNames);
+  // Shell tools keep their direct background and private-terminal routes, which `exec` cannot provide.
+  // biome-ignore lint/plugin/no-tiny-function: the tool list, exec declarations, and describe_tools must agree
+  const isDeferred = (tool: Tool) =>
+    deferredNames.has(tool.name) && isNested(tool) && !isYieldingBash(tool) && !supportsPrivateBash(tool);
   const nestedTools = tools
     .filter(isNested)
     .map((tool) => (isYieldingBash(tool) ? restrictBash(tool, "foreground") : tool));
+  const deferredTools = nestedTools.filter(isDeferred);
   const registry = new Map(nestedTools.map((tool) => [tool.name, tool]));
   const bindings = bindNestedTools(nestedTools);
   // A yielded cell keeps running nested calls while the model issues direct calls; direct calls of the
@@ -97,6 +110,8 @@ export function applyCodeMode(tools: Tool[], options: CodeModeAssemblyOptions): 
       (tool) =>
         tool.name !== EXEC_TOOL_NAME &&
         tool.name !== EXEC_WAIT_TOOL_NAME &&
+        tool.name !== DESCRIBE_TOOLS_TOOL_NAME &&
+        !isDeferred(tool) &&
         (options.codeMode === "on" ||
           !isNested(tool) ||
           supportsPrivateBash(tool) ||
@@ -113,8 +128,9 @@ export function applyCodeMode(tools: Tool[], options: CodeModeAssemblyOptions): 
     name: EXEC_TOOL_NAME,
     description: buildExecDescription(
       options.codeMode,
-      nestedTools,
+      nestedTools.filter((tool) => !isDeferred(tool)),
       tools.filter((tool) => !isNested(tool)),
+      deferredTools.length > 0,
     ),
     parameters: ExecParams,
     async execute(args, ctx) {
@@ -122,7 +138,7 @@ export function applyCodeMode(tools: Tool[], options: CodeModeAssemblyOptions): 
         args.code,
         bindings,
         { ctx, registry, outputStore: options.outputStore },
-        args.yield_time_ms ?? DEFAULT_YIELD_TIME_MS,
+        args.yield_time_ms,
       );
       return toToolResult(snapshot, args.max_output_tokens ?? DEFAULT_MAX_OUTPUT_TOKENS, EXEC_TOOL_NAME, args);
     },
@@ -135,7 +151,7 @@ export function applyCodeMode(tools: Tool[], options: CodeModeAssemblyOptions): 
     async execute(args, ctx) {
       const driver = { ctx, registry, outputStore: options.outputStore };
       const snapshot = await options.session.wait(args.cell_id, driver, {
-        yieldTimeMs: args.yield_time_ms ?? DEFAULT_YIELD_TIME_MS,
+        yieldTimeMs: args.yield_time_ms,
         terminate: args.terminate === true,
       });
       if (!snapshot) {
@@ -145,7 +161,8 @@ export function applyCodeMode(tools: Tool[], options: CodeModeAssemblyOptions): 
     },
   };
 
-  return [...direct, exec, execWait];
+  if (deferredTools.length === 0) return [...direct, exec, execWait];
+  return [...direct, exec, execWait, createDescribeToolsTool(deferredTools)];
 }
 
 function gateDirectTool(tool: Tool, gate: ToolGate): Tool {

@@ -22,6 +22,20 @@ Code mode defaults to `on` for root and child agents on every provider. To overr
 
 After a config reload (`config/reload`, e.g. Web/TUI `/reload`) or server restart, new threads use the new value. A thread whose agent is already loaded keeps its tool list until the agent is rebuilt (server restart) or its tools refresh on a model or fast-mode change. Existing explicit `off` and `only` settings override the default and survive tool-settings writes from Web/TUI; the default `on` value is omitted when normalizing the stored config.
 
+### Deferred tools
+
+`tools.deferred` (file-only, same global layer) lists nested-callable tools to keep out of the model's tool list in `on` and `only` modes, so their schemas are not sent with every request:
+
+```jsonc
+{
+  "tools": {
+    "deferred": ["vfx_recipe_upsert", "performance_capture"]
+  }
+}
+```
+
+A deferred tool stays callable inside `exec` as `tools.<name>(args)`. In `only` mode its declaration also leaves the `exec` description. When any tool is deferred, the model gets one more direct tool, `describe_tools`: its description is a fixed index (name and first sentence of each deferred tool), and a call with `names` or `query` returns the full descriptions and TypeScript declarations (at most 8 tools and 60,000 characters per call; a single requested tool is always returned whole). The tool list and index do not change between turns, so the request prefix stays cacheable. Direct-only tools, provider-native tools, shell tools with background or private-terminal modes, and unknown names are never deferred. `off` mode ignores the setting. Child agents apply the same list.
+
 Direct-only tools never become nested: tools flagged `codeModeDirect` in `packages/runtime/src/tools/tool-metadata.ts` (`plan`, `request_user_input`, `skill`, `read_image`, goal tools, collab tools) and provider-native tools (`modelExposure`). Their results drive client UI, user interaction, or image content that cannot cross the JSON-only guest bridge.
 
 The `exec` description lists the direct-only tools and tells the model to call them directly. In `on` mode, `ALL_TOOLS` identifies which tools are callable inside `exec`; a tool's presence in the direct tool list does not imply it is nested-callable.
@@ -40,7 +54,7 @@ Input (JSON function tool on every provider):
 | Field | Meaning |
 |---|---|
 | `code` | Raw JavaScript, run as the body of an async function (top-level `await` works). |
-| `yield_time_ms` | Return after this long while the script keeps running in the background. Default 10000. |
+| `yield_time_ms` | Longest wait before returning while the script keeps running in the background. At least 10000 (`MIN_YIELD_TIME_MS`); smaller values are raised, larger values are honored. |
 | `max_output_tokens` | Output budget (≈4 bytes/token, head+tail truncation). Default 10000. |
 
 Guest globals:
@@ -48,12 +62,16 @@ Guest globals:
 - `tools.<name>(args)`: calls a nested tool; resolves to its text output, rejects with an `Error` when the tool result is an error. Names outside `[A-Za-z0-9_$]` become `_`. Outputs are text; `JSON.parse` only works on tools that return JSON.
 - `text(value)`, `image(dataUrl | { image_url })`: append output items.
 - `store(key, value)` / `load(key)`: JSON values kept for the agent's lifetime, across `exec` calls.
-- `exit()`, `yield_control()`, `setTimeout`, `clearTimeout`, `ALL_TOOLS`.
+- `exit()`, `yield_control()`, `setTimeout`, `clearTimeout`, `ALL_TOOLS`. `yield_control()` is the only way to return before the wait floor.
 - A non-`undefined` top-level `return` value is appended like `text(value)` (Diligent addition).
 
 There is no `console`, `require`, `import`, `process`, `Bun`, `fetch`, or file system; all side effects go through `tools`.
 
 The result's first line is the status: `Script completed`, `Script failed` (followed by `Script error:` and the error with `exec.js:<line>` frames), `Script terminated`, or `Script running with cell ID <id>`.
+
+`exec` returns as soon as the script finishes, so a script that finishes within the wait comes back in the same call. A result that arrives later can only reach the model through another `exec_wait` turn, so `exec` and `exec_wait` never wait less than 10 seconds, whatever `yield_time_ms` asks for. Models trained on other code-mode tools tend to pass 1000 ms and then poll; with the floor, a script that needs a few seconds costs one turn instead of two. Hosts and tests can change the floor with `CodeModeSessionOptions.minYieldTimeMs`.
+
+Images returned by nested tools (for example screenshots) are attached to the `exec`/`exec_wait` result that reports the call, in completion order, with a text line `[image N attached from <tool> (<toolCallId>)]` at that point of the output. A failed call attaches none. One result attaches at most 8 nested images (`MAX_FORWARDED_NESTED_IMAGES`) and 16 MiB of base64 data; further images are counted in a final line, and the tool's text output still names any saved file. Images never cross into the guest script, and `read_image` stays direct-only.
 
 Guest syntax errors report `exec.js:<line>:<column>`, the failing line with the previous one, and a caret. JavaScriptCore only reports the line, so the worker re-parses the source with `Bun.Transpiler` to recover the column and a parser message (it falls back to the engine line when the transpiler accepts the source). For unterminated strings or an unexpected end of input, the error adds a hint to use template literals: raw line breaks inside `"..."`/`'...'` were the most common guest syntax error in practice (for example `bash` heredocs).
 
@@ -69,7 +87,7 @@ Guest syntax errors report `exec.js:<line>:<column>`, the failing line with the 
 
 ## `exec_wait`
 
-Named `exec_wait` because `wait` is the collab tool. Input: `cell_id`, `yield_time_ms`, `max_tokens`, `terminate`. It returns output produced since the previous yield, or the final result, and closes finished cells.
+Named `exec_wait` because `wait` is the collab tool. Input: `cell_id`, `yield_time_ms` (same 10000 ms floor as `exec`), `max_tokens`, `terminate` (returns at once). It returns output produced since the previous yield, or the final result, and closes finished cells.
 
 A yield detaches only the waiting call. The script keeps running, and its nested tool calls keep running in the background under the call that last waited on the cell, until the agent run (one user turn, `agent_start` to `agent_end`) ends. A yield does not wait for in-flight nested calls, so `yield_time_ms` is honored; their records reach the next `exec_wait` result. When a script finishes, unawaited nested calls are aborted.
 

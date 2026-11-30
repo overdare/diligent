@@ -5,6 +5,7 @@ import type { ImageBlock } from "@diligent/core/message-contract";
 import type { ToolContext, ToolOutputFileStore, ToolRegistry } from "@diligent/core/tool-contract";
 import { executeTool } from "@diligent/core/tool-contract";
 import { SUPPORTED_IMAGE_MEDIA_TYPES, type SupportedImageMediaType } from "@diligent/protocol";
+import { MIN_YIELD_TIME_MS } from "./description";
 import { type CodeModeHostMessage, type CodeModeWorkerMessage, codeModeWorkerMain } from "./worker";
 
 /** Live (yielded) cells kept per session; starting another evicts the least recently driven one. */
@@ -20,6 +21,13 @@ const MAX_PERSISTED_NESTED_OUTPUT_CHARS = 8_000;
  * Larger outputs are truncated head+tail and spilled whole to the output store.
  */
 export const MAX_GUEST_TOOL_OUTPUT_BYTES = 8 * 1024 * 1024;
+/**
+ * Images that nested tools return (screenshots) attach to the `exec`/`exec_wait` result that reports them,
+ * so the model sees them without another tool call. Each result admits at most this many, and at most
+ * MAX_FORWARDED_NESTED_IMAGE_CHARS of base64 data; later images are only counted.
+ */
+export const MAX_FORWARDED_NESTED_IMAGES = 8;
+const MAX_FORWARDED_NESTED_IMAGE_CHARS = 16 * 1024 * 1024;
 
 /** The tool call awaiting a cell (`exec` or `exec_wait`); nested calls run under its context. */
 export interface CodeModeDriver {
@@ -104,6 +112,8 @@ class CodeModeCell {
   private texts: string[] = [];
   private images: ImageBlock[] = [];
   private nestedCalls: CodeModeNestedCallRecord[] = [];
+  /** Nested-tool images admitted to, or left out of, the result being accumulated. */
+  private forwardedImages = { count: 0, chars: 0, omitted: 0 };
   private error: string | undefined;
   private dispatcher: Dispatcher | undefined;
   private awaited = false;
@@ -199,6 +209,12 @@ class CodeModeCell {
   }
 
   private takeSnapshot(): CodeModeCellSnapshot {
+    const { omitted } = this.forwardedImages;
+    if (omitted > 0) {
+      this.texts.push(
+        `[${omitted} nested tool image${omitted === 1 ? "" : "s"} not attached: the per-result image limit was reached; their tool outputs still name any saved files]`,
+      );
+    }
     const snapshot: CodeModeCellSnapshot = {
       cellId: this.id,
       status: this.status,
@@ -210,7 +226,24 @@ class CodeModeCell {
     this.texts = [];
     this.images = [];
     this.nestedCalls = [];
+    this.forwardedImages = { count: 0, chars: 0, omitted: 0 };
     return snapshot;
+  }
+
+  /** Attaches a nested call's images to the pending result, labelled so the model can attribute them. */
+  private forwardNestedImages(images: readonly ImageBlock[], toolName: string, toolCallId: string): void {
+    const budget = this.forwardedImages;
+    for (const image of images) {
+      const chars = image.source.data.length;
+      if (budget.count >= MAX_FORWARDED_NESTED_IMAGES || budget.chars + chars > MAX_FORWARDED_NESTED_IMAGE_CHARS) {
+        budget.omitted++;
+        continue;
+      }
+      budget.count++;
+      budget.chars += chars;
+      this.images.push(image);
+      this.texts.push(`[image ${budget.count} attached from ${toolName} (${toolCallId})]`);
+    }
   }
 
   private waitForChange(timeoutMs: number): Promise<void> {
@@ -319,6 +352,7 @@ class CodeModeCell {
         { outputStore: dispatcher.outputStore, maxOutputBytes: MAX_GUEST_TOOL_OUTPUT_BYTES },
       );
       const isError = !!result.metadata?.error;
+      if (!isError && result.outputImages) this.forwardNestedImages(result.outputImages, call.name, toolCallId);
       const history = await capNestedOutputForHistory(result.output, result.metadata, dispatcher.outputStore);
       let metadata = result.metadata;
       if (history.fullOutputPath) metadata = { ...result.metadata, fullOutputPath: history.fullOutputPath };
@@ -394,6 +428,14 @@ function parseImageDataUrl(imageUrl: string): ImageBlock | undefined {
   return { type: "image", source: { type: "base64", media_type: mediaType, data: match[2] } };
 }
 
+export interface CodeModeSessionOptions {
+  /**
+   * Shortest wait applied to `exec`/`exec_wait` before a running script is reported. A result arrives
+   * only through another model turn, so a shorter requested yield costs a turn without saving one.
+   */
+  minYieldTimeMs?: number;
+}
+
 /**
  * Per-agent code mode state. Cells outlive a single `exec` call (they can yield and be resumed with
  * `exec_wait`), and `store()` values persist across cells for the agent's lifetime.
@@ -403,31 +445,38 @@ export class CodeModeSession {
   readonly gate = new ToolGate();
   private readonly cells = new Map<string, CodeModeCell>();
   private readonly store = new Map<string, string>();
+  private readonly minYieldTimeMs: number;
   private nextCellId = 1;
+
+  constructor(options: CodeModeSessionOptions = {}) {
+    this.minYieldTimeMs = options.minYieldTimeMs ?? MIN_YIELD_TIME_MS;
+  }
 
   async exec(
     code: string,
     tools: CodeModeToolBinding[],
     driver: CodeModeDriver,
-    yieldTimeMs: number,
+    requestedYieldTimeMs: number | undefined,
   ): Promise<CodeModeCellSnapshot> {
     this.evictIdleCells();
     const cell = new CodeModeCell(String(this.nextCellId++), code, tools, this.store, this.gate);
     this.cells.set(cell.id, cell);
-    return this.settle(cell, await cell.drive(driver, yieldTimeMs));
+    // Requested waits are honored when longer than the floor; `yield_control()` is the early return.
+    return this.settle(cell, await cell.drive(driver, Math.max(requestedYieldTimeMs ?? 0, this.minYieldTimeMs)));
   }
 
   /** Resumes a yielded cell. Returns undefined for unknown or already-closed cell ids. */
   async wait(
     cellId: string,
     driver: CodeModeDriver,
-    options: { yieldTimeMs: number; terminate: boolean },
+    options: { yieldTimeMs: number | undefined; terminate: boolean },
   ): Promise<CodeModeCellSnapshot | undefined> {
     const cell = this.cells.get(cellId);
     if (!cell) return undefined;
     if (cell.isAwaited) throw new Error(`exec cell ${cellId} is already being awaited by another call`);
     if (options.terminate) cell.terminate();
-    return this.settle(cell, await cell.drive(driver, options.terminate ? 0 : options.yieldTimeMs));
+    const yieldTimeMs = options.terminate ? 0 : Math.max(options.yieldTimeMs ?? 0, this.minYieldTimeMs);
+    return this.settle(cell, await cell.drive(driver, yieldTimeMs));
   }
 
   /** Terminates every live cell (agent disposal). */
