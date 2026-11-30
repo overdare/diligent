@@ -366,10 +366,12 @@ export function mapUsage(
 ): Usage {
   const cachedTokens = usage?.input_tokens_details?.cached_tokens ?? 0;
   const cacheWriteTokens = usage?.input_tokens_details?.cache_write_tokens ?? 0;
+  const reasoningTokens = usage?.output_tokens_details?.reasoning_tokens;
   return {
     inputTokens: Math.max(0, (usage?.input_tokens ?? 0) - cachedTokens - cacheWriteTokens),
     outputTokens: usage?.output_tokens ?? 0,
     cacheReadTokens: cachedTokens,
     cacheWriteTokens,
+    ...(typeof reasoningTokens === "number" && { reasoningTokens }),
   };
 }

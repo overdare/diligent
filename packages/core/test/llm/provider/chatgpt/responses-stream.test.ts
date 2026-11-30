@@ -1,5 +1,5 @@
 // @summary Tests for OpenAI Responses event reduction used by ChatGPT
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { toSerializableError } from "../../../../src/agent/util/errors";
 import type { EventStream } from "../../../../src/event-stream";
 import { handleResponsesAPIEvents } from "../../../../src/llm/provider/openai/sse";
@@ -12,8 +12,76 @@ import {
 } from "../../../helpers/chatgpt-stream";
 
 afterEach(restoreChatGPTStreamTestState);
+afterEach(() => {
+  setSystemTime();
+});
 
 describe("handleResponsesAPIEvents", () => {
+  test("marks first token at hidden reasoning start, before any visible output of a tool-call response", async () => {
+    const T0 = Date.UTC(2026, 0, 1);
+    const stream = makeProviderEventStream();
+    async function* iter(): AsyncIterable<Record<string, unknown>> {
+      setSystemTime(new Date(T0 + 100));
+      yield { type: "response.created", response: { id: "resp_1", status: "in_progress" } };
+      setSystemTime(new Date(T0 + 400));
+      yield { type: "response.output_item.added", output_index: 0, item: { id: "rs_1", type: "reasoning" } };
+      setSystemTime(new Date(T0 + 2000));
+      yield {
+        type: "response.output_item.done",
+        output_index: 0,
+        item: { id: "rs_1", type: "reasoning", summary: [], encrypted_content: "opaque" },
+      };
+      yield {
+        type: "response.output_item.added",
+        output_index: 1,
+        item: { id: "fc_1", type: "function_call", call_id: "call_1", name: "read" },
+      };
+      yield { type: "response.function_call_arguments.delta", item_id: "fc_1", output_index: 1, delta: "{}" };
+      yield {
+        type: "response.output_item.done",
+        output_index: 1,
+        item: { id: "fc_1", type: "function_call", call_id: "call_1", name: "read", arguments: "{}" },
+      };
+      yield {
+        type: "response.completed",
+        response: {
+          status: "completed",
+          usage: { input_tokens: 10, output_tokens: 30, output_tokens_details: { reasoning_tokens: 25 } },
+        },
+      };
+    }
+
+    await handleResponsesAPIEvents(iter(), stream, TEST_MODEL, undefined, {
+      requestStartedAt: T0,
+      transport: "websocket",
+      inputItems: 2,
+    });
+    const events = await collectEvents(stream);
+
+    // response.created is first event only; generation starts at the reasoning item.
+    expect(events.filter((event) => event.type === "exchange")).toEqual([
+      {
+        type: "exchange",
+        exchange: { requestStartedAt: T0, transport: "websocket", inputItems: 2, firstEventAt: T0 + 100 },
+      },
+      {
+        type: "exchange",
+        exchange: {
+          requestStartedAt: T0,
+          transport: "websocket",
+          inputItems: 2,
+          firstEventAt: T0 + 100,
+          firstTokenAt: T0 + 400,
+        },
+      },
+    ]);
+    const types = events.map((event) => event.type);
+    expect(types.lastIndexOf("exchange")).toBeLessThan(types.indexOf("tool_call_start"));
+    expect(types).not.toContain("thinking_delta");
+    expect(types).not.toContain("text_delta");
+    expect((await stream.result()).message.usage.reasoningTokens).toBe(25);
+  });
+
   test("correlates interleaved function-call item IDs with public call IDs", async () => {
     const stream = makeProviderEventStream();
 

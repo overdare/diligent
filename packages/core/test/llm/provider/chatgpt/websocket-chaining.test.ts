@@ -7,7 +7,7 @@ import {
   createStreamTurnScope,
   type StreamSessionScope,
 } from "../../../../src/llm/turn-scope";
-import type { ProviderEvent, StreamContext, StreamOptions } from "../../../../src/llm/types";
+import type { ProviderEvent, ProviderExchange, StreamContext, StreamOptions } from "../../../../src/llm/types";
 import type { AssistantMessage } from "../../../../src/types";
 import {
   collectEvents,
@@ -37,6 +37,15 @@ function doneMessage(events: ProviderEvent[]): AssistantMessage {
   const done = events.find((event): event is Extract<ProviderEvent, { type: "done" }> => event.type === "done");
   if (!done) throw new Error("expected a done event");
   return done.message;
+}
+
+function lastExchange(events: ProviderEvent[]): ProviderExchange {
+  const exchanges = events.filter(
+    (event): event is Extract<ProviderEvent, { type: "exchange" }> => event.type === "exchange",
+  );
+  const last = exchanges.at(-1);
+  if (!last) throw new Error("expected an exchange event");
+  return last.exchange;
 }
 
 function nextTurnContext(previous: StreamContext, assistant: AssistantMessage, text: string): StreamContext {
@@ -83,6 +92,8 @@ describe("ChatGPT WebSocket chaining", () => {
     try {
       const events = await runTurn(stream, session, TEST_CONTEXT, () => ({
         firstText() {},
+        firstOutput() {},
+        exchange() {},
         usage() {},
         end() {},
       }));
@@ -138,6 +149,25 @@ describe("ChatGPT WebSocket chaining", () => {
     expect(sent[1]?.input).toEqual([
       { type: "message", role: "user", content: [{ type: "input_text", text: "second question" }] },
     ]);
+
+    // A new socket carries the full input; the reused socket carries only the chained delta.
+    const firstExchange = lastExchange(first);
+    expect(firstExchange).toMatchObject({
+      transport: "websocket",
+      connectionReused: false,
+      chained: false,
+      inputItems: (sent[0]!.input as unknown[]).length,
+      requestBytes: Buffer.byteLength(JSON.stringify(sent[0])),
+    });
+    expect(firstExchange.firstEventAt).toBeGreaterThanOrEqual(firstExchange.requestStartedAt);
+    expect(firstExchange.firstTokenAt).toBeGreaterThanOrEqual(firstExchange.firstEventAt!);
+    expect(lastExchange(second)).toMatchObject({
+      transport: "websocket",
+      connectionReused: true,
+      chained: true,
+      inputItems: 1,
+      requestBytes: Buffer.byteLength(JSON.stringify(sent[1])),
+    });
 
     await session.dispose();
     expect(harness.requests[0]?.socket.closed).toBe(true);
@@ -198,6 +228,8 @@ describe("ChatGPT WebSocket chaining", () => {
         exchanges.push(entry);
         return {
           firstText() {},
+          firstOutput() {},
+          exchange() {},
           usage(counts) {
             entry.billed = counts.prompt;
           },
@@ -214,6 +246,8 @@ describe("ChatGPT WebSocket chaining", () => {
       expect(exchanges.map((exchange) => exchange.billed)).toEqual([1, undefined, 1]);
       expect(second.some((event) => event.type === "error")).toBe(false);
       expect(second.filter((event) => event.type === "start")).toHaveLength(1);
+      // The replay is a fresh full-input request; a rejected chain's exchange never survives it.
+      expect(lastExchange(second)).toMatchObject({ chained: false, inputItems: (sent[2]!.input as unknown[]).length });
       expect(sent).toHaveLength(3);
       expect(sent[1]?.previous_response_id).toBe("resp_1");
       expect(sent[2]?.previous_response_id).toBeUndefined();

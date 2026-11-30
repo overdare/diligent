@@ -107,6 +107,8 @@ export function createObservationRuntime(options: ObservationRuntimeOptions) {
         "llm.system": "openai",
         "llm.model_name": model.modelId,
         "diligent.auth_mode": "chatgpt_login",
+        ...(input.reasoningEffort !== undefined && { "diligent.reasoning_effort": input.reasoningEffort }),
+        ...(input.serviceTier !== undefined && { "diligent.service_tier": input.serviceTier }),
       },
     });
     const started = performance.now();
@@ -122,13 +124,31 @@ export function createObservationRuntime(options: ObservationRuntimeOptions) {
     }
     return {
       firstText: () => exchange.setAttribute("diligent.first_text_ms", performance.now() - started),
-      usage: ({ prompt, completion, total, cacheRead, cacheWrite }) => {
+      firstOutput: () => exchange.setAttribute("diligent.first_output_ms", performance.now() - started),
+      exchange: (snapshot) => {
+        // Same epoch timestamps as the persisted assistant message timing.
+        const { requestStartedAt, firstEventAt, firstTokenAt } = snapshot;
+        if (firstEventAt !== undefined)
+          exchange.setAttribute("diligent.first_event_ms", firstEventAt - requestStartedAt);
+        if (firstTokenAt !== undefined)
+          exchange.setAttribute("diligent.first_token_ms", firstTokenAt - requestStartedAt);
+        const facts = {
+          "diligent.transport": snapshot.transport,
+          "diligent.connection_reused": snapshot.connectionReused,
+          "diligent.chained": snapshot.chained,
+          "diligent.request_bytes": snapshot.requestBytes,
+          "diligent.input_items": snapshot.inputItems,
+        };
+        for (const [key, value] of Object.entries(facts)) if (value !== undefined) exchange.setAttribute(key, value);
+      },
+      usage: ({ prompt, completion, total, cacheRead, cacheWrite, reasoning }) => {
         const counts = {
           prompt,
           completion,
           total,
           "prompt_details.cache_read": cacheRead,
           "prompt_details.cache_write": cacheWrite,
+          "completion_details.reasoning": reasoning,
         };
         for (const [key, value] of Object.entries(counts))
           if (value !== undefined) exchange.setAttribute(`llm.token_count.${key}`, value);

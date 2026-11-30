@@ -66,3 +66,38 @@ test("retains recognized model providers for cost attribution but drops unrecogn
     ),
   ).toEqual({});
 });
+
+test("exports call timing and request controls only in their expected shapes", () => {
+  const policy = { granted: true, generation: 1, userId: "user", contentMode: "none" as const };
+  const valid = {
+    "diligent.first_event_ms": 120,
+    "diligent.first_token_ms": 450.5,
+    "diligent.first_output_ms": 900,
+    "diligent.transport": "websocket",
+    "diligent.connection_reused": true,
+    "diligent.chained": false,
+    "diligent.request_bytes": 2048,
+    "diligent.input_items": 3,
+    "diligent.reasoning_effort": "high",
+    "diligent.service_tier": "priority",
+    "llm.token_count.completion_details.reasoning": 25,
+  };
+  expect(projectObservation({ generation: 1, userId: "user", attributes: valid }, policy)).toEqual(valid);
+  expect(
+    projectObservation(
+      {
+        generation: 1,
+        userId: "user",
+        attributes: {
+          "diligent.first_token_ms": -1,
+          "diligent.transport": "/private/socket",
+          "diligent.connection_reused": "yes",
+          "diligent.request_bytes": 1.5,
+          "diligent.reasoning_effort": "secret",
+          "llm.token_count.completion_details.reasoning": -3,
+        },
+      },
+      policy,
+    ),
+  ).toEqual({});
+});

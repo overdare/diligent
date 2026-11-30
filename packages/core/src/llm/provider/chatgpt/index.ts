@@ -334,11 +334,12 @@ async function streamChatGPTWebSocket(input: {
 }): Promise<void> {
   const { stream, model, options, requestBody, channel, telemetry } = input;
   let doneMessage: AssistantMessage | undefined;
-  // Replaying inside this call is safe only while nothing past `start` has reached the consumer.
+  // Replaying inside this call is safe only while nothing past `start` and transport
+  // timing has reached the consumer.
   let emittedEvents = 0;
   stream.subscribe((event) => {
     if (event.type === "done") doneMessage = event.message;
-    if (event.type !== "start") emittedEvents += 1;
+    if (event.type !== "start" && event.type !== "exchange") emittedEvents += 1;
   });
 
   let chained: ResponsesChainedInput | undefined;
@@ -353,9 +354,15 @@ async function streamChatGPTWebSocket(input: {
       ...requestBody,
       ...(chained && { previous_response_id: chained.previousResponseId, input: chained.input }),
     };
+    const connectionReused = channel.session.openConnectionId !== undefined;
+    const sent = { requestStartedAt: 0, requestBytes: 0 };
     const exchange = channel.session.streamRequest(request, options.signal, {
       ...(chained && { firstEventTimeoutMs: input.chainedFirstEventTimeoutMs }),
-      beforeSend: telemetry && (() => telemetry.begin(request)),
+      beforeSend(requestText) {
+        sent.requestStartedAt = Date.now();
+        sent.requestBytes = Buffer.byteLength(requestText);
+        telemetry?.begin(request);
+      },
     });
     const observation: ChatGPTWebSocketObservation = { completed: false };
     try {
@@ -369,6 +376,13 @@ async function streamChatGPTWebSocket(input: {
         stream,
         model,
         options.signal,
+        {
+          ...sent,
+          transport: "websocket",
+          connectionReused,
+          chained: chained !== undefined,
+          ...(Array.isArray(request.input) && { inputItems: request.input.length }),
+        },
       );
       if (
         observation.completed &&
@@ -516,7 +530,7 @@ export function createChatGPTStream(
         const headers = await resolveHeaders(true);
         const requestText = JSON.stringify(requestBody);
         const debugHttpSse = process.env.DILIGENT_DEBUG_CHATGPT_HTTP_SSE === "1";
-        const requestByteLength = debugHttpSse ? new TextEncoder().encode(requestText).byteLength : 0;
+        const requestByteLength = Buffer.byteLength(requestText);
         let requestSummary: string = "";
         if (debugHttpSse) {
           requestSummary = summarizeChatGPTWebSocketPayload({
@@ -541,6 +555,7 @@ export function createChatGPTStream(
           headerTimeoutController.abort();
         }, headerTimeoutMs);
         let response: Response;
+        const requestStartedAt = Date.now();
         try {
           telemetry?.begin(requestBody);
           response = await fetch(CHATGPT_CODEX_URL, {
@@ -611,7 +626,12 @@ export function createChatGPTStream(
           },
         });
 
-        await handleResponsesAPIEvents(responseEvents, stream, model, options.signal);
+        await handleResponsesAPIEvents(responseEvents, stream, model, options.signal, {
+          requestStartedAt,
+          transport: "http_sse",
+          requestBytes: requestByteLength,
+          ...(Array.isArray(requestBody.input) && { inputItems: requestBody.input.length }),
+        });
       } catch (err) {
         if (useChatGPTWebSocketTransportFailure(err, providerOptions, model)) {
           transportState.consecutiveTransportFailures += 1;
