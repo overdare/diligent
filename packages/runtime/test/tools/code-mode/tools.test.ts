@@ -11,7 +11,12 @@ import {
   type ToolRunScope,
   toToolInputSchema,
 } from "@diligent/core/tool-contract";
-import { applyCodeMode, type CodeModeResultMetadata, CodeModeSession } from "@diligent/runtime/tools";
+import {
+  applyCodeMode,
+  type CodeModeResultMetadata,
+  CodeModeSession,
+  MAX_FORWARDED_NESTED_IMAGES,
+} from "@diligent/runtime/tools";
 import { z } from "zod";
 import { createBashTools } from "../../../src/tools/bash";
 import { ShellProcessRegistry } from "../../../src/tools/shell-processes";
@@ -44,8 +49,14 @@ function makeCtx(
   return { toolCallId, signal, abort: () => {}, emitNestedToolEvent: (event) => events.push(event) };
 }
 
-function setup(tools: Tool[], codeMode: "on" | "only" = "only", outputStore?: ToolOutputFileStore) {
-  const session = new CodeModeSession();
+function setup(
+  tools: Tool[],
+  codeMode: "on" | "only" = "only",
+  outputStore?: ToolOutputFileStore,
+  // Tests that need a short or exact yield pass their own floor.
+  minYieldTimeMs?: number,
+) {
+  const session = new CodeModeSession({ minYieldTimeMs });
   sessions.push(session);
   const exposed = applyCodeMode(tools, { codeMode, session, outputStore });
   const exec = exposed.find((tool) => tool.name === "exec")!;
@@ -361,7 +372,7 @@ describe("exec_wait", () => {
   });
 
   test("terminate stops a busy cell without taking the host down", async () => {
-    const { exec, execWait } = setup([]);
+    const { exec, execWait } = setup([], "only", undefined, 0);
     const running = await exec.execute({ code: "while (true) {}", yield_time_ms: 50 }, makeCtx("call-1"));
     expect(running.output).toBe("Script running with cell ID 1");
 
@@ -370,7 +381,7 @@ describe("exec_wait", () => {
 
     // Real delay: Bun 1.3 crashed shortly after terminating a Worker blocked in vm.runInContext.
     await Bun.sleep(50);
-    const next = await exec.execute({ code: `text("alive");` }, makeCtx("call-3"));
+    const next = await exec.execute({ code: `text("alive");`, yield_time_ms: 10_000 }, makeCtx("call-3"));
     expect(next.output).toBe("Script completed\nalive");
   });
 
@@ -380,6 +391,102 @@ describe("exec_wait", () => {
     const pending = exec.execute({ code: "await new Promise(() => {});" }, makeCtx("call-1", [], controller.signal));
     controller.abort();
     expect((await pending).output).toBe("Script terminated");
+  });
+});
+
+describe("yield floor", () => {
+  test("a requested yield below the floor still returns a script that finishes within the floor", async () => {
+    const { exec } = setup([], "only", undefined, 2_000);
+    const started = Date.now();
+    // Real delay in the guest: the floor is a wall-clock contract, and the script must outlive the requested 1 ms.
+    const result = await exec.execute(
+      { code: `await new Promise((resolve) => setTimeout(resolve, 200));\ntext("done");`, yield_time_ms: 1 },
+      makeCtx("call-1"),
+    );
+    expect(result.output).toBe("Script completed\ndone");
+    expect(Date.now() - started).toBeLessThan(2_000);
+  });
+
+  test("a busy script is reported running only after the floor, and exec_wait applies the same floor", async () => {
+    const { exec, execWait } = setup([], "only", undefined, 300);
+    let started = Date.now();
+    const running = await exec.execute({ code: "while (true) {}", yield_time_ms: 1 }, makeCtx("call-1"));
+    expect(running.output).toBe("Script running with cell ID 1");
+    expect(Date.now() - started).toBeGreaterThanOrEqual(300);
+
+    started = Date.now();
+    const waited = await execWait.execute({ cell_id: "1", yield_time_ms: 1 }, makeCtx("call-2"));
+    expect(waited.output).toBe("Script running with cell ID 1");
+    expect(Date.now() - started).toBeGreaterThanOrEqual(300);
+
+    started = Date.now();
+    const terminated = await execWait.execute({ cell_id: "1", terminate: true }, makeCtx("call-3"));
+    expect(terminated.output).toBe("Script terminated");
+    expect(Date.now() - started).toBeLessThan(300);
+    // Real delay: Bun 1.3 crashed shortly after terminating a Worker blocked in vm.runInContext.
+    await Bun.sleep(50);
+  });
+
+  test("yield_control() returns before the floor", async () => {
+    const { exec } = setup([], "only", undefined, 5_000);
+    const started = Date.now();
+    const result = await exec.execute({ code: "yield_control();\nawait new Promise(() => {});" }, makeCtx("call-1"));
+    expect(result.output).toBe("Script running with cell ID 1");
+    expect(Date.now() - started).toBeLessThan(5_000);
+  });
+});
+
+describe("nested tool images", () => {
+  const image = (data: string) => ({
+    type: "image" as const,
+    source: { type: "base64" as const, media_type: "image/png" as const, data },
+  });
+
+  test("images returned by nested tools are attached to the exec result in call order", async () => {
+    const shot = makeTool("shot", async (args) => ({
+      output: `saved ${args.value}.png`,
+      outputImages: [image(`png-${args.value}`)],
+    }));
+    const { exec } = setup([shot]);
+    const result = await exec.execute(
+      { code: `text(await tools.shot({ value: "a" }));\ntext(await tools.shot({ value: "b" }));` },
+      makeCtx("call-1"),
+    );
+    expect(result.outputImages?.map((block) => block.source.data)).toEqual(["png-a", "png-b"]);
+    expect(result.output).toBe(
+      [
+        "Script completed",
+        "[image 1 attached from shot (call-1#1)]",
+        "saved a.png",
+        "[image 2 attached from shot (call-1#2)]",
+        "saved b.png",
+      ].join("\n"),
+    );
+  });
+
+  test("images beyond the per-result limit are counted, not attached", async () => {
+    const shot = makeTool("shot", async () => ({ output: "saved", outputImages: [image("png")] }));
+    const { exec } = setup([shot]);
+    const calls = MAX_FORWARDED_NESTED_IMAGES + 2;
+    const result = await exec.execute(
+      { code: `for (let i = 0; i < ${calls}; i++) await tools.shot({});` },
+      makeCtx("call-1"),
+    );
+    expect(result.outputImages).toHaveLength(MAX_FORWARDED_NESTED_IMAGES);
+    expect(result.output.split("\n").at(-1)).toBe(
+      "[2 nested tool images not attached: the per-result image limit was reached; their tool outputs still name any saved files]",
+    );
+  });
+
+  test("a failed nested call attaches no images", async () => {
+    const broken = makeTool("broken", async () => ({
+      output: "capture failed",
+      outputImages: [image("partial")],
+      metadata: { error: true },
+    }));
+    const { exec } = setup([broken]);
+    const result = await exec.execute({ code: `try { await tools.broken({}); } catch {}` }, makeCtx("call-1"));
+    expect(result.outputImages).toBeUndefined();
   });
 });
 
@@ -452,7 +559,7 @@ describe("background dispatch", () => {
       await release.promise;
       return { output: "slow-done" };
     });
-    const { exec, execWait } = setup([slow]);
+    const { exec, execWait } = setup([slow], "only", undefined, 0);
     const run = makeRun();
 
     const pending = exec.execute({ code: `text(await tools.slow({}));`, yield_time_ms: 50 }, makeRunCtx("call-1", run));
@@ -461,7 +568,7 @@ describe("background dispatch", () => {
 
     release.resolve();
     await run.close();
-    const waited = await execWait.execute({ cell_id: "1" }, makeRunCtx("call-2", makeRun()));
+    const waited = await execWait.execute({ cell_id: "1", yield_time_ms: 10_000 }, makeRunCtx("call-2", makeRun()));
     expect(waited.output).toBe("Script completed\nslow-done");
   });
 

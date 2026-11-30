@@ -150,7 +150,8 @@ export function detectEntryType(raw: Record<string, unknown>, context?: DetectEn
       };
     }
     if (msg.role === "assistant") {
-      const model = asString(msg.model) ?? "unknown";
+      // Current sessions persist a { provider, modelId } reference; older ones a full card or a string.
+      const model = asString(msg.model) ?? (isRecord(msg.model) ? asString(msg.model.modelId) : undefined) ?? "unknown";
       let stopReason: "end_turn" | "tool_use" | "max_tokens" | "error" | "aborted" = "error";
       if (
         msg.stopReason === "end_turn" ||
@@ -416,7 +417,7 @@ export function parseSessionText(text: string, context?: DetectEntryContext): Se
   const entries: SessionEntry[] = [];
 
   for (const line of text.split("\n")) {
-    const trimmed = line.trim();
+    const trimmed = stripLeadingNulPadding(line).trim();
     if (!trimmed) continue;
 
     try {
@@ -435,6 +436,13 @@ export function parseSessionText(text: string, context?: DetectEntryContext): Se
   }
 
   return entries;
+}
+
+/** A lost append on a network share can zero-fill the gap before an intact line; skip that padding only. */
+function stripLeadingNulPadding(line: string): string {
+  let start = 0;
+  while (line.charCodeAt(start) === 0) start++;
+  return start === 0 ? line : line.slice(start);
 }
 
 /**
@@ -581,7 +589,7 @@ export class IncrementalParser {
 
     const entries: SessionEntry[] = [];
     for (const line of lines) {
-      const trimmed = line.trim();
+      const trimmed = stripLeadingNulPadding(line).trim();
       if (!trimmed) continue;
       try {
         const raw = JSON.parse(trimmed);

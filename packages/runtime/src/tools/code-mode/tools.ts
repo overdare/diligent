@@ -9,10 +9,10 @@ import { TOOL_CAPABILITIES } from "../tool-metadata";
 import {
   buildExecDescription,
   DEFAULT_MAX_OUTPUT_TOKENS,
-  DEFAULT_YIELD_TIME_MS,
   EXEC_TOOL_NAME,
   EXEC_WAIT_DESCRIPTION,
   EXEC_WAIT_TOOL_NAME,
+  MIN_YIELD_TIME_MS,
   toCodeModeIdentifier,
 } from "./description";
 import type { CodeModeCellSnapshot, CodeModeSession, CodeModeToolBinding } from "./session";
@@ -29,7 +29,7 @@ const ExecParams = z.object({
     .int()
     .nonnegative()
     .optional()
-    .describe(`Return early while the script keeps running after this many ms. Defaults to ${DEFAULT_YIELD_TIME_MS}.`),
+    .describe(`Longest wait in ms before returning while the script keeps running; at least ${MIN_YIELD_TIME_MS}.`),
   max_output_tokens: z
     .number()
     .int()
@@ -45,7 +45,7 @@ const ExecWaitParams = z.object({
     .int()
     .nonnegative()
     .optional()
-    .describe(`Wait before yielding more output. Defaults to ${DEFAULT_YIELD_TIME_MS} ms.`),
+    .describe(`Longest wait in ms for more output before yielding again; at least ${MIN_YIELD_TIME_MS}.`),
   max_tokens: z
     .number()
     .int()
@@ -122,7 +122,7 @@ export function applyCodeMode(tools: Tool[], options: CodeModeAssemblyOptions): 
         args.code,
         bindings,
         { ctx, registry, outputStore: options.outputStore },
-        args.yield_time_ms ?? DEFAULT_YIELD_TIME_MS,
+        args.yield_time_ms,
       );
       return toToolResult(snapshot, args.max_output_tokens ?? DEFAULT_MAX_OUTPUT_TOKENS, EXEC_TOOL_NAME, args);
     },
@@ -135,7 +135,7 @@ export function applyCodeMode(tools: Tool[], options: CodeModeAssemblyOptions): 
     async execute(args, ctx) {
       const driver = { ctx, registry, outputStore: options.outputStore };
       const snapshot = await options.session.wait(args.cell_id, driver, {
-        yieldTimeMs: args.yield_time_ms ?? DEFAULT_YIELD_TIME_MS,
+        yieldTimeMs: args.yield_time_ms,
         terminate: args.terminate === true,
       });
       if (!snapshot) {
