@@ -112,6 +112,4 @@ export interface CollabToolDeps {
   agentLoopHookFactories?: readonly AgentLoopHookFactory[];
   /** `tools.codeMode` applied to each child agent's tool list (each child gets its own cells and store). */
   codeMode?: CodeMode;
-  /** `tools.deferred`, applied with code mode to each child agent's tool list. */
-  deferredToolNames?: readonly string[];
 }

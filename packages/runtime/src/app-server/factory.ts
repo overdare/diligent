@@ -193,7 +193,6 @@ async function buildRuntimeAgentTools(
       .join("\n");
   };
   const codeMode = runtimeConfig.diligent.tools?.codeMode ?? "on";
-  const deferredToolNames = runtimeConfig.diligent.tools?.deferred;
   const shellProcesses = request.shellProcesses ?? new ShellProcessRegistry();
   const toolsResult = await buildDefaultTools({
     cwd,
@@ -222,7 +221,6 @@ async function buildRuntimeAgentTools(
         ?.map((provider) => provider.createAgentLoopHooks)
         .filter((factory) => factory !== undefined),
       codeMode,
-      deferredToolNames,
     },
     toolsConfig: runtimeConfig.diligent.tools,
     skills: { skills: activeSkills.skills, errors: activeSkills.errors, reload: () => loadSkills(cwd) },
@@ -278,7 +276,6 @@ async function buildRuntimeAgentTools(
       runObserved: request.runObserved,
       observeModelAttempt: request.observeModelAttempt,
       codeMode,
-      deferredToolNames,
       onChildEntryAppended,
       getUserId,
     });
@@ -287,7 +284,6 @@ async function buildRuntimeAgentTools(
   const codeModeSession = existingAgent?.codeModeSession ?? new CodeModeSession();
   const tools = applyCodeMode(filteredTools, {
     codeMode,
-    deferredToolNames,
     session: codeModeSession,
     outputStore: selectedOutputStore ?? toolOutputStore,
   });

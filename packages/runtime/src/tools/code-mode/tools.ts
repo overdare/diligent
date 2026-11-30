@@ -6,11 +6,9 @@ import { z } from "zod";
 import { hasBuiltinBashWait, isYieldingBash, restrictBash, supportsPrivateBash } from "../bash";
 import { createToolEndRenderPayloadFromInput } from "../render-strategies";
 import { TOOL_CAPABILITIES } from "../tool-metadata";
-import { createDescribeToolsTool } from "./describe-tools";
 import {
   buildExecDescription,
   DEFAULT_MAX_OUTPUT_TOKENS,
-  DESCRIBE_TOOLS_TOOL_NAME,
   EXEC_TOOL_NAME,
   EXEC_WAIT_DESCRIPTION,
   EXEC_WAIT_TOOL_NAME,
@@ -70,11 +68,6 @@ export interface CodeModeAssemblyOptions {
   codeMode: CodeMode;
   session: CodeModeSession;
   outputStore?: ToolOutputFileStore;
-  /**
-   * `tools.deferred`: nested-callable tools kept out of the model's tool list (and out of the `only`
-   * declarations). They stay callable through `exec`; `describe_tools` returns their declarations.
-   */
-  deferredToolNames?: readonly string[];
 }
 
 /**
@@ -92,15 +85,9 @@ export function applyCodeMode(tools: Tool[], options: CodeModeAssemblyOptions): 
   }
   // biome-ignore lint/plugin/no-tiny-function: several filters must agree on which tools are nested
   const isNested = (tool: Tool) => !tool.modelExposure && !TOOL_CAPABILITIES[tool.name]?.codeModeDirect;
-  const deferredNames = new Set(options.deferredToolNames);
-  // Shell tools keep their direct background and private-terminal routes, which `exec` cannot provide.
-  // biome-ignore lint/plugin/no-tiny-function: the tool list, exec declarations, and describe_tools must agree
-  const isDeferred = (tool: Tool) =>
-    deferredNames.has(tool.name) && isNested(tool) && !isYieldingBash(tool) && !supportsPrivateBash(tool);
   const nestedTools = tools
     .filter(isNested)
     .map((tool) => (isYieldingBash(tool) ? restrictBash(tool, "foreground") : tool));
-  const deferredTools = nestedTools.filter(isDeferred);
   const registry = new Map(nestedTools.map((tool) => [tool.name, tool]));
   const bindings = bindNestedTools(nestedTools);
   // A yielded cell keeps running nested calls while the model issues direct calls; direct calls of the
@@ -110,8 +97,6 @@ export function applyCodeMode(tools: Tool[], options: CodeModeAssemblyOptions): 
       (tool) =>
         tool.name !== EXEC_TOOL_NAME &&
         tool.name !== EXEC_WAIT_TOOL_NAME &&
-        tool.name !== DESCRIBE_TOOLS_TOOL_NAME &&
-        !isDeferred(tool) &&
         (options.codeMode === "on" ||
           !isNested(tool) ||
           supportsPrivateBash(tool) ||
@@ -128,9 +113,8 @@ export function applyCodeMode(tools: Tool[], options: CodeModeAssemblyOptions): 
     name: EXEC_TOOL_NAME,
     description: buildExecDescription(
       options.codeMode,
-      nestedTools.filter((tool) => !isDeferred(tool)),
+      nestedTools,
       tools.filter((tool) => !isNested(tool)),
-      deferredTools.length > 0,
     ),
     parameters: ExecParams,
     async execute(args, ctx) {
@@ -161,8 +145,7 @@ export function applyCodeMode(tools: Tool[], options: CodeModeAssemblyOptions): 
     },
   };
 
-  if (deferredTools.length === 0) return [...direct, exec, execWait];
-  return [...direct, exec, execWait, createDescribeToolsTool(deferredTools)];
+  return [...direct, exec, execWait];
 }
 
 function gateDirectTool(tool: Tool, gate: ToolGate): Tool {

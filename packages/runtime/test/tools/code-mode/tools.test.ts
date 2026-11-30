@@ -102,58 +102,6 @@ describe("applyCodeMode exposure", () => {
   });
 });
 
-describe("deferred tools", () => {
-  const echo = makeTool("echo", async (args) => ({ output: `echo:${args.value}` }));
-  const heavy = makeTool("heavy", async (args) => ({ output: `heavy:${args.value}` }), {
-    description: "Builds heavy things. Long details follow that the index must not repeat.",
-  });
-  const plan = makeTool("plan", async () => ({ output: "" }));
-
-  function setupDeferred(codeMode: "on" | "only", deferredToolNames: string[]) {
-    const session = new CodeModeSession();
-    sessions.push(session);
-    const exposed = applyCodeMode([echo, heavy, plan], { codeMode, session, deferredToolNames });
-    const byName = (name: string) => exposed.find((tool) => tool.name === name);
-    return { exposed, exec: byName("exec")!, describe: byName("describe_tools") };
-  }
-
-  test.each(["on", "only"] as const)(
-    "%s mode keeps deferred tools out of the tool list but callable in exec",
-    async (mode) => {
-      const { exposed, exec } = setupDeferred(mode, ["heavy"]);
-      expect(exposed.map((tool) => tool.name)).not.toContain("heavy");
-      expect(exposed.map((tool) => tool.name)).toContain("describe_tools");
-      expect(exec.description).not.toContain("heavy(args");
-      const result = await exec.execute({ code: `text(await tools.heavy({ value: "x" }));` }, makeCtx("call-1"));
-      expect(result.output).toBe("Script completed\nheavy:x");
-    },
-  );
-
-  test("describe_tools indexes deferred tools and returns their declarations by name or query", async () => {
-    const { describe } = setupDeferred("on", ["heavy"]);
-    expect(describe?.description).toContain("`heavy`: Builds heavy things.");
-    expect(describe?.description).not.toContain("Long details");
-
-    const byName = await describe!.execute({ names: ["heavy"] }, makeCtx("call-1"));
-    expect(byName.output).toContain("Long details follow");
-    expect(byName.output).toContain("declare const tools: { heavy(args: {");
-    const byQuery = await describe!.execute({ query: "HEAVY things" }, makeCtx("call-2"));
-    expect(byQuery.output).toBe(byName.output);
-    const unknown = await describe!.execute({ names: ["echo"] }, makeCtx("call-3"));
-    expect(unknown.output).toContain("No deferred tool matches");
-    expect(unknown.output).toContain("`heavy`");
-  });
-
-  test("names that are not deferrable change nothing, and off mode ignores the setting", () => {
-    const { exposed } = setupDeferred("on", ["plan", "missing"]);
-    expect(exposed.map((tool) => tool.name)).toEqual(["echo", "heavy", "plan", "exec", "exec_wait"]);
-    const tools = [echo, heavy];
-    expect(
-      applyCodeMode(tools, { codeMode: "off", session: new CodeModeSession(), deferredToolNames: ["heavy"] }),
-    ).toBe(tools);
-  });
-});
-
 describe("exec", () => {
   test("runs nested tools, emits nested events, and records them for history", async () => {
     const metadata = {

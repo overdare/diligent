@@ -141,14 +141,6 @@ describe("applyToolConfigPatch", () => {
       applyToolConfigPatch({ codeMode: "on", builtin: { bash: false } }, { builtin: { bash: true } }),
     ).toBeUndefined();
   });
-
-  it("preserves file-only deferred tools across tool-settings patches", () => {
-    expect(applyToolConfigPatch({ deferred: ["vfx_upsert"] }, { builtin: { bash: false } })).toEqual({
-      builtin: { bash: false },
-      deferred: ["vfx_upsert"],
-    });
-    expect(applyToolConfigPatch({ deferred: [] }, { builtin: { bash: true } })).toBeUndefined();
-  });
 });
 
 describe("writeProjectToolsConfig", () => {

@@ -203,7 +203,6 @@ export class AgentRegistry {
       observeModelAttempt: next.observeModelAttempt,
       agentLoopHookFactories: next.agentLoopHookFactories,
       codeMode: next.codeMode,
-      deferredToolNames: next.deferredToolNames,
     };
     // Sync the collab event handler if it was updated
     if (next.onCollabEvent !== undefined) {
@@ -440,7 +439,6 @@ export class AgentRegistry {
         const filteredTools = result.tools.filter((tool) => allowedChildToolNames.has(tool.name));
         const exposedTools = applyCodeMode(filteredTools, {
           codeMode: this.deps.codeMode ?? "on",
-          deferredToolNames: this.deps.deferredToolNames,
           session: childCodeModeSession,
           outputStore: this.deps.toolOutputStore ?? toolOutputStore,
         });

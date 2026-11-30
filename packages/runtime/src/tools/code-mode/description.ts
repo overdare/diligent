@@ -54,48 +54,31 @@ export function toCodeModeIdentifier(name: string): string {
   return identifier || "_";
 }
 
-/** Direct tool that returns declarations of deferred nested tools (`tools.deferred`). */
-export const DESCRIBE_TOOLS_TOOL_NAME = "describe_tools";
-
 /**
  * Builds the `exec` description. In `only` mode the nested tools are hidden from the model's tool
- * list, so their descriptions and TypeScript declarations move into this description. Deferred tools are
- * callable through `tools` too but are declared only on request, through `describe_tools`.
+ * list, so their descriptions and TypeScript declarations move into this description.
  */
-export function buildExecDescription(
-  codeMode: "on" | "only",
-  declaredNestedTools: Tool[],
-  directOnlyTools: Tool[],
-  hasDeferredTools: boolean,
-): string {
+export function buildExecDescription(codeMode: "on" | "only", nestedTools: Tool[], directOnlyTools: Tool[]): string {
   let directOnly: string = "";
   if (directOnlyTools.length) {
     directOnly = `These tools must be called directly, not through \`tools\`: ${directOnlyTools.map((tool) => `\`${tool.name}\``).join(", ")}.`;
-  }
-  let deferred: string = "";
-  if (hasDeferredTools) {
-    deferred = `More nested tools are callable through \`tools\` but not declared here; call \`${DESCRIBE_TOOLS_TOOL_NAME}\` for their declarations before using them.`;
   }
   if (codeMode === "on") {
     return [
       EXEC_DESCRIPTION,
       "Only tools listed in `ALL_TOOLS` are callable through `tools`, with the same input object as their direct calls.",
       directOnly,
-      deferred,
     ]
       .filter(Boolean)
       .join("\n\n");
   }
-  const sections = declaredNestedTools.map(renderNestedToolDeclaration);
-  return [EXEC_DESCRIPTION, directOnly, deferred, "## Nested tools", ...sections].filter(Boolean).join("\n\n");
-}
-
-/** A nested tool's description plus its TypeScript declaration on the guest `tools` object. */
-export function renderNestedToolDeclaration(tool: Tool): string {
-  const globalName = toCodeModeIdentifier(tool.name);
-  const heading = globalName === tool.name ? `### \`${globalName}\`` : `### \`${globalName}\` (\`${tool.name}\`)`;
-  const declaration = `declare const tools: { ${globalName}(args: ${renderJsonSchemaType(toToolInputSchema(tool), 1)}): Promise<string>; };`;
-  return `${heading}\n${tool.description.trim()}\n\n\`\`\`ts\n${declaration}\n\`\`\``;
+  const sections = nestedTools.map((tool) => {
+    const globalName = toCodeModeIdentifier(tool.name);
+    const heading = globalName === tool.name ? `### \`${globalName}\`` : `### \`${globalName}\` (\`${tool.name}\`)`;
+    const declaration = `declare const tools: { ${globalName}(args: ${renderJsonSchemaType(toToolInputSchema(tool), 1)}): Promise<string>; };`;
+    return `${heading}\n${tool.description.trim()}\n\n\`\`\`ts\n${declaration}\n\`\`\``;
+  });
+  return [EXEC_DESCRIPTION, directOnly, "## Nested tools", ...sections].filter(Boolean).join("\n\n");
 }
 
 /** Renders a JSON Schema as a TypeScript type expression for model-facing declarations. */

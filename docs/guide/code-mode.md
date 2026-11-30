@@ -22,20 +22,6 @@ Code mode defaults to `on` for root and child agents on every provider. To overr
 
 After a config reload (`config/reload`, e.g. Web/TUI `/reload`) or server restart, new threads use the new value. A thread whose agent is already loaded keeps its tool list until the agent is rebuilt (server restart) or its tools refresh on a model or fast-mode change. Existing explicit `off` and `only` settings override the default and survive tool-settings writes from Web/TUI; the default `on` value is omitted when normalizing the stored config.
 
-### Deferred tools
-
-`tools.deferred` (file-only, same global layer) lists nested-callable tools to keep out of the model's tool list in `on` and `only` modes, so their schemas are not sent with every request:
-
-```jsonc
-{
-  "tools": {
-    "deferred": ["vfx_recipe_upsert", "performance_capture"]
-  }
-}
-```
-
-A deferred tool stays callable inside `exec` as `tools.<name>(args)`. In `only` mode its declaration also leaves the `exec` description. When any tool is deferred, the model gets one more direct tool, `describe_tools`: its description is a fixed index (name and first sentence of each deferred tool), and a call with `names` or `query` returns the full descriptions and TypeScript declarations (at most 8 tools and 60,000 characters per call; a single requested tool is always returned whole). The tool list and index do not change between turns, so the request prefix stays cacheable. Direct-only tools, provider-native tools, shell tools with background or private-terminal modes, and unknown names are never deferred. `off` mode ignores the setting. Child agents apply the same list.
-
 Direct-only tools never become nested: tools flagged `codeModeDirect` in `packages/runtime/src/tools/tool-metadata.ts` (`plan`, `request_user_input`, `skill`, `read_image`, goal tools, collab tools) and provider-native tools (`modelExposure`). Their results drive client UI, user interaction, or image content that cannot cross the JSON-only guest bridge.
 
 The `exec` description lists the direct-only tools and tells the model to call them directly. In `on` mode, `ALL_TOOLS` identifies which tools are callable inside `exec`; a tool's presence in the direct tool list does not imply it is nested-callable.
