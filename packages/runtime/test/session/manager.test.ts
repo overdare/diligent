@@ -256,6 +256,14 @@ describe("SessionManager", () => {
     const { entries } = await readSessionFile(mgr.sessionPath!);
     expect(entries.length).toBeGreaterThanOrEqual(2);
     expect(entries[0].type).toBe("message");
+    // Assistant entries carry the model call timing measured by the agent loop.
+    const assistant = entries.find((entry) => entry.type === "message" && entry.message.role === "assistant");
+    if (assistant?.type !== "message" || assistant.message.role !== "assistant") throw new Error("expected assistant");
+    expect(assistant.message.timing).toMatchObject({
+      requestStartedAt: expect.any(Number),
+      totalMs: expect.any(Number),
+    });
+    expect(assistant.message.timing?.firstOutputMs).toBeGreaterThanOrEqual(0);
 
     // Events should include turn lifecycle
     expect(events.some((e) => e.type === "turn_start")).toBe(true);

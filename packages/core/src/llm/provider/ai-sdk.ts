@@ -313,6 +313,7 @@ export function mapAISDKFinishReason(reason: string): StopReason {
 export function mapAISDKUsage(usage: LanguageModelUsage): Usage {
   const cacheReadTokens = usage.inputTokenDetails.cacheReadTokens ?? 0;
   const cacheWriteTokens = usage.inputTokenDetails.cacheWriteTokens ?? 0;
+  const reasoningTokens = usage.outputTokenDetails.reasoningTokens;
   return {
     inputTokens:
       usage.inputTokenDetails.noCacheTokens ??
@@ -320,5 +321,6 @@ export function mapAISDKUsage(usage: LanguageModelUsage): Usage {
     outputTokens: usage.outputTokens ?? 0,
     cacheReadTokens,
     cacheWriteTokens,
+    ...(reasoningTokens !== undefined && { reasoningTokens }),
   };
 }

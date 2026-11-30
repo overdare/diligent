@@ -84,14 +84,39 @@ export interface StreamContext {
   compactionSummary?: Record<string, unknown>;
 }
 
+/**
+ * Transport facts for one request exchange. Timestamps are epoch ms. Providers push a fresh
+ * snapshot as an `exchange` event when the first server event arrives and again when generation
+ * starts; a later snapshot supersedes earlier ones, including those of a replayed or retried request.
+ */
+export interface ProviderExchange {
+  /** When the request was written to the transport. */
+  requestStartedAt: number;
+  transport: string;
+  connectionReused?: boolean;
+  /** Only new input was sent on top of a connection-local previous response. */
+  chained?: boolean;
+  requestBytes?: number;
+  inputItems?: number;
+  /** First server event of any kind. */
+  firstEventAt?: number;
+  /** First event showing generation started, including hidden or encrypted reasoning. */
+  firstTokenAt?: number;
+}
+
 export interface ModelExchangeObservation {
   firstText(): void;
+  /** First thinking, text, tool call, or content block output. */
+  firstOutput(): void;
+  /** Receives each `exchange` snapshot of the observed request. */
+  exchange(exchange: ProviderExchange): void;
   usage(counts: {
     prompt?: number;
     completion?: number;
     total?: number;
     cacheRead?: number;
     cacheWrite?: number;
+    reasoning?: number;
   }): void;
   end(output?: AssistantMessage, failure?: { errorType?: string; statusCode?: number }): void;
 }
@@ -99,7 +124,7 @@ export interface ModelExchangeObservation {
 export interface StreamOptions {
   observeExchange?(
     model: Model,
-    input: { instructions?: unknown; input?: unknown },
+    input: { instructions?: unknown; input?: unknown; reasoningEffort?: string; serviceTier?: string },
   ): ModelExchangeObservation | undefined;
   signal?: AbortSignal;
   maxTokens?: number;
@@ -218,9 +243,18 @@ export class ProviderError extends Error {
   }
 }
 
-// Provider events — 11 types
+/** Retry history attached to the `done` event of a call that needed more than one attempt. */
+export interface ProviderRetrySummary {
+  attempts: number;
+  /** Sum of the scheduled backoff delays. */
+  delayMs: number;
+  /** Epoch ms when the successful attempt began. */
+  finalAttemptStartedAt: number;
+}
+
 export type ProviderEvent =
   | { type: "start" }
+  | { type: "exchange"; exchange: ProviderExchange }
   | { type: "text_delta"; delta: string }
   | { type: "text_end"; text: string }
   | { type: "thinking_delta"; delta: string }
@@ -231,7 +265,7 @@ export type ProviderEvent =
   | { type: "tool_call_end"; id: string; name: string; input: Record<string, unknown> }
   | { type: "usage"; usage: Usage }
   | { type: "retry"; attempt: number; maxAttempts: number; delayMs: number; error: ProviderError }
-  | { type: "done"; stopReason: StopReason; message: AssistantMessage }
+  | { type: "done"; stopReason: StopReason; message: AssistantMessage; retry?: ProviderRetrySummary }
   | { type: "error"; error: Error };
 
 export interface ProviderResult {

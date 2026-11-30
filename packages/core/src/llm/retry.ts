@@ -83,6 +83,7 @@ function updateOutputState(current: AttemptOutputState, event: ProviderEvent): A
     case "tool_call_start":
     case "tool_call_delta":
       return "discardable_draft";
+    case "exchange":
     case "start":
     case "usage":
     case "retry":
@@ -275,6 +276,7 @@ export function withRetry(
       },
     );
     const work = (async () => {
+      let retryDelayMs = 0;
       for (let attempt = 1; attempt <= retryConfig.maxAttempts; attempt++) {
         if (signal?.aborted) {
           logRetry(retryLogger, "retry_aborted", { attempt, maxAttempts: retryConfig.maxAttempts });
@@ -285,6 +287,7 @@ export function withRetry(
           return;
         }
 
+        const attemptStartedAt = Date.now();
         let observation: ModelAttemptObservation | undefined;
         safelyObserve(() => {
           observation = observeAttempt?.(attempt, callId);
@@ -310,6 +313,11 @@ export function withRetry(
         if (result.type === "success") {
           if (attempt > 1) {
             logRetry(retryLogger, "retry_recovered", { attempt, maxAttempts: retryConfig.maxAttempts });
+            stream.push({
+              ...result.event,
+              retry: { attempts: attempt, delayMs: retryDelayMs, finalAttemptStartedAt: attemptStartedAt },
+            });
+            return;
           }
           stream.push(result.event);
           return;
@@ -352,6 +360,7 @@ export function withRetry(
           });
         }
 
+        retryDelayMs += decision.delayMs;
         await waitForRetryDelay(decision.delayMs, signal);
       }
     })().catch((err) => {

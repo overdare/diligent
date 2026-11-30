@@ -6,6 +6,8 @@ import type {
   FunctionToolDefinition,
   Model,
   ModelRef,
+  ProviderExchange,
+  ProviderRetrySummary,
   StreamContext,
   StreamFunction,
   SystemSection,
@@ -14,7 +16,7 @@ import type {
 import { resolveMaxTokens } from "../llm/types";
 import { toToolInputSchema } from "../tool/input-schema";
 import type { Tool } from "../tool/types";
-import type { AssistantMessage, Message } from "../types";
+import type { AssistantMessage, AssistantMessageTiming, Message } from "../types";
 import type { AgentStream } from "./types";
 import { toSerializableError } from "./util/errors";
 
@@ -91,32 +93,49 @@ export async function streamAssistantMessage(
     hashes: promptHashes,
   });
 
+  const effort = request.config.model.supportsThinking ? request.config.effort : undefined;
+  const fastMode = request.config.model.supportsFastMode ? (request.config.fastMode ?? false) : undefined;
+  const streamStartedAt = Date.now();
   const providerStream = runtime.providerStream(request.config.model, context, {
     signal: request.signal,
     effort: request.config.effort,
-    fastMode: request.config.model.supportsFastMode ? (request.config.fastMode ?? false) : undefined,
+    fastMode,
     sessionId: request.sessionId,
     maxTokens: resolveMaxTokens(request.config.model),
     turnStateRef: request.turnScope.turnStateRef,
     turnScope: request.turnScope,
   });
 
-  const _requestStartedAt = Date.now();
   const messageItemId = generateItemId();
   let currentMessage: AssistantMessage | undefined;
   let sawDone = false;
+  let exchange: ProviderExchange | undefined;
+  let firstOutputAt: number | undefined;
 
   for await (const event of providerStream) {
     switch (event.type) {
       case "done":
         sawDone = true;
-        currentMessage = event.message;
-        stream.emit({ type: "message_end", itemId: messageItemId, message: event.message });
+        // Copy: provider-owned messages may be shared, e.g. by mock fixtures.
+        currentMessage = {
+          ...event.message,
+          timing: createAssistantTiming({
+            streamStartedAt,
+            finishedAt: Date.now(),
+            exchange,
+            firstOutputAt,
+            retry: event.retry,
+            effort,
+            fastMode,
+          }),
+        };
+        stream.emit({ type: "message_end", itemId: messageItemId, message: currentMessage });
         break;
       case "error":
         providerStream.result().catch(() => {});
         throw event.error;
       case "retry":
+        firstOutputAt = undefined;
         if (currentMessage) {
           stream.emit({
             type: "message_discarded",
@@ -129,9 +148,13 @@ export async function streamAssistantMessage(
           currentMessage = undefined;
         }
         break;
+      case "exchange":
+        exchange = event.exchange;
+        break;
       case "text_delta":
       case "thinking_delta": {
         currentMessage = ensureCurrentMessage(currentMessage, request.config.model, stream, messageItemId);
+        if (event.delta) firstOutputAt ??= Date.now();
 
         let delta: { type: "text_delta"; delta: string } | { type: "thinking_delta"; delta: string };
         if (event.type === "text_delta") {
@@ -149,6 +172,7 @@ export async function streamAssistantMessage(
       }
       case "content_block": {
         currentMessage = ensureCurrentMessage(currentMessage, request.config.model, stream, messageItemId);
+        firstOutputAt ??= Date.now();
         currentMessage.content.push(event.block);
         stream.emit({
           type: "message_delta",
@@ -166,6 +190,7 @@ export async function streamAssistantMessage(
       case "tool_call_delta":
       case "tool_call_end":
         currentMessage = ensureCurrentMessage(currentMessage, request.config.model, stream, messageItemId);
+        firstOutputAt ??= Date.now();
         break;
       case "usage":
         break;
@@ -183,8 +208,49 @@ export async function streamAssistantMessage(
     throw new Error("Provider stream ended without producing a message");
   }
 
-  const result = await providerStream.result();
-  return result.message;
+  await providerStream.result();
+  return currentMessage;
+}
+
+/**
+ * Durations are relative to the successful attempt's send time. The provider reports it with an
+ * `exchange` event; otherwise the retry summary or the local stream start stands in.
+ */
+function createAssistantTiming(input: {
+  streamStartedAt: number;
+  finishedAt: number;
+  exchange?: ProviderExchange;
+  firstOutputAt?: number;
+  retry?: ProviderRetrySummary;
+  effort?: ThinkingEffort;
+  fastMode?: boolean;
+}): AssistantMessageTiming {
+  const { retry, firstOutputAt } = input;
+  let exchange = input.exchange;
+  // An exchange from a failed earlier attempt does not describe the successful request.
+  if (exchange && retry && exchange.requestStartedAt < retry.finalAttemptStartedAt) exchange = undefined;
+  const requestStartedAt = exchange?.requestStartedAt ?? retry?.finalAttemptStartedAt ?? input.streamStartedAt;
+  const timing: AssistantMessageTiming = {
+    requestStartedAt,
+    totalMs: Math.max(0, input.finishedAt - requestStartedAt),
+  };
+  if (exchange?.firstEventAt !== undefined) timing.firstEventMs = Math.max(0, exchange.firstEventAt - requestStartedAt);
+  if (exchange?.firstTokenAt !== undefined) timing.firstTokenMs = Math.max(0, exchange.firstTokenAt - requestStartedAt);
+  if (firstOutputAt !== undefined) timing.firstOutputMs = Math.max(0, firstOutputAt - requestStartedAt);
+  if (retry) {
+    timing.attempts = retry.attempts;
+    timing.retryDelayMs = Math.round(retry.delayMs);
+  }
+  if (exchange) {
+    timing.transport = exchange.transport;
+    if (exchange.connectionReused !== undefined) timing.connectionReused = exchange.connectionReused;
+    if (exchange.chained !== undefined) timing.chained = exchange.chained;
+    if (exchange.requestBytes !== undefined) timing.requestBytes = exchange.requestBytes;
+    if (exchange.inputItems !== undefined) timing.inputItems = exchange.inputItems;
+  }
+  if (input.effort !== undefined) timing.effort = input.effort;
+  if (input.fastMode !== undefined) timing.fastMode = input.fastMode;
+  return timing;
 }
 
 function computePromptContextHashes(context: StreamContext): string[] {
