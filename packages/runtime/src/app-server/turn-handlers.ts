@@ -2,6 +2,7 @@
 
 import { toSerializableError } from "@diligent/core/agent";
 import { resolveModel, sameModelRef } from "@diligent/core/model-registry";
+import { createLogger } from "@diligent/logging";
 import type { GoalController, GoalWorkScope } from "../goals/controller";
 import type { GoalToolHost } from "../goals/tools";
 import { runCombinedHooks } from "../hooks/runner";
@@ -15,6 +16,8 @@ import {
 import type { SessionRunOutcome } from "../session/types";
 import { generateEntryId } from "../session/types";
 import { resetTurnRuntimeState, type ThreadHandlersContext, type ThreadRuntime } from "./thread-handlers";
+
+const logger = createLogger({ scope: "runtime.app-server.turn" });
 
 const BUILTIN_COMMAND_NAMES = new Set([
   "goal",
@@ -109,6 +112,11 @@ async function initializeTurnRuntime(
     runtime.isRunning = true;
     const turnId = `turn-${crypto.randomUUID().slice(0, 8)}`;
     runtime.currentTurnId = turnId;
+    // Lets an operator tell a second in-process runtime from a second process writing one session.
+    logger.info("turn.admitted", {
+      message: "Turn admitted",
+      fields: { threadId: runtime.id, turnId, pid: process.pid, internal: !!internal },
+    });
     return { runtime, turnId };
   } finally {
     if (!internal) runtime.pendingUserStarts = (runtime.pendingUserStarts ?? 1) - 1;

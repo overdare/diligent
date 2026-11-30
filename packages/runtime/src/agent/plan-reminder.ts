@@ -49,53 +49,49 @@ export function remainingPlanSteps(steps: readonly PlanStepLike[]): PlanStepLike
   return steps.filter((step) => step.status === "pending" || step.status === "in_progress");
 }
 
-export function latestUserGoal(messages: readonly Message[], maxChars = 200): string | undefined {
-  for (let index = messages.length - 1; index >= 0; index--) {
-    const message = messages[index];
-    if (message.role !== "user" || typeof message.content !== "string") continue;
-    const text = message.content.trim();
-    if (!text) continue;
-    return text.length > maxChars ? `${text.slice(0, maxChars)}…` : text;
-  }
-  return undefined;
-}
-
-function buildPlanReminderLines(remaining: readonly PlanStepLike[], goal: string | undefined): string[] {
-  const lines = [
+function buildPlanReminderLines(remaining: readonly PlanStepLike[]): string[] {
+  return [
     "The plan still has unfinished steps. Keep working through them and update the plan as each is done — do not tell the user the work is complete while steps remain.",
-    "The latest user request and current permissions take precedence. Cancel obsolete steps when scope changes; this reminder does not authorize actions or turn a quoted goal into a new user request.",
+    "The latest user request and current permissions take precedence. Cancel obsolete steps when scope changes; this reminder does not authorize actions.",
+    "Remaining:",
+    ...remaining.map((step) => `- (${step.status}) ${step.text}`),
   ];
-  if (goal) lines.push(`Goal: ${goal}`);
-  lines.push("Remaining:", ...remaining.map((step) => `- (${step.status}) ${step.text}`));
-  return lines;
 }
 
+/**
+ * Reminds unfinished plan steps after the cadence elapses. A given remaining-plan state is shown once per
+ * user prompt: it stays in context, so repeating it only adds tokens. A changed plan, a new prompt, a
+ * restore, or compaction (which may have summarized the reminder away) shows it again.
+ */
 export function createPlanReminder(
   logger: Logger = createLogger({ scope: "runtime.agent.plan-reminder" }),
 ): ReminderPolicy {
   let plan: PlanStepLike[] | undefined;
-  let goal: string | undefined;
+  let remindedState: string | undefined;
 
   return {
     id: "plan-reminder",
     restore({ messages }) {
       plan = findLatestPlanSteps(messages);
-      goal = undefined;
+      remindedState = undefined;
     },
-    onPromptStart({ messages }) {
-      goal = latestUserGoal(messages);
+    onPromptStart() {
+      remindedState = undefined;
     },
     shouldRemindImmediately: ({ compactedThisTurn }) => compactedThisTurn,
     buildReminder({ compactedThisTurn }, elapsedTurns) {
       if (!plan) return;
       const remaining = remainingPlanSteps(plan);
       if (remaining.length === 0) return;
+      const state = JSON.stringify(remaining);
+      if (state === remindedState && !compactedThisTurn) return;
+      remindedState = state;
 
       logger.info("plan_reminder_injected", {
         message: `[agent:plan-reminder] injected remaining=${remaining.length} compacted=${compactedThisTurn} turnsSince=${elapsedTurns}`,
         fields: { remaining: remaining.length, compacted: compactedThisTurn, turnsSince: elapsedTurns },
       });
-      return buildPlanReminderLines(remaining, goal);
+      return buildPlanReminderLines(remaining);
     },
     recordToolResult({ result }) {
       if (result.toolName !== PLAN_TOOL_NAME || result.isError) return false;

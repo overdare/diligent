@@ -5,7 +5,8 @@ import { toToolInputSchema } from "@diligent/core/tool-contract";
 
 export const EXEC_TOOL_NAME = "exec";
 export const EXEC_WAIT_TOOL_NAME = "exec_wait";
-export const DEFAULT_YIELD_TIME_MS = 10_000;
+/** `exec`/`exec_wait` wait at least this long before reporting a running script (see CodeModeSessionOptions). */
+export const MIN_YIELD_TIME_MS = 10_000;
 export const DEFAULT_MAX_OUTPUT_TOKENS = 10_000;
 
 const MAX_SCHEMA_DEPTH = 6;
@@ -18,7 +19,7 @@ const EXEC_DESCRIPTION = `Run JavaScript code to orchestrate/compose tool calls.
 - Nested tools run with the same approvals and permissions as direct tool calls. Independent calls may run concurrently with \`Promise.all\`; tools that are not parallel-safe still run one at a time.
 - Runs plain JavaScript only: no Node or Bun APIs, no require/import, no file system, no network, no console. Do all I/O through \`tools\`.
 - \`code\` is raw JavaScript source, not JSON, quoted strings, or markdown code fences. Write multi-line text (shell heredocs, file contents, patches, reports) as template literals (\`\` \`...\` \`\`); a raw line break inside "..." or '...' is a SyntaxError.
-- \`yield_time_ms\` makes \`exec\` return early while the script keeps running. Defaults to ${DEFAULT_YIELD_TIME_MS} ms. A running script keeps making its nested tool calls in the background until the current turn ends; calls requested after that wait for the next \`${EXEC_WAIT_TOOL_NAME}\`. Before ending your turn, wait on a cell whose remaining steps (cleanup, stop, capture) must happen on time.
+- \`exec\` waits until the script finishes, calls \`yield_control()\`, or runs for \`yield_time_ms\`, which is at least ${MIN_YIELD_TIME_MS} ms (smaller values are raised; pass more to wait longer). Finished results come back in this call, so do not shorten the wait to poll. A running script keeps making its nested tool calls in the background until the current turn ends; calls requested after that wait for the next \`${EXEC_WAIT_TOOL_NAME}\`. Before ending your turn, wait on a cell whose remaining steps (cleanup, stop, capture) must happen on time.
 - Your direct calls of tools that are not parallel-safe wait for the script's in-progress non-parallel nested call, and vice versa.
 - \`max_output_tokens\` sets the token budget for the returned output. Defaults to ${DEFAULT_MAX_OUTPUT_TOKENS} tokens.
 - When the script finishes, its context ends and unawaited promises and pending nested calls are discarded.
@@ -40,7 +41,7 @@ The result starts with one status line: \`Script completed\`, \`Script failed\` 
 export const EXEC_WAIT_DESCRIPTION = `Waits on a yielded \`${EXEC_TOOL_NAME}\` cell and returns new output or completion.
 - Use \`${EXEC_WAIT_TOOL_NAME}\` only after \`${EXEC_TOOL_NAME}\` returns \`Script running with cell ID ...\`.
 - \`cell_id\` identifies the running \`${EXEC_TOOL_NAME}\` cell to resume.
-- \`yield_time_ms\` controls how long to wait for more output before yielding again. Defaults to ${DEFAULT_YIELD_TIME_MS} ms.
+- \`yield_time_ms\` is how long to wait for completion before yielding again: at least ${MIN_YIELD_TIME_MS} ms (smaller values are raised).
 - \`max_tokens\` limits how much new output this call returns. Defaults to ${DEFAULT_MAX_OUTPUT_TOKENS} tokens.
 - \`terminate: true\` stops the running cell; false or omitted waits for output.
 - Returns only the new output since the last yield, or the final completion or termination result for that cell.
@@ -58,9 +59,10 @@ export function toCodeModeIdentifier(name: string): string {
  * list, so their descriptions and TypeScript declarations move into this description.
  */
 export function buildExecDescription(codeMode: "on" | "only", nestedTools: Tool[], directOnlyTools: Tool[]): string {
-  const directOnly = directOnlyTools.length
-    ? `These tools must be called directly, not through \`tools\`: ${directOnlyTools.map((tool) => `\`${tool.name}\``).join(", ")}.`
-    : "";
+  let directOnly: string = "";
+  if (directOnlyTools.length) {
+    directOnly = `These tools must be called directly, not through \`tools\`: ${directOnlyTools.map((tool) => `\`${tool.name}\``).join(", ")}.`;
+  }
   if (codeMode === "on") {
     return [
       EXEC_DESCRIPTION,
@@ -83,16 +85,18 @@ export function buildExecDescription(codeMode: "on" | "only", nestedTools: Tool[
 export function renderJsonSchemaType(schema: unknown, indentLevel = 0, depth = 0): string {
   if (!schema || typeof schema !== "object" || depth > MAX_SCHEMA_DEPTH) return "unknown";
   const node = schema as Record<string, unknown>;
-  const next = (child: unknown) => renderJsonSchemaType(child, indentLevel, depth + 1);
 
   if ("const" in node) return JSON.stringify(node.const);
   if (Array.isArray(node.enum)) return node.enum.map((value) => JSON.stringify(value)).join(" | ") || "never";
   for (const key of ["anyOf", "oneOf"] as const) {
     const variants = node[key];
-    if (Array.isArray(variants) && variants.length > 0) return variants.map((variant) => next(variant)).join(" | ");
+    if (Array.isArray(variants) && variants.length > 0)
+      return variants.map((variant) => renderJsonSchemaType(variant, indentLevel, depth + 1)).join(" | ");
   }
-  if (Array.isArray(node.allOf) && node.allOf.length > 0) return node.allOf.map((part) => next(part)).join(" & ");
-  if (Array.isArray(node.type)) return node.type.map((type) => next({ ...node, type })).join(" | ");
+  if (Array.isArray(node.allOf) && node.allOf.length > 0)
+    return node.allOf.map((part) => renderJsonSchemaType(part, indentLevel, depth + 1)).join(" & ");
+  if (Array.isArray(node.type))
+    return node.type.map((type) => renderJsonSchemaType({ ...node, type }, indentLevel, depth + 1)).join(" | ");
 
   switch (node.type) {
     case "string":
@@ -105,7 +109,7 @@ export function renderJsonSchemaType(schema: unknown, indentLevel = 0, depth = 0
     case "null":
       return "null";
     case "array": {
-      const item = next(node.items);
+      const item = renderJsonSchemaType(node.items, indentLevel, depth + 1);
       return /^[\w.$]+$/.test(item) ? `${item}[]` : `Array<${item}>`;
     }
   }
@@ -114,25 +118,28 @@ export function renderJsonSchemaType(schema: unknown, indentLevel = 0, depth = 0
 }
 
 function renderObjectType(node: Record<string, unknown>, indentLevel: number, depth: number): string {
-  const properties =
-    node.properties && typeof node.properties === "object"
-      ? Object.entries(node.properties as Record<string, unknown>)
-      : [];
+  let properties: [string, unknown][];
+  if (node.properties && typeof node.properties === "object") {
+    properties = Object.entries(node.properties as Record<string, unknown>);
+  } else {
+    properties = [];
+  }
   const required = new Set(Array.isArray(node.required) ? node.required : []);
   const additional = node.additionalProperties;
   if (properties.length === 0) {
-    return additional && typeof additional === "object"
-      ? `Record<string, ${renderJsonSchemaType(additional, indentLevel, depth + 1)}>`
-      : "Record<string, unknown>";
+    if (additional && typeof additional === "object") {
+      return `Record<string, ${renderJsonSchemaType(additional, indentLevel, depth + 1)}>`;
+    }
+    return "Record<string, unknown>";
   }
 
   const indent = "  ".repeat(indentLevel);
   const lines = properties.map(([key, value]) => {
     const name = /^[A-Za-z_$][\w$]*$/.test(key) ? key : JSON.stringify(key);
-    const description =
-      value && typeof value === "object" && typeof (value as { description?: unknown }).description === "string"
-        ? (value as { description: string }).description.replace(/\s+/g, " ").replace(/\*\//g, "* /").trim()
-        : "";
+    let description: string = "";
+    if (value && typeof value === "object" && typeof (value as { description?: unknown }).description === "string") {
+      description = (value as { description: string }).description.replace(/\s+/g, " ").replace(/\*\//g, "* /").trim();
+    }
     const comment = description ? `${indent}  /** ${description} */\n` : "";
     const optional = required.has(key) ? "" : "?";
     return `${comment}${indent}  ${name}${optional}: ${renderJsonSchemaType(value, indentLevel + 1, depth + 1)};`;

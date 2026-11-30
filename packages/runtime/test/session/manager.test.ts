@@ -269,6 +269,28 @@ describe("SessionManager", () => {
     expect(outcome).toEqual({ status: "completed" });
   });
 
+  test("runWithOutcome() rejects a second run while one is active and persists nothing for it", async () => {
+    const dir = await setupDir();
+    const mgr = new SessionManager(makeManagerConfig(dir, createMockStreamFn([makeAssistant("first")])));
+    await mgr.create();
+
+    const first = mgr.runWithOutcome({ role: "user", content: "first", timestamp: Date.now() });
+    await expect(mgr.runWithOutcome({ role: "user", content: "second", timestamp: Date.now() })).rejects.toThrow(
+      "already running",
+    );
+    expect(await first).toEqual({ status: "completed" });
+    await mgr.waitForWrites();
+
+    const { entries } = await readSessionFile(mgr.sessionPath!);
+    const userContents = entries.flatMap((entry) =>
+      entry.type === "message" && entry.message.role === "user" ? [entry.message.content] : [],
+    );
+    expect(userContents).toEqual(["first"]);
+    expect(await mgr.runWithOutcome({ role: "user", content: "after", timestamp: Date.now() })).toEqual({
+      status: "completed",
+    });
+  });
+
   test("Stop lifecycle output never becomes a user turn or provider rerun", async () => {
     const dir = await setupDir();
     let providerCalls = 0;

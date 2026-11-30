@@ -106,6 +106,28 @@ describe("appendEntry + readSessionFile", () => {
     expect(entries[1].id).toBe(entry2.id);
   });
 
+  it("persists an assistant's model as a provider/model reference, not the full model card", async () => {
+    const dir = await setupDir();
+    const { path } = await createSessionFile(dir, "/project");
+    const user = makeUserEntry();
+    const assistant = makeAssistantEntry(user.id);
+    if (assistant.message.role !== "assistant") throw new Error("Expected assistant entry");
+    const card = {
+      provider: "chatgpt" as const,
+      modelId: "gpt-6.2-sol",
+      contextWindow: 500_000,
+      supportsThinking: true,
+    };
+    assistant.message.model = card;
+
+    await appendEntry(path, user);
+    await appendEntry(path, assistant);
+
+    const persisted = JSON.parse((await Bun.file(path).text()).trimEnd().split("\n").at(-1)!);
+    expect(persisted.message.model).toEqual({ provider: "chatgpt", modelId: "gpt-6.2-sol" });
+    expect(assistant.message.model).toBe(card);
+  });
+
   it("round-trips typed OpenAI reasoning state", async () => {
     const dir = await setupDir();
     const { path } = await createSessionFile(dir, "/project");

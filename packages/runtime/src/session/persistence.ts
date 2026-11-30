@@ -1,16 +1,20 @@
 // @summary Session file persistence with JSONL format, immediate writing, and session listing
 import { appendFile, unlink } from "node:fs/promises";
 import { basename, dirname, join } from "node:path";
+import { createLogger } from "@diligent/logging";
 import {
   findMostRecentSession,
   findSessionPath,
   firstUserPreview,
   normalizePersistedModelRefs,
   parseSessionHeader,
+  splitSessionLines,
 } from "./history";
 import { externalizeEntryImages, materializeEntryImages } from "./image-sidecar";
 import type { AppendedEntryInfo, CollabSessionMeta, SessionEntry, SessionHeader, SessionInfo } from "./types";
 import { generateSessionId, isSafeSessionId, SESSION_VERSION } from "./types";
+
+const logger = createLogger({ scope: "runtime.session.persistence" });
 
 /**
  * Write a session header to a new JSONL file.
@@ -52,8 +56,18 @@ export async function createSessionFile(
  */
 export async function appendEntry(sessionPath: string, entry: SessionEntry): Promise<void> {
   const sessionsDir = dirname(sessionPath);
-  const externalized = await externalizeEntryImages(sessionsDir, entry);
+  const externalized = await externalizeEntryImages(sessionsDir, toPersistedModelRef(entry));
   await appendFile(sessionPath, `${JSON.stringify(externalized)}\n`, "utf8");
+}
+
+/**
+ * Assistant messages carry the runtime model card (limits, costs, provenance). History only needs which
+ * model answered, and readers resolve the rest from the catalog, so persist `{ provider, modelId }`.
+ */
+function toPersistedModelRef(entry: SessionEntry): SessionEntry {
+  if (entry.type !== "message" || entry.message.role !== "assistant") return entry;
+  const { provider, modelId } = entry.message.model;
+  return { ...entry, message: { ...entry.message, model: { provider, modelId } } };
 }
 
 /**
@@ -67,8 +81,13 @@ export async function readSessionFile(
   path: string,
   options?: { materializeImages?: boolean },
 ): Promise<{ header: SessionHeader; entries: SessionEntry[] }> {
-  const text = await Bun.file(path).text();
-  const lines = text.trim().split("\n").filter(Boolean);
+  const { lines, paddedLineNumbers } = splitSessionLines(await Bun.file(path).text());
+  if (paddedLineNumbers.length > 0) {
+    logger.warn("session.nul_padding_recovered", {
+      message: "Recovered session lines preceded by NUL padding; the file had a lost or overlapping append",
+      fields: { path, lines: paddedLineNumbers },
+    });
+  }
 
   const header = parseSessionHeader(lines[0], path);
 
@@ -84,7 +103,7 @@ export async function readSessionFile(
 const SUMMARY_READ_CONCURRENCY = 8;
 
 async function readSessionSummary(path: string): Promise<SessionInfo> {
-  const lines = (await Bun.file(path).text()).trim().split("\n").filter(Boolean);
+  const { lines } = splitSessionLines(await Bun.file(path).text());
   const header = parseSessionHeader(lines[0], path);
   let modified = header.timestamp;
   let name: string | undefined;
@@ -194,12 +213,14 @@ export class SessionPersistence {
   }
 
   async resume(options: { sessionId?: string; mostRecent?: boolean }): Promise<SessionEntry[] | null> {
+    // Queued appends belong to the current file; finish them before binding another writer.
+    await this.waitForWrites();
     let sessionPath: string | undefined;
 
     if (options.sessionId) {
       sessionPath = await findSessionPath(this.config.sessionsDir, options.sessionId);
     } else if (options.mostRecent) {
-      sessionPath = await findMostRecentSession(this.config.sessionsDir);
+      sessionPath = (await findMostRecentSession(this.config.sessionsDir))?.path;
     }
 
     if (!sessionPath) return null;
@@ -217,7 +238,7 @@ export class SessionPersistence {
     const sessionsDir = dirname(sessionPath);
     const entries = await Promise.all(data.entries.map((entry) => materializeEntryImages(sessionsDir, entry)));
     this.parentSessionId = header.parentSession;
-    this.writeQueue = Promise.resolve();
+    // The queue stays chained: an append queued during this read must not be dropped.
     // Seed seq from existing lines so resumed sessions keep (session_id, seq) unique.
     this.seq = entries.length;
     this.writer = new SessionWriter(this.config.sessionsDir, this.config.cwd, sessionPath);
