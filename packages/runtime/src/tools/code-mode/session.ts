@@ -1,6 +1,6 @@
 // @summary Code mode session: owns exec cells (Bun Workers), the cross-exec store, the agent tool gate, and nested tool dispatch
 
-import { resolveToolConcurrency, ToolGate } from "@diligent/core/agent";
+import { isSharedToolCall, ToolGate } from "@diligent/core/agent";
 import type { ImageBlock } from "@diligent/core/message-contract";
 import type { ToolContext, ToolOutputFileStore, ToolRegistry } from "@diligent/core/tool-contract";
 import { executeTool } from "@diligent/core/tool-contract";
@@ -296,8 +296,7 @@ class CodeModeCell {
     const itemId = `tool:${toolCallId}`;
     let release: () => void;
     try {
-      const shared = resolveToolConcurrency(registry.get(call.name), call.input) === "shared";
-      release = await this.gate.acquire(shared, signal);
+      release = await this.gate.acquire(isSharedToolCall(registry.get(call.name), call.input), signal);
     } catch {
       this.post({ type: "tool_result", id: call.id, ok: false, error: `${call.name} failed: aborted` });
       return;

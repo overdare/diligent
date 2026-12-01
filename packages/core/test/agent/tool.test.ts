@@ -259,34 +259,53 @@ describe("runToolCalls", () => {
       expect(ends.sort()).toEqual(["r1", "r2", "w"]);
     });
 
-    test("a concurrency resolver decides per call; a throwing resolver runs the call alone", async () => {
+    test("exclusiveWhen narrows parallel-safe calls but never widens a sequential tool", async () => {
       const started: string[] = [];
       const waiting = new Map<string, () => void>();
-      const tool: Tool = {
+      const execute = async (args: { id: string }) => {
+        started.push(args.id);
+        const { promise, resolve } = Promise.withResolvers<void>();
+        waiting.set(args.id, resolve);
+        await promise;
+        return { output: `done ${args.id}` };
+      };
+      const parameters = z.object({ id: z.string(), write: z.boolean().optional() });
+      const mixed: Tool = {
         name: "mixed",
         description: "mixed",
-        parameters: z.object({ id: z.string(), write: z.boolean().optional() }),
-        // A resolver overrides supportParallel in both directions.
+        parameters,
         supportParallel: true,
-        concurrency: (args) => {
+        exclusiveWhen: (args) => {
           const input = args as { id: string; write?: boolean };
           if (input.id === "boom") throw new Error("resolver failed");
-          return input.write ? "exclusive" : "shared";
+          return input.write === true;
         },
-        async execute(args: { id: string }) {
-          started.push(args.id);
-          const { promise, resolve } = Promise.withResolvers<void>();
-          waiting.set(args.id, resolve);
-          await promise;
-          return { output: `done ${args.id}` };
-        },
+        execute,
       };
-      const calls = [{ id: "r1" }, { id: "r2" }, { id: "w", write: true }, { id: "boom" }, { id: "r3" }];
+      // Without supportParallel the resolver cannot make a call shared.
+      const sequential: Tool = {
+        name: "sequential",
+        description: "sequential",
+        parameters,
+        exclusiveWhen: () => false,
+        execute,
+      };
+      const calls = [
+        { name: "mixed", id: "r1" },
+        { name: "mixed", id: "r2" },
+        { name: "mixed", id: "w", write: true },
+        { name: "mixed", id: "boom" },
+        { name: "mixed", id: "r3" },
+        { name: "sequential", id: "s" },
+      ];
       let itemId = 0;
       const run = runToolCalls(
-        calls.map((input) => ({ type: "tool_call" as const, id: input.id, name: "mixed", input })),
+        calls.map(({ name, ...input }) => ({ type: "tool_call" as const, id: input.id, name, input })),
         new AbortController().signal,
-        new Map([["mixed", tool]]),
+        new Map([
+          ["mixed", mixed],
+          ["sequential", sequential],
+        ]),
         new AgentStream(),
         () => `item-${++itemId}`,
         () => {},
@@ -306,6 +325,8 @@ describe("runToolCalls", () => {
       await finish("boom");
       expect(started).toEqual(["r1", "r2", "w", "boom", "r3"]);
       await finish("r3");
+      expect(started).toEqual(["r1", "r2", "w", "boom", "r3", "s"]);
+      await finish("s");
       await run;
     });
   });

@@ -1,29 +1,31 @@
 // @summary FIFO reader/writer gate: shared tool calls overlap, exclusive tool calls run alone
 
-import type { Tool, ToolConcurrency } from "../tool/types";
+import type { Tool } from "../tool/types";
 
 interface Waiter {
   shared: boolean;
   admit: () => void;
 }
 
-/** A call's gate access: the tool's `concurrency(args)` when present (a throw → exclusive), else `supportParallel`. */
-export function resolveToolConcurrency(
-  tool: Pick<Tool, "supportParallel" | "concurrency"> | undefined,
+/**
+ * Whether a call takes shared gate access. `supportParallel` is the ceiling: only parallel-safe tools share, and
+ * `exclusiveWhen(args)` can only narrow a call to exclusive (a throw also runs the call alone), never widen it.
+ */
+export function isSharedToolCall(
+  tool: Pick<Tool, "supportParallel" | "exclusiveWhen"> | undefined,
   args: unknown,
-): ToolConcurrency {
-  if (tool?.concurrency) {
-    try {
-      return tool.concurrency(args) === "shared" ? "shared" : "exclusive";
-    } catch {
-      return "exclusive";
-    }
+): boolean {
+  if (tool?.supportParallel !== true) return false;
+  if (!tool.exclusiveWhen) return true;
+  try {
+    return !tool.exclusiveWhen(args);
+  } catch {
+    return false;
   }
-  return tool?.supportParallel === true ? "shared" : "exclusive";
 }
 
 /**
- * Shared calls (see `resolveToolConcurrency`) may overlap; exclusive calls run alone. Waiters are admitted in
+ * Shared calls (see `isSharedToolCall`) may overlap; exclusive calls run alone. Waiters are admitted in
  * arrival order, so a waiting exclusive call is not starved by later shared ones and calls never overtake an
  * earlier exclusive call.
  *

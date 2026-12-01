@@ -2,6 +2,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { readFile, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { isSharedToolCall } from "@diligent/core/agent";
 import type { ApprovalRequest } from "../../../src/approval/types";
 import type { RuntimeToolHost } from "../../../src/tools/capabilities";
 import { createLspTool } from "../../../src/tools/lsp/tool";
@@ -160,9 +161,9 @@ describe("lsp tool", () => {
   });
 
   test("only an applied rename runs exclusively", () => {
-    const { concurrency } = tool();
-    expect(concurrency?.({ action: "rename", new_name: "x", apply: true })).toBe("exclusive");
-    expect(concurrency?.({ action: "rename", new_name: "x" })).toBe("shared");
-    expect(concurrency?.({ action: "references" })).toBe("shared");
+    const lsp = tool();
+    expect(isSharedToolCall(lsp, { action: "rename", new_name: "x", apply: true })).toBe(false);
+    expect(isSharedToolCall(lsp, { action: "rename", new_name: "x" })).toBe(true);
+    expect(isSharedToolCall(lsp, { action: "references" })).toBe(true);
   });
 });

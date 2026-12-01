@@ -21,10 +21,10 @@ export interface Tool<TParams extends z.ZodType = any> {
   execute: (args: z.infer<TParams>, ctx: ToolContext) => Promise<ToolResult>;
   supportParallel?: boolean; // D015: When true, tool can run concurrently with other parallel tools
   /**
-   * Per-call override of `supportParallel`: `shared` calls may overlap, `exclusive` calls run alone. Receives the
-   * call's arguments as given; a throw schedules the call as `exclusive`.
+   * Narrows `supportParallel` per call: returning true runs this call alone. Ignored unless `supportParallel` is
+   * set. Receives the call's arguments as given (unvalidated); a throw also runs the call alone.
    */
-  concurrency?: (args: unknown) => ToolConcurrency;
+  exclusiveWhen?: (args: unknown) => boolean;
   /** Custom arg parser. When provided, executor uses this instead of parameters.safeParse(). */
   parseArgs?: (raw: unknown) => z.infer<TParams>;
   /** Top-level arguments whose empty values carry meaning, such as whitespace written to stdin. */
@@ -95,8 +95,6 @@ export interface ToolResult {
    */
   maxOutputBytes?: number;
 }
-
-export type ToolConcurrency = "shared" | "exclusive";
 
 // D014: Registry type
 export type ToolRegistry = Map<string, Tool>;

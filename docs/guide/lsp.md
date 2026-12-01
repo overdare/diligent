@@ -110,5 +110,5 @@ locally therefore gets a language server without installing anything else.
 
 - `packages/runtime/src/tools/lsp/` — client, manager, server catalog, tool, post-edit hook
 - `packages/runtime/src/tools/read-only-variant.ts` — plan-mode and read-only agent variant hook
-- `packages/core/src/agent/tool-gate.ts` — `resolveToolConcurrency` for per-call shared/exclusive scheduling
+- `packages/core/src/agent/tool-gate.ts` — `isSharedToolCall`: `supportParallel` narrowed per call by `exclusiveWhen`
 - `packages/runtime/test/fixtures/fake-lsp.ts` — fake stdio server used by the tests

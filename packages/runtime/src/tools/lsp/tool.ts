@@ -99,9 +99,9 @@ export function createLspTool(options: LspToolOptions): Tool<typeof LspParams> {
     description: options.readOnly ? `${DESCRIPTION}\n\nThis agent is read-only: rename can only preview.` : DESCRIPTION,
     parameters: LspParams,
     supportParallel: true,
-    concurrency: (args) => {
+    exclusiveWhen: (args) => {
       const input = args as Partial<LspArgs> | undefined;
-      return input?.action === "rename" && input.apply === true ? "exclusive" : "shared";
+      return input?.action === "rename" && input.apply === true;
     },
     async execute(args, ctx) {
       const timeoutMs = (args.timeout_s ?? DEFAULT_LSP_TIMEOUT_S) * 1000;
