@@ -31,6 +31,8 @@ export interface ToolContext {
   /** The session executing this call, including when tools are shared with child agents. */
   sessionId?: string;
   signal: AbortSignal;
+  /** Signals queued steering. A tool may yield to the model; unlike `signal`, this does not cancel its work. */
+  steeringSignal?: AbortSignal;
   abort: () => void;
   onUpdate?: (partialResult: string) => void;
   /**

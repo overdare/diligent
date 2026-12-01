@@ -45,7 +45,7 @@ const ExecWaitParams = z.object({
     .int()
     .nonnegative()
     .optional()
-    .describe(`Longest wait in ms for more output before yielding again; at least ${MIN_YIELD_TIME_MS}.`),
+    .describe("Omit to wait for the result. Set a shorter wait in ms only to do other work before waiting again."),
   max_tokens: z
     .number()
     .int()
