@@ -17,7 +17,7 @@ const EXEC_DESCRIPTION = `Run JavaScript code to orchestrate/compose tool calls.
 - Nested tool methods take one JSON-serializable object argument and resolve to the tool's complete text output (only this \`exec\` result is truncated to \`max_output_tokens\`). A failed tool call rejects with an Error whose message is the tool output; use try/catch to handle it.
 - Tool outputs are text, usually formatted for reading. Call \`JSON.parse\` only on output a tool documents as JSON; otherwise process it as a string.
 - Nested tools run with the same approvals and permissions as direct tool calls. Independent calls may run concurrently with \`Promise.all\`; tools that are not parallel-safe still run one at a time.
-- Runs plain JavaScript only: no Node or Bun APIs, no require/import, no file system, no network, no console. Do all I/O through \`tools\`.
+- Runs plain JavaScript only: no Node or Bun APIs, require, native import() in the script, direct file system, network, or console. Use \`tools\` for I/O.
 - \`code\` is raw JavaScript source, not JSON, quoted strings, or markdown code fences. Write multi-line text (shell heredocs, file contents, patches, reports) as template literals (\`\` \`...\` \`\`); a raw line break inside "..." or '...' is a SyntaxError.
 - \`exec\` waits until the script finishes, calls \`yield_control()\`, or runs for \`yield_time_ms\`, which is at least ${MIN_YIELD_TIME_MS} ms (smaller values are raised; pass more to wait longer). Finished results come back in this call, so do not shorten the wait to poll. A running script keeps making its nested tool calls in the background until the current turn ends; calls requested after that wait for the next \`${EXEC_WAIT_TOOL_NAME}\`. Before ending your turn, wait on a cell whose remaining steps (cleanup, stop, capture) must happen on time.
 - Your direct calls of tools that are not parallel-safe wait for the script's in-progress non-parallel nested call, and vice versa.
@@ -29,6 +29,7 @@ const EXEC_DESCRIPTION = `Run JavaScript code to orchestrate/compose tool calls.
 - \`exit()\`: Immediately ends the current script successfully (like an early return from the top level).
 - \`text(value: string | number | boolean | undefined | null)\`: Appends a text item. Non-string values are stringified with \`JSON.stringify(...)\` when possible.
 - \`image(imageUrlOrItem: string | { image_url: string })\`: Appends an image item. \`image_url\` must be a base64-encoded \`data:\` URL (png, jpeg, gif, or webp).
+- \`await importModule("./helpers.js")\`: Loads a JavaScript ES module via the session's read tool and returns its exports. Use module files (not source strings in \`store\`) for reusable functions. Paths are absolute or relative to the session cwd; modules can use guest globals and static imports relative to their own file. Each load reads current files.
 - \`store(key: string, value: any)\`: Stores a JSON-serializable value under a string key for later \`exec\` calls in the same session.
 - \`load(key: string)\`: Returns the stored value for a string key, or \`undefined\` if it is missing.
 - \`setTimeout(callback: () => void, delayMs?: number)\`: Schedules a callback and returns a timeout id. Pending timeouts do not keep \`exec\` alive by themselves; await an explicit promise if you need to wait for one.

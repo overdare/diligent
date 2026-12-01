@@ -65,6 +65,9 @@ const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp"]);
 
 const DEFAULT_LIMIT = 2000;
 
+/** Host-only: request complete unnumbered text with this byte cap; only a complete text result carries the marker. */
+export const RAW_TEXT_READ = Symbol("rawTextRead");
+
 function extensionOf(filePath: string): string | null {
   const dotIdx = filePath.lastIndexOf(".");
   if (dotIdx === -1) return null;
@@ -101,7 +104,7 @@ export function createReadTool(): Tool<typeof ReadParams> {
     description: "Read a file from the filesystem. Returns file contents with line numbers.",
     parameters: ReadParams,
     supportParallel: true,
-    async execute(args): Promise<ToolResult> {
+    async execute(args, ctx): Promise<ToolResult & { [RAW_TEXT_READ]?: true }> {
       const file_path = stripExtendedLengthPrefix(args.file_path);
       const { offset, limit } = args;
       if (!isAbsolute(file_path)) {
@@ -114,6 +117,10 @@ export function createReadTool(): Tool<typeof ReadParams> {
       if (!(await file.exists())) {
         const output = `Error: File not found: ${file_path}`;
         return { output, render: createTextRenderPayload(undefined, output, true), metadata: { error: true } };
+      }
+      const rawLimit = RAW_TEXT_READ in ctx ? ctx[RAW_TEXT_READ] : undefined;
+      if (typeof rawLimit === "number" && file.size > rawLimit) {
+        return { output: `File exceeds the ${rawLimit} byte limit: ${file_path}`, metadata: { error: true } };
       }
 
       // 2. Binary detection by extension
@@ -162,6 +169,9 @@ export function createReadTool(): Tool<typeof ReadParams> {
           render: createTextRenderPayload(undefined, output, true),
           metadata: { error: true },
         };
+      }
+      if (typeof rawLimit === "number" && offset === undefined && limit === undefined) {
+        return { output: content, [RAW_TEXT_READ]: true };
       }
 
       // 5. Apply offset/limit

@@ -1,5 +1,7 @@
 // @summary Code mode guest bootstrap: runs in a Bun Worker and evaluates one exec script in a node:vm context
 
+import type * as NodePath from "node:path";
+import type * as NodeUrl from "node:url";
 import type * as NodeVm from "node:vm";
 
 /**
@@ -9,6 +11,7 @@ export type CodeModeHostMessage =
   | {
       type: "start";
       code: string;
+      cwd: string;
       tools: Array<{ globalName: string; name: string; description: string }>;
       store: Record<string, string>;
     }
@@ -17,7 +20,7 @@ export type CodeModeHostMessage =
 
 /** Messages the worker sends to the host. */
 export type CodeModeWorkerMessage =
-  | { type: "tool_call"; id: number; name: string; input: unknown }
+  | { type: "tool_call"; id: number; name: string; input: unknown; moduleSource?: true }
   | { type: "text"; text: string }
   | { type: "image"; imageUrl: string }
   | { type: "store"; key: string; value: string }
@@ -31,6 +34,8 @@ export type CodeModeWorkerMessage =
  */
 export function codeModeWorkerMain(): void {
   const vm = process.getBuiltinModule("node:vm") as typeof NodeVm;
+  const path = process.getBuiltinModule("node:path") as typeof NodePath;
+  const { pathToFileURL } = process.getBuiltinModule("node:url") as typeof NodeUrl;
   const pending = new Map<number, { resolve: (value: string) => void; reject: (error: unknown) => void }>();
   const exitSignal = Symbol("exit");
   let finished = false;
@@ -58,7 +63,7 @@ export function codeModeWorkerMain(): void {
       if (typeof stack === "string") {
         frames = stack
           .split("\n")
-          .filter((line) => line.includes("exec.js"))
+          .filter((line) => line.includes("exec.js") || line.includes("file://"))
           .map((line) => line.trim());
       } else {
         frames = [];
@@ -137,26 +142,26 @@ export function codeModeWorkerMain(): void {
     const timers = new Map<number, Timer>();
     let nextTimerId = 0;
 
+    const requestTool = (name: string, input: unknown, moduleSource?: true): Promise<string> => {
+      if (finished) return GuestPromise.reject(new GuestError("exec cell has finished"));
+      // Promises and errors are guest-realm objects, including when a nested call fails.
+      const { promise, resolve, reject } = GuestPromise.withResolvers<string>();
+      const id = nextCallId++;
+      pending.set(id, { resolve, reject: (message) => reject(new GuestError(String(message))) });
+      postMessage({ type: "tool_call", id, name, input, moduleSource });
+      return promise;
+    };
     const createToolFunction =
       (tool: (typeof start.tools)[number]) =>
       (input?: unknown): Promise<string> => {
-        // Guest-realm promise and errors so `instanceof Promise/Error` behave inside the script.
-        const { promise, resolve, reject } = GuestPromise.withResolvers<string>();
-        if (finished) {
-          reject(new GuestError("exec cell has finished"));
-          return promise;
-        }
-        let wireInput: unknown;
         try {
-          wireInput = input === undefined ? {} : JSON.parse(JSON.stringify(input));
+          const wireInput = input === undefined ? {} : JSON.parse(JSON.stringify(input));
+          return requestTool(tool.name, wireInput);
         } catch (error) {
-          reject(new GuestError(`tools.${tool.globalName}: input must be JSON-serializable (${String(error)})`));
-          return promise;
+          return GuestPromise.reject(
+            new GuestError(`tools.${tool.globalName}: input must be JSON-serializable (${String(error)})`),
+          );
         }
-        const id = nextCallId++;
-        pending.set(id, { resolve, reject: (message) => reject(new GuestError(String(message))) });
-        postMessage({ type: "tool_call", id, name: tool.name, input: wireInput });
-        return promise;
       };
     // Built from entries rather than `tools[name] = fn`, which CodeQL reports as a write keyed by message data
     // (js/remote-property-injection). The names come from the host; the object keeps a null prototype.
@@ -165,8 +170,52 @@ export function codeModeWorkerMain(): void {
       null,
     );
 
+    // Each explicit load gets its own graph. Intern records before linking so shared and cyclic imports
+    // resolve to the same module, without racing another concurrent load or retaining stale source.
+    const importModule = async (specifier: string) => {
+      const records = new Map<string, Promise<NodeVm.SourceTextModule>>();
+      const resolvePath = (name: string, base: string) => {
+        if (typeof name !== "string" || (!path.isAbsolute(name) && !/^\.{1,2}[/\\]/.test(name))) {
+          throw new GuestError(`Expected a relative (./ or ../) or absolute module path, got ${String(name)}`);
+        }
+        return path.resolve(base, name);
+      };
+      const readModule = async (filename: string) => {
+        try {
+          const source = await requestTool("read", { file_path: filename }, true);
+          // Bun needs sourceURL for evaluation stack frames and parses lazily at dependencySpecifiers.
+          const mod = new vm.SourceTextModule(`${source}\n//# sourceURL=${pathToFileURL(filename).href}`, {
+            context,
+            identifier: filename,
+          });
+          void mod.dependencySpecifiers;
+          return mod;
+        } catch (error) {
+          throw new GuestError(`${filename}: ${describeError(error)}`);
+        }
+      };
+      const getModule = (filename: string) => {
+        let record = records.get(filename);
+        if (!record) {
+          record = readModule(filename);
+          records.set(filename, record);
+        }
+        return record;
+      };
+      const filename = resolvePath(specifier, start.cwd);
+      const entry = await getModule(filename);
+      try {
+        await entry.link((name, parent) => getModule(resolvePath(name, path.dirname(parent.identifier))));
+        await entry.evaluate();
+        return entry.namespace;
+      } catch (error) {
+        throw new GuestError(`${filename}: ${describeError(error)}`);
+      }
+    };
+
     Object.assign(context, {
       tools: Object.freeze(tools),
+      importModule: (specifier: string) => GuestPromise.resolve(importModule(specifier)),
       ALL_TOOLS: guestJson.parse(
         JSON.stringify(start.tools.map(({ globalName, description }) => ({ name: globalName, description }))),
       ),
