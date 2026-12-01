@@ -379,7 +379,7 @@ export class AgentRegistry {
     const shellProcesses = this.deps.shellProcesses;
     let childManager: SessionManager;
     // The child agent is rebuilt per turn; one session keeps its yielded exec cells and store across turns.
-    const childCodeModeSession = new CodeModeSession();
+    const childCodeModeSession = new CodeModeSession({ cwd: this.deps.cwd });
 
     const childManagerConfig: Parameters<typeof factory>[0] = {
       cwd: this.deps.cwd,

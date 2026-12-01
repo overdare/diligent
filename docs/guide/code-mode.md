@@ -48,10 +48,11 @@ Guest globals:
 - `tools.<name>(args)`: calls a nested tool; resolves to its text output, rejects with an `Error` when the tool result is an error. Names outside `[A-Za-z0-9_$]` become `_`. Outputs are text; `JSON.parse` only works on tools that return JSON.
 - `text(value)`, `image(dataUrl | { image_url })`: append output items.
 - `store(key, value)` / `load(key)`: JSON values kept for the agent's lifetime, across `exec` calls.
+- `await importModule("./helpers.js")`: load a workspace JavaScript ES module and return its exports. Use `store`/`load` for JSON data within a session; put functions you want to edit or reuse across sessions in a file.
 - `exit()`, `yield_control()`, `setTimeout`, `clearTimeout`, `ALL_TOOLS`. Use `yield_control()` to report progress before the wait floor.
 - A non-`undefined` top-level `return` value is appended like `text(value)` (Diligent addition).
 
-There is no `console`, `require`, `import`, `process`, `Bun`, `fetch`, or file system; all side effects go through `tools`.
+There is no `console`, `require`, native `import()` in the script, `process`, `Bun`, `fetch`, or direct file system. Module source and other I/O go through the session's tools.
 
 The result's first line is the status: `Script completed`, `Script failed` (followed by `Script error:` and the error with `exec.js:<line>` frames), `Script terminated`, or `Script running with cell ID <id>`.
 
@@ -60,6 +61,23 @@ The result's first line is the status: `Script completed`, `Script failed` (foll
 Images returned by nested tools (for example screenshots) are attached to the `exec`/`exec_wait` result that reports the call, in completion order, with a text line `[image N attached from <tool> (<toolCallId>)]` at that point of the output. A failed call attaches none. One result attaches at most 8 nested images (`MAX_FORWARDED_NESTED_IMAGES`) and 16 MiB of base64 data; further images are counted in a final line, and the tool's text output still names any saved file. Images never cross into the guest script, and `read_image` stays direct-only.
 
 Guest syntax errors report `exec.js:<line>:<column>`, the failing line with the previous one, and a caret. JavaScriptCore only reports the line, so the worker re-parses the source with `Bun.Transpiler` to recover the column and a parser message (it falls back to the engine line when the transpiler accepts the source). For unterminated strings or an unexpected end of input, the error adds a hint to use template literals: raw line breaks inside `"..."`/`'...'` were the most common guest syntax error in practice (for example `bash` heredocs).
+
+### Reusable helpers
+
+For example, write `helpers/report.js` with the normal file tools:
+
+```js
+import { summarize } from "./summary.js";
+
+export async function report(filePath) {
+  text(summarize(await tools.read({ file_path: filePath })));
+}
+```
+
+Then call it from any cell: `const { report } = await importModule("./helpers/report.js"); await report("/absolute/path.txt");`.
+Give explicit paths, including the filename. Relative paths use forward slashes: `./` and `../` in `importModule` start at the session cwd, even inside a module. Use static imports and re-exports to resolve siblings from the importing file. Absolute paths work too. There is no package, URL, or Node built-in resolution. Each module has its own `import.meta.url` and shares the cell's `tools`, `text`, `store` and other globals. Each `importModule` call loads a fresh graph, so edits take effect without restarting the session.
+
+Every file in the graph must be readable through the session's registered `read` tool and fit the 8 MiB nested result limit. Successful module reads report the path and byte count in tool events and history, not the source. A disabled or denied read, incomplete source, or module error fails the import; it never falls back to host filesystem access.
 
 ## Output limits
 
