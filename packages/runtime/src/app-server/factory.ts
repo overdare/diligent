@@ -281,7 +281,7 @@ async function buildRuntimeAgentTools(
     });
   }
   // `filteredTools` stays the direct list: children inherit it and apply code mode to their own copy.
-  const codeModeSession = existingAgent?.codeModeSession ?? new CodeModeSession();
+  const codeModeSession = existingAgent?.codeModeSession ?? new CodeModeSession({ cwd });
   const tools = applyCodeMode(filteredTools, {
     codeMode,
     session: codeModeSession,

@@ -5,6 +5,7 @@ import type { ImageBlock } from "@diligent/core/message-contract";
 import type { ToolContext, ToolOutputFileStore, ToolRegistry } from "@diligent/core/tool-contract";
 import { executeTool } from "@diligent/core/tool-contract";
 import { SUPPORTED_IMAGE_MEDIA_TYPES, type SupportedImageMediaType } from "@diligent/protocol";
+import { RAW_TEXT_READ } from "../read";
 import { MIN_YIELD_TIME_MS } from "./description";
 import { type CodeModeHostMessage, type CodeModeWorkerMessage, codeModeWorkerMain } from "./worker";
 
@@ -84,11 +85,7 @@ interface Dispatcher extends CodeModeDriver {
   release: () => void;
 }
 
-interface PendingToolCall {
-  id: number;
-  name: string;
-  input: unknown;
-}
+type PendingToolCall = Extract<CodeModeWorkerMessage, { type: "tool_call" }>;
 
 let workerUrl: string | undefined;
 
@@ -124,12 +121,13 @@ class CodeModeCell {
     readonly id: string,
     code: string,
     tools: CodeModeToolBinding[],
+    cwd: string,
     private readonly store: Map<string, string>,
     private readonly gate: ToolGate,
   ) {
     this.worker.onmessage = (event: MessageEvent<CodeModeWorkerMessage>) => this.handleMessage(event.data);
     this.worker.onerror = (event) => this.finish("failed", event.message || "exec worker crashed");
-    this.post({ type: "start", code, tools, store: Object.fromEntries(store) });
+    this.post({ type: "start", code, cwd, tools, store: Object.fromEntries(store) });
   }
 
   /** True while an `exec`/`exec_wait` call is waiting on this cell. */
@@ -337,20 +335,42 @@ class CodeModeCell {
     const startedAt = Date.now();
     try {
       ctx.emitNestedToolEvent?.({ type: "tool_start", itemId, toolCallId, toolName: call.name, input: call.input });
-      const result = await executeTool(
+      let result = await executeTool(
         registry,
         { type: "tool_call", id: toolCallId, name: call.name, input: call.input as Record<string, unknown> },
         {
           toolCallId,
           sessionId: ctx.sessionId,
           signal,
+          ...(call.moduleSource && call.name === "read" ? { [RAW_TEXT_READ]: MAX_GUEST_TOOL_OUTPUT_BYTES } : {}),
           // Rejected approvals end the whole turn, exactly as for a direct call.
           abort: ctx.abort,
-          onUpdate: (partialResult) =>
-            ctx.emitNestedToolEvent?.({ type: "tool_update", itemId, toolCallId, toolName: call.name, partialResult }),
+          onUpdate: (partialResult) => {
+            if (call.moduleSource) return;
+            ctx.emitNestedToolEvent?.({ type: "tool_update", itemId, toolCallId, toolName: call.name, partialResult });
+          },
         },
-        { outputStore: dispatcher.outputStore, maxOutputBytes: MAX_GUEST_TOOL_OUTPUT_BYTES },
+        {
+          outputStore: call.moduleSource ? undefined : dispatcher.outputStore,
+          maxOutputBytes: MAX_GUEST_TOOL_OUTPUT_BYTES,
+        },
       );
+      let guestOutput = result.output;
+      if (call.moduleSource) {
+        // Only the worker needs the source. Do not persist/spill it or forward tool-specific
+        // metadata, render blocks, or images that could also contain a copy.
+        let error: string | undefined;
+        if (result.metadata?.error) error = result.output;
+        else if (result.metadata?.truncated)
+          error = `Module source exceeds the ${MAX_GUEST_TOOL_OUTPUT_BYTES} byte limit`;
+        else if (!(RAW_TEXT_READ in result)) error = "read did not return complete module source";
+        if (error === undefined) {
+          result = { output: `Read module (${Buffer.byteLength(guestOutput)} bytes)` };
+        } else {
+          guestOutput = error;
+          result = { output: "Module read failed", metadata: { error: true } };
+        }
+      }
       const isError = !!result.metadata?.error;
       if (!isError && result.outputImages) this.forwardNestedImages(result.outputImages, call.name, toolCallId);
       const history = await capNestedOutputForHistory(result.output, result.metadata, dispatcher.outputStore);
@@ -379,16 +399,11 @@ class CodeModeCell {
         startedAt,
         durationMs: Date.now() - startedAt,
       });
-      let message:
-        | { type: "tool_result"; id: number; ok: false; error: string }
-        | { type: "tool_result"; id: number; ok: true; value: string };
       if (isError) {
-        message = { type: "tool_result", id: call.id, ok: false, error: `${call.name} failed: ${result.output}` };
+        this.post({ type: "tool_result", id: call.id, ok: false, error: `${call.name} failed: ${guestOutput}` });
       } else {
-        message = { type: "tool_result", id: call.id, ok: true, value: result.output };
+        this.post({ type: "tool_result", id: call.id, ok: true, value: guestOutput });
       }
-      // The script receives the complete output, not the history copy.
-      this.post(message);
     } finally {
       release();
     }
@@ -429,6 +444,8 @@ function parseImageDataUrl(imageUrl: string): ImageBlock | undefined {
 }
 
 export interface CodeModeSessionOptions {
+  /** Base for workspace module imports. Defaults to the host cwd for standalone sessions. */
+  cwd?: string;
   /**
    * Shortest wait applied to `exec`/`exec_wait` before a running script is reported. A result arrives
    * only through another model turn, so a shorter requested yield costs a turn without saving one.
@@ -446,9 +463,11 @@ export class CodeModeSession {
   private readonly cells = new Map<string, CodeModeCell>();
   private readonly store = new Map<string, string>();
   private readonly minYieldTimeMs: number;
+  private readonly cwd: string;
   private nextCellId = 1;
 
   constructor(options: CodeModeSessionOptions = {}) {
+    this.cwd = options.cwd ?? process.cwd();
     this.minYieldTimeMs = options.minYieldTimeMs ?? MIN_YIELD_TIME_MS;
   }
 
@@ -459,7 +478,7 @@ export class CodeModeSession {
     requestedYieldTimeMs: number | undefined,
   ): Promise<CodeModeCellSnapshot> {
     this.evictIdleCells();
-    const cell = new CodeModeCell(String(this.nextCellId++), code, tools, this.store, this.gate);
+    const cell = new CodeModeCell(String(this.nextCellId++), code, tools, this.cwd, this.store, this.gate);
     this.cells.set(cell.id, cell);
     // Requested waits are honored when longer than the floor; `yield_control()` is the early return.
     return this.settle(cell, await cell.drive(driver, Math.max(requestedYieldTimeMs ?? 0, this.minYieldTimeMs)));
