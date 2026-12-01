@@ -31,10 +31,10 @@ export const GEMINI_MODELS = defineProviderModels("gemini", [
     display: "Gemini 4 Carbon",
     contextWindow: 1_048_576,
     maxOutputTokens: 65_536,
-    // Promotional Standard rates through November 30, 2026.
-    inputCostPer1M: 2,
-    outputCostPer1M: 10,
-    cacheReadCostPer1M: 0.1,
+    // Standard paid rates from December 1, 2026; historical estimates use current rates.
+    inputCostPer1M: 4,
+    outputCostPer1M: 20,
+    cacheReadCostPer1M: 0.2,
     supportsThinking: true,
     supportedEfforts: ["low", "medium", "high"],
     supportsVision: true,
@@ -49,10 +49,10 @@ export const GEMINI_MODELS = defineProviderModels("gemini", [
     display: "Gemini 4 Argon",
     contextWindow: 1_048_576,
     maxOutputTokens: 65_536,
-    // Promotional Standard rates through November 30, 2026.
-    inputCostPer1M: 2,
-    outputCostPer1M: 10,
-    cacheReadCostPer1M: 0.1,
+    // Standard paid rates from December 1, 2026; historical estimates use current rates.
+    inputCostPer1M: 4,
+    outputCostPer1M: 20,
+    cacheReadCostPer1M: 0.2,
     supportsThinking: true,
     supportedEfforts: ["low", "medium", "high"],
     supportsVision: true,
