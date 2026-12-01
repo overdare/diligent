@@ -40,7 +40,7 @@ Input (JSON function tool on every provider):
 | Field | Meaning |
 |---|---|
 | `code` | Raw JavaScript, run as the body of an async function (top-level `await` works). |
-| `yield_time_ms` | Longest wait before returning while the script keeps running in the background. At least 10000 (`MIN_YIELD_TIME_MS`); smaller values are raised, larger values are honored. |
+| `yield_time_ms` | Longest wait before reporting a running script. Defaults to the 10000 ms floor; explicit values are clamped between the floor and the session maximum (two minutes by default). |
 | `max_output_tokens` | Output budget (≈4 bytes/token, head+tail truncation). Default 10000. |
 
 Guest globals:
@@ -48,7 +48,7 @@ Guest globals:
 - `tools.<name>(args)`: calls a nested tool; resolves to its text output, rejects with an `Error` when the tool result is an error. Names outside `[A-Za-z0-9_$]` become `_`. Outputs are text; `JSON.parse` only works on tools that return JSON.
 - `text(value)`, `image(dataUrl | { image_url })`: append output items.
 - `store(key, value)` / `load(key)`: JSON values kept for the agent's lifetime, across `exec` calls.
-- `exit()`, `yield_control()`, `setTimeout`, `clearTimeout`, `ALL_TOOLS`. `yield_control()` is the only way to return before the wait floor.
+- `exit()`, `yield_control()`, `setTimeout`, `clearTimeout`, `ALL_TOOLS`. Use `yield_control()` to report progress before the wait floor.
 - A non-`undefined` top-level `return` value is appended like `text(value)` (Diligent addition).
 
 There is no `console`, `require`, `import`, `process`, `Bun`, `fetch`, or file system; all side effects go through `tools`.
@@ -75,11 +75,13 @@ Guest syntax errors report `exec.js:<line>:<column>`, the failing line with the 
 
 Call `exec_wait` with just `cell_id` when you have nothing else to do. It returns on completion, failure, termination, or `yield_control()`. If none occurs within two minutes (`CodeModeSessionOptions.maxWaitTimeMs`), it returns `Script running` with the same cell ID. Set a shorter `yield_time_ms` only to do other work before waiting again; the wait applies the same floor as `exec`, then caps the interval at the session maximum.
 
-`max_tokens` budgets new output since the previous yield, not script runtime. `terminate: true` stops the cell instead of waiting. Finished cells are closed. Interrupting the turn or the active tool batch cancels a pending wait and terminates a running cell. Ordinary user steering is queued for the next model turn: it does not interrupt active tools and can wait for the full two-minute interval by default.
+`max_tokens` budgets new output since the previous yield, not script runtime. `terminate: true` stops the cell instead of waiting. Finished cells are closed. Interrupting the turn or the active tool batch terminates a running cell. Ordinary user steering instead makes `exec` or `exec_wait` yield a still-running cell so the model can receive the message on its next turn. A later `exec_wait` can collect the result.
 
 A yield detaches only the waiting call. The script keeps running, and its nested tool calls keep running in the background under the call that last waited on the cell, until the agent run (one user turn, `agent_start` to `agent_end`) ends. A yield does not wait for in-flight nested calls, so `yield_time_ms` is honored; their records reach the next `exec_wait` result. When a script finishes, unawaited nested calls are aborted.
 
-The run owns this background work through `ToolContext.runScope` (core `ToolRunScope`): each nested call is tracked, and when the run ends it first stops accepting new calls (`runScope.closing`), then waits for in-flight ones, so no nested event follows `agent_end`. Calls the script requests after that are held until the next `exec_wait`, possibly in a later run. A sequence whose later steps must happen on time (stop, cleanup, capture) needs an `exec_wait` before the model ends its turn. Hosts that pass no `runScope` hold later calls until the next wait and normally drain in-flight calls before returning. An `exec_wait` still returns at its maximum or on interrupt; a nested call already in flight may finish afterward.
+The run owns this background work through `ToolContext.runScope` (core `ToolRunScope`): each nested call is tracked, and when the run ends it first stops accepting new calls (`runScope.closing`), then waits for in-flight ones, so no nested event follows `agent_end`. Calls the script requests after that are held until the next `exec_wait`, possibly in a later run. A sequence whose later steps must happen on time (stop, cleanup, capture) needs an `exec_wait` before the model ends its turn.
+
+Hosts without `runScope` hold new nested calls for the next driver. On an early yield, any time remaining before the session maximum can be spent draining in-flight calls. At the maximum or on steering, a still-running cell returns without waiting for them. Once a cell completes or fails, its final result waits for aborted nested calls to settle so their records are not lost.
 
 ## Execution model
 

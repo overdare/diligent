@@ -138,40 +138,42 @@ class CodeModeCell {
   }
 
   /**
-   * Waits on the cell under `driver` until it finishes, yields (`yield_control()` or `yieldTimeMs`), or the
+   * Waits on the cell under `driver` until it finishes, yields (guest request, steering or timeout), or the
    * driver aborts. A yield returns at once: the driver stays attached and the script keeps dispatching nested
    * calls until the driver's run closes; their records reach the next driving call's result.
    */
-  async drive(driver: CodeModeDriver, yieldTimeMs: number, maxWaitTimeMs?: number): Promise<CodeModeCellSnapshot> {
+  async drive(driver: CodeModeDriver, yieldTimeMs: number, maxWaitTimeMs: number): Promise<CodeModeCellSnapshot> {
     this.awaited = true;
     this.lastDrivenAt = Date.now();
     this.yieldRequested = false;
-    const onAbort = () => {
-      if (this.status === "running") this.terminate();
-      else this.notify(); // The worker finished but the driver may still be draining nested calls.
-    };
-    driver.ctx.signal.addEventListener("abort", onAbort, { once: true });
-    if (driver.ctx.signal.aborted) this.terminate();
+    const { signal, steeringSignal, runScope } = driver.ctx;
+    // biome-ignore lint/plugin/no-tiny-function: listener identity: added and removed by reference
+    const onAbort = () => this.terminate();
+    signal.addEventListener("abort", onAbort, { once: true });
+    steeringSignal?.addEventListener("abort", this.notify, { once: true });
+    if (signal.aborted) this.terminate();
     try {
       if (this.status === "running") this.attach(driver);
       const deadline = this.lastDrivenAt + yieldTimeMs;
-      while (this.status === "running" && !this.yieldRequested && Date.now() < deadline) {
+      while (this.status === "running" && !this.yieldRequested && !steeringSignal?.aborted && Date.now() < deadline) {
         await this.waitForChange(deadline - Date.now());
       }
-      // Without a run scope, hold new calls for the next driver and drain those already dispatched.
-      if (this.status === "running" && !driver.ctx.runScope) this.detach();
-      if (!driver.ctx.runScope || this.status !== "running") {
-        // A finished worker also drains records from its aborted, unawaited calls. A slow nested tool
-        // must not extend exec_wait beyond the session cap or keep a cancelled driver attached.
-        const drainDeadline = maxWaitTimeMs === undefined ? undefined : this.lastDrivenAt + maxWaitTimeMs;
-        while (this.inFlight.size && this.status !== "terminated" && !driver.ctx.signal.aborted) {
-          const remaining = drainDeadline === undefined ? undefined : drainDeadline - Date.now();
-          if (remaining !== undefined && remaining <= 0) break;
+      // Without a run scope, queue new calls for the next driver. Drain existing calls only while there
+      // is time left and the model is not needed for steering.
+      if (this.status === "running" && !runScope) this.detach();
+      while (this.inFlight.size && this.status !== "terminated") {
+        if (this.status === "running") {
+          const remaining = this.lastDrivenAt + maxWaitTimeMs - Date.now();
+          if (runScope || steeringSignal?.aborted || remaining <= 0) break;
           await this.waitForChange(remaining);
+        } else {
+          // This is the last result for a finished cell: collect its aborted nested calls even past the cap.
+          await this.waitForChange();
         }
       }
     } finally {
-      driver.ctx.signal.removeEventListener("abort", onAbort);
+      signal.removeEventListener("abort", onAbort);
+      steeringSignal?.removeEventListener("abort", this.notify);
       this.awaited = false;
       this.lastDrivenAt = Date.now();
     }
@@ -258,11 +260,11 @@ class CodeModeCell {
     return promise;
   }
 
-  private notify(): void {
+  private readonly notify = (): void => {
     const wake = this.wake;
     this.wake = undefined;
     wake?.();
-  }
+  };
 
   private finish(status: Exclude<CodeModeCellStatus, "running">, error?: string): void {
     if (this.status !== "running") return;
@@ -436,7 +438,7 @@ export interface CodeModeSessionOptions {
    * only through another model turn, so a shorter requested yield costs a turn without saving one.
    */
   minYieldTimeMs?: number;
-  /** Hard cap for one `exec_wait` call, including nested-call cleanup. Also its default wait when omitted. */
+  /** Longest wait before reporting a still-running cell. Also the default interval for `exec_wait`. */
   maxWaitTimeMs?: number;
 }
 
@@ -467,8 +469,7 @@ export class CodeModeSession {
     this.evictIdleCells();
     const cell = new CodeModeCell(String(this.nextCellId++), code, tools, this.store, this.gate);
     this.cells.set(cell.id, cell);
-    // Requested waits are honored when longer than the floor; `yield_control()` is the early return.
-    return this.settle(cell, await cell.drive(driver, Math.max(requestedYieldTimeMs ?? 0, this.minYieldTimeMs)));
+    return this.driveCell(cell, driver, requestedYieldTimeMs ?? this.minYieldTimeMs);
   }
 
   /** Resumes a yielded cell. Returns undefined for unknown or already-closed cell ids. */
@@ -481,9 +482,7 @@ export class CodeModeSession {
     if (!cell) return undefined;
     if (cell.isAwaited) throw new Error(`exec cell ${cellId} is already being awaited by another call`);
     if (options.terminate) cell.terminate();
-    const requested = options.yieldTimeMs ?? this.maxWaitTimeMs;
-    const yieldTimeMs = Math.min(this.maxWaitTimeMs, Math.max(this.minYieldTimeMs, requested));
-    return this.settle(cell, await cell.drive(driver, yieldTimeMs, this.maxWaitTimeMs));
+    return this.driveCell(cell, driver, options.yieldTimeMs ?? this.maxWaitTimeMs);
   }
 
   /** Terminates every live cell (agent disposal). */
@@ -492,7 +491,13 @@ export class CodeModeSession {
     this.cells.clear();
   }
 
-  private settle(cell: CodeModeCell, snapshot: CodeModeCellSnapshot): CodeModeCellSnapshot {
+  private async driveCell(
+    cell: CodeModeCell,
+    driver: CodeModeDriver,
+    requested: number,
+  ): Promise<CodeModeCellSnapshot> {
+    const yieldTimeMs = Math.min(this.maxWaitTimeMs, Math.max(this.minYieldTimeMs, requested));
+    const snapshot = await cell.drive(driver, yieldTimeMs, this.maxWaitTimeMs);
     if (snapshot.status !== "running") this.cells.delete(cell.id);
     return snapshot;
   }
