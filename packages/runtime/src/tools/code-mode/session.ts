@@ -335,7 +335,7 @@ class CodeModeCell {
     const startedAt = Date.now();
     try {
       ctx.emitNestedToolEvent?.({ type: "tool_start", itemId, toolCallId, toolName: call.name, input: call.input });
-      const result = await executeTool(
+      let result = await executeTool(
         registry,
         { type: "tool_call", id: toolCallId, name: call.name, input: call.input as Record<string, unknown> },
         {
@@ -345,11 +345,32 @@ class CodeModeCell {
           ...(call.moduleSource && call.name === "read" ? { [RAW_TEXT_READ]: MAX_GUEST_TOOL_OUTPUT_BYTES } : {}),
           // Rejected approvals end the whole turn, exactly as for a direct call.
           abort: ctx.abort,
-          onUpdate: (partialResult) =>
-            ctx.emitNestedToolEvent?.({ type: "tool_update", itemId, toolCallId, toolName: call.name, partialResult }),
+          onUpdate: (partialResult) => {
+            if (call.moduleSource) return;
+            ctx.emitNestedToolEvent?.({ type: "tool_update", itemId, toolCallId, toolName: call.name, partialResult });
+          },
         },
-        { outputStore: dispatcher.outputStore, maxOutputBytes: MAX_GUEST_TOOL_OUTPUT_BYTES },
+        {
+          outputStore: call.moduleSource ? undefined : dispatcher.outputStore,
+          maxOutputBytes: MAX_GUEST_TOOL_OUTPUT_BYTES,
+        },
       );
+      let guestOutput = result.output;
+      if (call.moduleSource) {
+        // Only the worker needs the source. Do not persist/spill it or forward tool-specific
+        // metadata, render blocks, or images that could also contain a copy.
+        let error: string | undefined;
+        if (result.metadata?.error) error = result.output;
+        else if (result.metadata?.truncated)
+          error = `Module source exceeds the ${MAX_GUEST_TOOL_OUTPUT_BYTES} byte limit`;
+        else if (!(RAW_TEXT_READ in result)) error = "read did not return complete module source";
+        if (error === undefined) {
+          result = { output: `Read module (${Buffer.byteLength(guestOutput)} bytes)` };
+        } else {
+          guestOutput = error;
+          result = { output: "Module read failed", metadata: { error: true } };
+        }
+      }
       const isError = !!result.metadata?.error;
       if (!isError && result.outputImages) this.forwardNestedImages(result.outputImages, call.name, toolCallId);
       const history = await capNestedOutputForHistory(result.output, result.metadata, dispatcher.outputStore);
@@ -378,25 +399,11 @@ class CodeModeCell {
         startedAt,
         durationMs: Date.now() - startedAt,
       });
-      let message:
-        | { type: "tool_result"; id: number; ok: false; error: string }
-        | { type: "tool_result"; id: number; ok: true; value: string };
       if (isError) {
-        message = { type: "tool_result", id: call.id, ok: false, error: `${call.name} failed: ${result.output}` };
-      } else if (call.moduleSource && result.metadata?.truncated) {
-        message = {
-          type: "tool_result",
-          id: call.id,
-          ok: false,
-          error: `Module source exceeds the ${MAX_GUEST_TOOL_OUTPUT_BYTES} byte limit`,
-        };
-      } else if (call.moduleSource && !(RAW_TEXT_READ in result)) {
-        message = { type: "tool_result", id: call.id, ok: false, error: "read did not return complete module source" };
+        this.post({ type: "tool_result", id: call.id, ok: false, error: `${call.name} failed: ${guestOutput}` });
       } else {
-        message = { type: "tool_result", id: call.id, ok: true, value: result.output };
+        this.post({ type: "tool_result", id: call.id, ok: true, value: guestOutput });
       }
-      // The script receives the complete output, not the history copy.
-      this.post(message);
     } finally {
       release();
     }

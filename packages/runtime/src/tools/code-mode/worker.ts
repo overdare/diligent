@@ -39,6 +39,7 @@ export function codeModeWorkerMain(): void {
   const pending = new Map<number, { resolve: (value: string) => void; reject: (error: unknown) => void }>();
   const exitSignal = Symbol("exit");
   let finished = false;
+  let inModuleEvaluation = false;
   let nextCallId = 0;
 
   const stringify = (value: unknown): string => {
@@ -130,7 +131,11 @@ export function codeModeWorkerMain(): void {
   const finish = (error?: string) => {
     if (finished) return;
     finished = true;
-    postMessage(error === undefined ? { type: "done" } : { type: "done", error });
+    const message = error === undefined ? { type: "done" } : { type: "done", error };
+    // The host terminates the worker on "done". An exit() from a module initializer must
+    // unwind Bun's synchronous native evaluation frame before termination is safe.
+    if (inModuleEvaluation) queueMicrotask(() => postMessage(message));
+    else postMessage(message);
   };
 
   const run = (start: Extract<CodeModeHostMessage, { type: "start" }>) => {
@@ -175,8 +180,10 @@ export function codeModeWorkerMain(): void {
     const importModule = async (specifier: string) => {
       const records = new Map<string, Promise<NodeVm.SourceTextModule>>();
       const resolvePath = (name: string, base: string) => {
-        if (typeof name !== "string" || (!path.isAbsolute(name) && !/^\.{1,2}[/\\]/.test(name))) {
-          throw new GuestError(`Expected a relative (./ or ../) or absolute module path, got ${String(name)}`);
+        if (typeof name !== "string" || (!path.isAbsolute(name) && (!/^\.{1,2}\//.test(name) || name.includes("\\")))) {
+          throw new GuestError(
+            `Expected an absolute path or a relative path using ./ or ../ and forward slashes: ${String(name)}`,
+          );
         }
         return path.resolve(base, name);
       };
@@ -184,9 +191,13 @@ export function codeModeWorkerMain(): void {
         try {
           const source = await requestTool("read", { file_path: filename }, true);
           // Bun needs sourceURL for evaluation stack frames and parses lazily at dependencySpecifiers.
-          const mod = new vm.SourceTextModule(`${source}\n//# sourceURL=${pathToFileURL(filename).href}`, {
+          const url = pathToFileURL(filename).href;
+          const mod = new vm.SourceTextModule(`${source}\n//# sourceURL=${url}`, {
             context,
             identifier: filename,
+            initializeImportMeta(meta) {
+              meta.url = url;
+            },
           });
           void mod.dependencySpecifiers;
           return mod;
@@ -206,7 +217,14 @@ export function codeModeWorkerMain(): void {
       const entry = await getModule(filename);
       try {
         await entry.link((name, parent) => getModule(resolvePath(name, path.dirname(parent.identifier))));
-        await entry.evaluate();
+        let evaluation: Promise<void>;
+        inModuleEvaluation = true;
+        try {
+          evaluation = entry.evaluate();
+        } finally {
+          inModuleEvaluation = false;
+        }
+        await evaluation;
         return entry.namespace;
       } catch (error) {
         throw new GuestError(`${filename}: ${describeError(error)}`);

@@ -98,6 +98,20 @@ function formatLineNumber(lineNum: number, maxLineNum: number): string {
   return `${String(lineNum).padStart(width)}\t`;
 }
 
+function binaryReadResult(filePath: string, size: number, rawTextRequested: boolean): ToolResult {
+  const suffix = isImageExtension(filePath) ? " Use the read_image tool to view this image." : "";
+  const output = `Binary file (${size} bytes). Cannot display contents.${suffix}`;
+  return {
+    output,
+    ...(rawTextRequested ? { metadata: { error: true } } : {}),
+    render: {
+      inputSummary: summarizeRenderText(filePath),
+      outputSummary: summarizeRenderText(output),
+      blocks: [{ type: "text", title: filePath, text: output }],
+    },
+  };
+}
+
 export function createReadTool(): Tool<typeof ReadParams> {
   return {
     name: "read",
@@ -124,36 +138,12 @@ export function createReadTool(): Tool<typeof ReadParams> {
       }
 
       // 2. Binary detection by extension
-      if (isBinaryByExtension(file_path)) {
-        const size = file.size;
-        const suffix = isImageExtension(file_path) ? " Use the read_image tool to view this image." : "";
-        const output = `Binary file (${size} bytes). Cannot display contents.${suffix}`;
-        return {
-          output,
-          render: {
-            inputSummary: summarizeRenderText(file_path),
-            outputSummary: summarizeRenderText(output),
-            blocks: [{ type: "text", title: file_path, text: output }],
-          },
-        };
-      }
+      if (isBinaryByExtension(file_path)) return binaryReadResult(file_path, file.size, typeof rawLimit === "number");
 
       // 3. Binary detection by content sampling
       try {
         const sample = new Uint8Array(await file.slice(0, 4096).arrayBuffer());
-        if (isBinaryByContent(sample)) {
-          const size = file.size;
-          // Reached this branch means the extension was NOT a known binary one — so it's not a known image either.
-          const output = `Binary file (${size} bytes). Cannot display contents.`;
-          return {
-            output,
-            render: {
-              inputSummary: summarizeRenderText(file_path),
-              outputSummary: summarizeRenderText(output),
-              blocks: [{ type: "text", title: file_path, text: output }],
-            },
-          };
-        }
+        if (isBinaryByContent(sample)) return binaryReadResult(file_path, file.size, typeof rawLimit === "number");
       } catch {
         // If content check fails, continue as text
       }

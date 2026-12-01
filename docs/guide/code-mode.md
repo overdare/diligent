@@ -75,9 +75,9 @@ export async function report(filePath) {
 ```
 
 Then call it from any cell: `const { report } = await importModule("./helpers/report.js"); await report("/absolute/path.txt");`.
-Give explicit paths, including the filename: `./` and `../` in `importModule` start at the session cwd, while static imports and re-exports in a module start at the importing file. Absolute paths work too. There is no package, URL, or Node built-in resolution. Modules run in the same guest context, with the cell's `tools`, `text`, `store` and other globals. Each `importModule` call loads a fresh graph, so edits take effect without restarting the session.
+Give explicit paths, including the filename. Relative paths use forward slashes: `./` and `../` in `importModule` start at the session cwd, even inside a module. Use static imports and re-exports to resolve siblings from the importing file. Absolute paths work too. There is no package, URL, or Node built-in resolution. Each module has its own `import.meta.url` and shares the cell's `tools`, `text`, `store` and other globals. Each `importModule` call loads a fresh graph, so edits take effect without restarting the session.
 
-Every file in the graph must be readable through the session's registered `read` tool and fit the 8 MiB nested result limit. A disabled or denied read, incomplete source, or module error fails the import; it never falls back to host filesystem access.
+Every file in the graph must be readable through the session's registered `read` tool and fit the 8 MiB nested result limit. Successful module reads report the path and byte count in tool events and history, not the source. A disabled or denied read, incomplete source, or module error fails the import; it never falls back to host filesystem access.
 
 ## Output limits
 

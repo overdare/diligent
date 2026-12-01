@@ -29,7 +29,7 @@ const EXEC_DESCRIPTION = `Run JavaScript code to orchestrate/compose tool calls.
 - \`exit()\`: Immediately ends the current script successfully (like an early return from the top level).
 - \`text(value: string | number | boolean | undefined | null)\`: Appends a text item. Non-string values are stringified with \`JSON.stringify(...)\` when possible.
 - \`image(imageUrlOrItem: string | { image_url: string })\`: Appends an image item. \`image_url\` must be a base64-encoded \`data:\` URL (png, jpeg, gif, or webp).
-- \`await importModule("./helpers.js")\`: Loads a JavaScript ES module via the session's read tool and returns its exports. Use module files (not source strings in \`store\`) for reusable functions. Paths are absolute or relative to the session cwd; modules can use guest globals and static imports relative to their own file. Each load reads current files.
+- \`await importModule("./helpers.js")\`: Loads a JavaScript ES module via the session's read tool and returns its exports. Put reusable functions in module files, not source strings in \`store\`. Relative paths use forward slashes and start at the session cwd, even inside a module. Use static imports for siblings. Modules share the guest globals; each load reads current files.
 - \`store(key: string, value: any)\`: Stores a JSON-serializable value under a string key for later \`exec\` calls in the same session.
 - \`load(key: string)\`: Returns the stored value for a string key, or \`undefined\` if it is missing.
 - \`setTimeout(callback: () => void, delayMs?: number)\`: Schedules a callback and returns a timeout id. Pending timeouts do not keep \`exec\` alive by themselves; await an explicit promise if you need to wait for one.
