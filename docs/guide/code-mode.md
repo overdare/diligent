@@ -35,6 +35,8 @@ Sub-agents spawned by collab tools apply the same `codeMode` to their own tool l
 
 ## `exec`
 
+The description first tells the model to keep a sequence of dependent steps in one script. Each `exec` result costs a model turn, so a script that checks each tool result in JavaScript and continues (parse, branch, retry, stop) replaces one turn per call. It returns to the model only when a result is unexpected or needs judgment. Stepping one call per `exec` is reserved for exploration where the next call cannot be chosen before seeing the result. Without this guidance, models tend to wrap a single call-then-check pair in each `exec` and to keep helper source in `store` rebuilt with `eval(load(...))`, so the description names both patterns.
+
 Input (JSON function tool on every provider):
 
 | Field | Meaning |
