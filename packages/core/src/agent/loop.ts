@@ -41,7 +41,7 @@ export interface LoopRuntime {
   toolOutputStore?: ToolOutputFileStore;
   hooks: {
     drainSteeringMessages: () => QueuedSteeringMessage[];
-    pendingSteeringCount: () => number;
+    steeringSignal: () => AbortSignal;
     /** Receives an abort for the tool batch about to run; aborting it ends only that batch, not the loop. */
     beginToolBatch?: (abort: () => void) => void;
     endToolBatch?: () => void;
@@ -198,6 +198,7 @@ export async function runAgentLoop(
         runtime.toolOutputStore,
         runtime.sessionId,
         run.scope,
+        hooks.steeringSignal(),
       ).finally(() => hooks.endToolBatch?.());
 
       // Always record tool results — including when the turn was aborted. Every
@@ -237,7 +238,7 @@ export async function runAgentLoop(
       });
 
       const endTurn = toolCalls.length === 0 || executions.some((execution) => execution.endTurn);
-      if (signal.aborted || (endTurn && hooks.pendingSteeringCount() === 0)) break;
+      if (signal.aborted || (endTurn && !hooks.steeringSignal().aborted)) break;
     }
   } catch (err) {
     if (!userSignal?.aborted) {

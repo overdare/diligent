@@ -5,7 +5,7 @@ import { Agent } from "../../src/agent/agent";
 import type { CoreAgentEvent } from "../../src/agent/types";
 import { EventStream } from "../../src/event-stream";
 import type { Model, ProviderEvent, ProviderResult, StreamContext, StreamFunction } from "../../src/llm/types";
-import type { Tool, ToolResult } from "../../src/tool/types";
+import type { Tool, ToolContext, ToolResult } from "../../src/tool/types";
 import type { AssistantMessage, Message, UserMessage } from "../../src/types";
 
 const TEST_MODEL: Model = {
@@ -339,6 +339,40 @@ describe("agent steering", () => {
     // Only 1 LLM call — loop broke normally
     expect(streamFn.contexts.length).toBe(1);
     expect(events.some((e) => e.type === "steering_injected")).toBe(false);
+  });
+
+  test("steering notifies an active tool without aborting it or preempting the next turn", async () => {
+    const started = Promise.withResolvers<ToolContext>();
+    const release = Promise.withResolvers<void>();
+    const contexts: ToolContext[] = [];
+    const tool: Tool = {
+      ...echoTool,
+      async execute(_args, ctx) {
+        contexts.push(ctx);
+        started.resolve(ctx);
+        await release.promise;
+        return { output: "ok" };
+      },
+    };
+    const streamFn = createMockStreamFunction([
+      makeAssistant([{ type: "tool_call", id: "first", name: "echo", input: { message: "" } }], "tool_use"),
+      makeAssistant([{ type: "tool_call", id: "second", name: "echo", input: { message: "" } }], "tool_use"),
+      makeAssistant([{ type: "text", text: "done" }]),
+    ]);
+    const agent = makeAgent(streamFn, [tool]);
+    const running = runAgent(agent, { role: "user", content: "go", timestamp: Date.now() });
+    const first = await started.promise;
+    try {
+      expect(first.steeringSignal?.aborted).toBe(false);
+      agent.steer({ role: "user", content: "change course", timestamp: Date.now() });
+      expect(first.steeringSignal?.aborted).toBe(true);
+      expect(first.signal.aborted).toBe(false);
+    } finally {
+      release.resolve();
+      await running;
+    }
+    expect(contexts[1]?.steeringSignal?.aborted).toBe(false);
+    expect(streamFn.contexts[1]?.messages).toContainEqual(expect.objectContaining({ content: "change course" }));
   });
 
   test("interruptTools aborts the running tool and delivers steering on the next turn", async () => {
