@@ -55,7 +55,7 @@ There is no `console`, `require`, `import`, `process`, `Bun`, `fetch`, or file s
 
 The result's first line is the status: `Script completed`, `Script failed` (followed by `Script error:` and the error with `exec.js:<line>` frames), `Script terminated`, or `Script running with cell ID <id>`.
 
-`exec` returns as soon as the script finishes, so a script that finishes within the wait comes back in the same call. A result that arrives later can only reach the model through another `exec_wait` turn, so `exec` and `exec_wait` never wait less than 10 seconds, whatever `yield_time_ms` asks for. Models trained on other code-mode tools tend to pass 1000 ms and then poll; with the floor, a script that needs a few seconds costs one turn instead of two. Hosts and tests can change the floor with `CodeModeSessionOptions.minYieldTimeMs`.
+`exec` returns as soon as the script finishes. If it is still running, `exec` returns after 10 seconds by default. Both tools raise shorter explicit `yield_time_ms` values to this floor so a script that needs a few seconds does not cost another model turn. Hosts and tests can change the floor with `CodeModeSessionOptions.minYieldTimeMs`.
 
 Images returned by nested tools (for example screenshots) are attached to the `exec`/`exec_wait` result that reports the call, in completion order, with a text line `[image N attached from <tool> (<toolCallId>)]` at that point of the output. A failed call attaches none. One result attaches at most 8 nested images (`MAX_FORWARDED_NESTED_IMAGES`) and 16 MiB of base64 data; further images are counted in a final line, and the tool's text output still names any saved file. Images never cross into the guest script, and `read_image` stays direct-only.
 
@@ -73,11 +73,13 @@ Guest syntax errors report `exec.js:<line>:<column>`, the failing line with the 
 
 ## `exec_wait`
 
-Named `exec_wait` because `wait` is the collab tool. Input: `cell_id`, `yield_time_ms` (same 10000 ms floor as `exec`), `max_tokens`, `terminate` (returns at once). It returns output produced since the previous yield, or the final result, and closes finished cells.
+Call `exec_wait` with just `cell_id` when you have nothing else to do. It returns on completion, failure, termination, or `yield_control()`. If none occurs within two minutes (`CodeModeSessionOptions.maxWaitTimeMs`), it returns `Script running` with the same cell ID. Set a shorter `yield_time_ms` only to do other work before waiting again; the wait applies the same floor as `exec`, then caps the interval at the session maximum.
+
+`max_tokens` budgets new output since the previous yield, not script runtime. `terminate: true` stops the cell instead of waiting. Finished cells are closed. Interrupting the turn or the active tool batch cancels a pending wait and terminates a running cell. Ordinary user steering is queued for the next model turn: it does not interrupt active tools and can wait for the full two-minute interval by default.
 
 A yield detaches only the waiting call. The script keeps running, and its nested tool calls keep running in the background under the call that last waited on the cell, until the agent run (one user turn, `agent_start` to `agent_end`) ends. A yield does not wait for in-flight nested calls, so `yield_time_ms` is honored; their records reach the next `exec_wait` result. When a script finishes, unawaited nested calls are aborted.
 
-The run owns this background work through `ToolContext.runScope` (core `ToolRunScope`): each nested call is tracked, and when the run ends it first stops accepting new calls (`runScope.closing`), then waits for in-flight ones, so no nested event follows `agent_end`. Calls the script requests after that are held until the next `exec_wait`, possibly in a later run. A sequence whose later steps must happen on time (stop, cleanup, capture) needs an `exec_wait` before the model ends its turn. Hosts that pass no `runScope` keep the earlier behavior: a yield waits for in-flight calls and holds later ones until the next wait.
+The run owns this background work through `ToolContext.runScope` (core `ToolRunScope`): each nested call is tracked, and when the run ends it first stops accepting new calls (`runScope.closing`), then waits for in-flight ones, so no nested event follows `agent_end`. Calls the script requests after that are held until the next `exec_wait`, possibly in a later run. A sequence whose later steps must happen on time (stop, cleanup, capture) needs an `exec_wait` before the model ends its turn. Hosts that pass no `runScope` hold later calls until the next wait and normally drain in-flight calls before returning. An `exec_wait` still returns at its maximum or on interrupt; a nested call already in flight may finish afterward.
 
 ## Execution model
 

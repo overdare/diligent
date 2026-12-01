@@ -7,6 +7,7 @@ export const EXEC_TOOL_NAME = "exec";
 export const EXEC_WAIT_TOOL_NAME = "exec_wait";
 /** `exec`/`exec_wait` wait at least this long before reporting a running script (see CodeModeSessionOptions). */
 export const MIN_YIELD_TIME_MS = 10_000;
+export const DEFAULT_MAX_WAIT_TIME_MS = 120_000;
 export const DEFAULT_MAX_OUTPUT_TOKENS = 10_000;
 
 const MAX_SCHEMA_DEPTH = 6;
@@ -41,7 +42,8 @@ The result starts with one status line: \`Script completed\`, \`Script failed\` 
 export const EXEC_WAIT_DESCRIPTION = `Waits on a yielded \`${EXEC_TOOL_NAME}\` cell and returns new output or completion.
 - Use \`${EXEC_WAIT_TOOL_NAME}\` only after \`${EXEC_TOOL_NAME}\` returns \`Script running with cell ID ...\`.
 - \`cell_id\` identifies the running \`${EXEC_TOOL_NAME}\` cell to resume.
-- \`yield_time_ms\` is how long to wait for completion before yielding again: at least ${MIN_YIELD_TIME_MS} ms (smaller values are raised).
+- When waiting is your only next step, omit \`yield_time_ms\`. The wait returns on completion, failure, termination, or \`yield_control()\`, with a maximum of ${DEFAULT_MAX_WAIT_TIME_MS} ms by default.
+- Pass a shorter \`yield_time_ms\` only if you have other work to do before waiting again. Explicit waits are clamped to the session's minimum (default ${MIN_YIELD_TIME_MS} ms) and maximum.
 - \`max_tokens\` limits how much new output this call returns. Defaults to ${DEFAULT_MAX_OUTPUT_TOKENS} tokens.
 - \`terminate: true\` stops the running cell; false or omitted waits for output.
 - Returns only the new output since the last yield, or the final completion or termination result for that cell.

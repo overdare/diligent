@@ -5,7 +5,7 @@ import type { ImageBlock } from "@diligent/core/message-contract";
 import type { ToolContext, ToolOutputFileStore, ToolRegistry } from "@diligent/core/tool-contract";
 import { executeTool } from "@diligent/core/tool-contract";
 import { SUPPORTED_IMAGE_MEDIA_TYPES, type SupportedImageMediaType } from "@diligent/protocol";
-import { MIN_YIELD_TIME_MS } from "./description";
+import { DEFAULT_MAX_WAIT_TIME_MS, MIN_YIELD_TIME_MS } from "./description";
 import { type CodeModeHostMessage, type CodeModeWorkerMessage, codeModeWorkerMain } from "./worker";
 
 /** Live (yielded) cells kept per session; starting another evicts the least recently driven one. */
@@ -108,7 +108,7 @@ class CodeModeCell {
   lastDrivenAt = Date.now();
   private readonly worker = createWorker();
   private readonly queue: PendingToolCall[] = [];
-  private readonly inFlight = new Map<number, { controller: AbortController; settled: Promise<void> }>();
+  private readonly inFlight = new Set<AbortController>();
   private texts: string[] = [];
   private images: ImageBlock[] = [];
   private nestedCalls: CodeModeNestedCallRecord[] = [];
@@ -142,27 +142,33 @@ class CodeModeCell {
    * driver aborts. A yield returns at once: the driver stays attached and the script keeps dispatching nested
    * calls until the driver's run closes; their records reach the next driving call's result.
    */
-  async drive(driver: CodeModeDriver, yieldTimeMs: number): Promise<CodeModeCellSnapshot> {
+  async drive(driver: CodeModeDriver, yieldTimeMs: number, maxWaitTimeMs?: number): Promise<CodeModeCellSnapshot> {
     this.awaited = true;
     this.lastDrivenAt = Date.now();
     this.yieldRequested = false;
-    // biome-ignore lint/plugin/no-tiny-function: listener identity: added and removed by reference
-    const onAbort = () => this.terminate();
+    const onAbort = () => {
+      if (this.status === "running") this.terminate();
+      else this.notify(); // The worker finished but the driver may still be draining nested calls.
+    };
     driver.ctx.signal.addEventListener("abort", onAbort, { once: true });
     if (driver.ctx.signal.aborted) this.terminate();
     try {
       if (this.status === "running") this.attach(driver);
-      const deadline = Date.now() + yieldTimeMs;
+      const deadline = this.lastDrivenAt + yieldTimeMs;
       while (this.status === "running" && !this.yieldRequested && Date.now() < deadline) {
         await this.waitForChange(deadline - Date.now());
       }
-      if (this.status === "running" && !driver.ctx.runScope) {
-        // Without a run scope nothing bounds background work: hold later calls for the next driver.
-        this.detach();
-        await this.settleInFlight();
-      } else if (this.status === "completed" || this.status === "failed") {
-        // finish() aborted the unawaited calls; their records still belong to this result.
-        await this.settleInFlight();
+      // Without a run scope, hold new calls for the next driver and drain those already dispatched.
+      if (this.status === "running" && !driver.ctx.runScope) this.detach();
+      if (!driver.ctx.runScope || this.status !== "running") {
+        // A finished worker also drains records from its aborted, unawaited calls. A slow nested tool
+        // must not extend exec_wait beyond the session cap or keep a cancelled driver attached.
+        const drainDeadline = maxWaitTimeMs === undefined ? undefined : this.lastDrivenAt + maxWaitTimeMs;
+        while (this.inFlight.size && this.status !== "terminated" && !driver.ctx.signal.aborted) {
+          const remaining = drainDeadline === undefined ? undefined : drainDeadline - Date.now();
+          if (remaining !== undefined && remaining <= 0) break;
+          await this.waitForChange(remaining);
+        }
       }
     } finally {
       driver.ctx.signal.removeEventListener("abort", onAbort);
@@ -204,10 +210,6 @@ class CodeModeCell {
     this.dispatcher = undefined;
   }
 
-  private async settleInFlight(): Promise<void> {
-    await Promise.allSettled([...this.inFlight.values()].map((call) => call.settled));
-  }
-
   private takeSnapshot(): CodeModeCellSnapshot {
     const { omitted } = this.forwardedImages;
     if (omitted > 0) {
@@ -246,9 +248,9 @@ class CodeModeCell {
     }
   }
 
-  private waitForChange(timeoutMs: number): Promise<void> {
+  private waitForChange(timeoutMs?: number): Promise<void> {
     const { promise, resolve } = Promise.withResolvers<void>();
-    const timer = setTimeout(() => this.notify(), Math.max(0, timeoutMs));
+    const timer = timeoutMs === undefined ? undefined : setTimeout(() => this.notify(), Math.max(0, timeoutMs));
     this.wake = () => {
       clearTimeout(timer);
       resolve();
@@ -270,7 +272,7 @@ class CodeModeCell {
     this.detach();
     if (status !== "terminated") {
       // Like an ended isolate, a finished script discards its unawaited nested calls.
-      for (const call of this.inFlight.values()) call.controller.abort();
+      for (const controller of this.inFlight) controller.abort();
     }
     this.notify();
   }
@@ -314,10 +316,10 @@ class CodeModeCell {
   private dispatch(call: PendingToolCall, dispatcher: Dispatcher): void {
     const controller = new AbortController();
     const settled = this.runNestedCall(call, dispatcher, controller.signal).finally(() => {
-      this.inFlight.delete(call.id);
+      this.inFlight.delete(controller);
       this.notify();
     });
-    this.inFlight.set(call.id, { controller, settled });
+    this.inFlight.add(controller);
     // The run stays open until the call settles, so its events never follow agent_end.
     dispatcher.ctx.runScope?.track(settled);
   }
@@ -434,6 +436,8 @@ export interface CodeModeSessionOptions {
    * only through another model turn, so a shorter requested yield costs a turn without saving one.
    */
   minYieldTimeMs?: number;
+  /** Hard cap for one `exec_wait` call, including nested-call cleanup. Also its default wait when omitted. */
+  maxWaitTimeMs?: number;
 }
 
 /**
@@ -446,10 +450,12 @@ export class CodeModeSession {
   private readonly cells = new Map<string, CodeModeCell>();
   private readonly store = new Map<string, string>();
   private readonly minYieldTimeMs: number;
+  private readonly maxWaitTimeMs: number;
   private nextCellId = 1;
 
   constructor(options: CodeModeSessionOptions = {}) {
     this.minYieldTimeMs = options.minYieldTimeMs ?? MIN_YIELD_TIME_MS;
+    this.maxWaitTimeMs = options.maxWaitTimeMs ?? DEFAULT_MAX_WAIT_TIME_MS;
   }
 
   async exec(
@@ -475,8 +481,9 @@ export class CodeModeSession {
     if (!cell) return undefined;
     if (cell.isAwaited) throw new Error(`exec cell ${cellId} is already being awaited by another call`);
     if (options.terminate) cell.terminate();
-    const yieldTimeMs = options.terminate ? 0 : Math.max(options.yieldTimeMs ?? 0, this.minYieldTimeMs);
-    return this.settle(cell, await cell.drive(driver, yieldTimeMs));
+    const requested = options.yieldTimeMs ?? this.maxWaitTimeMs;
+    const yieldTimeMs = Math.min(this.maxWaitTimeMs, Math.max(this.minYieldTimeMs, requested));
+    return this.settle(cell, await cell.drive(driver, yieldTimeMs, this.maxWaitTimeMs));
   }
 
   /** Terminates every live cell (agent disposal). */

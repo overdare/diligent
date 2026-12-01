@@ -15,6 +15,7 @@ import {
   applyCodeMode,
   type CodeModeResultMetadata,
   CodeModeSession,
+  type CodeModeSessionOptions,
   MAX_FORWARDED_NESTED_IMAGES,
 } from "@diligent/runtime/tools";
 import { z } from "zod";
@@ -53,10 +54,9 @@ function setup(
   tools: Tool[],
   codeMode: "on" | "only" = "only",
   outputStore?: ToolOutputFileStore,
-  // Tests that need a short or exact yield pass their own floor.
-  minYieldTimeMs?: number,
+  options: CodeModeSessionOptions = {},
 ) {
-  const session = new CodeModeSession({ minYieldTimeMs });
+  const session = new CodeModeSession(options);
   sessions.push(session);
   const exposed = applyCodeMode(tools, { codeMode, session, outputStore });
   const exec = exposed.find((tool) => tool.name === "exec")!;
@@ -348,6 +348,68 @@ describe("exec guest builtins and error reporting", () => {
 });
 
 describe("exec_wait", () => {
+  test.each([
+    ["completion", `return "done";`, "Script completed\ndone"],
+    ["failure", `throw "failed after resuming";`, "Script failed\nScript error:\nfailed after resuming"],
+    [
+      "yield_control()",
+      `text("checkpoint"); yield_control(); await new Promise(() => {});`,
+      "Script running with cell ID 1\ncheckpoint",
+    ],
+  ])("omitting yield_time_ms waits past the exec floor and returns at %s", async (_event, code, expected) => {
+    const { exec, execWait } = setup([], "only", undefined, { minYieldTimeMs: 0 });
+    const running = await exec.execute({ code }, makeCtx("start"));
+    expect(running.output).toBe("Script running with cell ID 1");
+    const waited = await execWait.execute({ cell_id: "1", max_tokens: 100 }, makeCtx("wait"));
+    expect(waited.output).toBe(expected);
+    expect(waited.maxOutputBytes).toBe(400);
+  });
+
+  test.each([
+    ["omitted", undefined, 60, 60],
+    ["oversized", 60_000, 60, 60],
+    ["shorter", 30, 60_000, 30],
+  ] as const)(
+    "applies the wait deadline to a %s yield_time_ms",
+    async (_label, requested, maxWaitTimeMs, expected) => {
+      const { exec, execWait } = setup([], "only", undefined, { minYieldTimeMs: 0, maxWaitTimeMs });
+      await exec.execute({ code: "await new Promise(() => {});" }, makeCtx("start"));
+      const start = Date.now();
+      const waited = await execWait.execute({ cell_id: "1", yield_time_ms: requested }, makeCtx("wait"));
+      expect(waited.output).toBe("Script running with cell ID 1");
+      expect(Date.now() - start).toBeGreaterThanOrEqual(expected);
+    },
+    2_000,
+  );
+
+  test("interrupting the waiting tool batch terminates the cell without aborting the run", async () => {
+    const { exec, execWait } = setup([], "only", undefined, { minYieldTimeMs: 0 });
+    const run = makeRun();
+    await exec.execute({ code: "await new Promise(() => {});" }, makeRunCtx("start", run));
+    const batch = new AbortController();
+    const pending = execWait.execute({ cell_id: "1" }, { ...makeRunCtx("wait", run), signal: batch.signal });
+    batch.abort();
+    expect((await pending).output).toBe("Script terminated");
+    expect(run.scope.signal.aborted).toBe(false);
+    expect((await execWait.execute({ cell_id: "1" }, makeCtx("again"))).metadata?.error).toBe(true);
+  }, 2_000);
+
+  test("a wait without a run scope returns at its cap even with a nested call in flight", async () => {
+    const release = Promise.withResolvers<ToolResult>();
+    const slow = makeTool("slow", () => release.promise);
+    const { exec, execWait } = setup([slow], "only", undefined, { minYieldTimeMs: 0, maxWaitTimeMs: 200 });
+    await exec.execute({ code: "return await tools.slow({});" }, makeCtx("start"));
+    try {
+      const running = await execWait.execute({ cell_id: "1" }, makeCtx("wait"));
+      expect(running.output).toBe("Script running with cell ID 1");
+    } finally {
+      release.resolve({ output: "done" });
+    }
+    const completed = await execWait.execute({ cell_id: "1" }, makeCtx("again"));
+    expect(completed.output).toBe("Script completed\ndone");
+    expect((completed.metadata?.codeMode as CodeModeResultMetadata)?.nestedCalls[0]?.parentToolCallId).toBe("wait");
+  }, 2_000);
+
   test("without a run scope, holds calls requested while detached and runs them under the next wait", async () => {
     const echo = makeTool("echo", async (args) => ({ output: `echo:${args.value}` }), { supportParallel: true });
     const { exec, execWait } = setup([echo]);
@@ -372,7 +434,7 @@ describe("exec_wait", () => {
   });
 
   test("terminate stops a busy cell without taking the host down", async () => {
-    const { exec, execWait } = setup([], "only", undefined, 0);
+    const { exec, execWait } = setup([], "only", undefined, { minYieldTimeMs: 0 });
     const running = await exec.execute({ code: "while (true) {}", yield_time_ms: 50 }, makeCtx("call-1"));
     expect(running.output).toBe("Script running with cell ID 1");
 
@@ -396,7 +458,7 @@ describe("exec_wait", () => {
 
 describe("yield floor", () => {
   test("a requested yield below the floor still returns a script that finishes within the floor", async () => {
-    const { exec } = setup([], "only", undefined, 2_000);
+    const { exec } = setup([], "only", undefined, { minYieldTimeMs: 2_000 });
     const started = Date.now();
     // Real delay in the guest: the floor is a wall-clock contract, and the script must outlive the requested 1 ms.
     const result = await exec.execute(
@@ -408,7 +470,7 @@ describe("yield floor", () => {
   });
 
   test("a busy script is reported running only after the floor, and exec_wait applies the same floor", async () => {
-    const { exec, execWait } = setup([], "only", undefined, 300);
+    const { exec, execWait } = setup([], "only", undefined, { minYieldTimeMs: 300 });
     let started = Date.now();
     const running = await exec.execute({ code: "while (true) {}", yield_time_ms: 1 }, makeCtx("call-1"));
     expect(running.output).toBe("Script running with cell ID 1");
@@ -428,7 +490,7 @@ describe("yield floor", () => {
   });
 
   test("yield_control() returns before the floor", async () => {
-    const { exec } = setup([], "only", undefined, 5_000);
+    const { exec } = setup([], "only", undefined, { minYieldTimeMs: 5_000 });
     const started = Date.now();
     const result = await exec.execute({ code: "yield_control();\nawait new Promise(() => {});" }, makeCtx("call-1"));
     expect(result.output).toBe("Script running with cell ID 1");
@@ -559,7 +621,7 @@ describe("background dispatch", () => {
       await release.promise;
       return { output: "slow-done" };
     });
-    const { exec, execWait } = setup([slow], "only", undefined, 0);
+    const { exec, execWait } = setup([slow], "only", undefined, { minYieldTimeMs: 0 });
     const run = makeRun();
 
     const pending = exec.execute({ code: `text(await tools.slow({}));`, yield_time_ms: 50 }, makeRunCtx("call-1", run));
