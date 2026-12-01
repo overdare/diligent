@@ -13,6 +13,8 @@ export const DEFAULT_MAX_OUTPUT_TOKENS = 10_000;
 const MAX_SCHEMA_DEPTH = 6;
 
 const EXEC_DESCRIPTION = `Run JavaScript code to orchestrate/compose tool calls.
+- Put a sequence of dependent steps in one script. When code can decide the next step from a tool result, check that result in JavaScript and keep going: parse it, branch, retry, or stop. Return to the model only when a result is unexpected or needs your judgment (report with \`text()\` and call \`exit()\`, or throw). One \`exec\` per tool call costs a full model turn per step.
+- Step through one call per \`exec\` only when you cannot choose the next call before seeing the result, such as when exploring an unfamiliar UI, tree, or API.
 - \`code\` is evaluated as the body of an async function in a fresh, isolated JavaScript context, so top-level \`await\` works.
 - Nested tools are available on the global \`tools\` object, for example \`await tools.read({ file_path: "/abs/path" })\`. Tool names are exposed as JavaScript identifiers (characters outside [A-Za-z0-9_$] become \`_\`).
 - Nested tool methods take one JSON-serializable object argument and resolve to the tool's complete text output (only this \`exec\` result is truncated to \`max_output_tokens\`). A failed tool call rejects with an Error whose message is the tool output; use try/catch to handle it.
@@ -30,8 +32,8 @@ const EXEC_DESCRIPTION = `Run JavaScript code to orchestrate/compose tool calls.
 - \`exit()\`: Immediately ends the current script successfully (like an early return from the top level).
 - \`text(value: string | number | boolean | undefined | null)\`: Appends a text item. Non-string values are stringified with \`JSON.stringify(...)\` when possible.
 - \`image(imageUrlOrItem: string | { image_url: string })\`: Appends an image item. \`image_url\` must be a base64-encoded \`data:\` URL (png, jpeg, gif, or webp).
-- \`await importModule("./helpers.js")\`: Loads a JavaScript ES module via the session's read tool and returns its exports. Put reusable functions in module files, not source strings in \`store\`. Relative paths use forward slashes and start at the session cwd, even inside a module. Use static imports for siblings. Modules share the guest globals; each load reads current files.
-- \`store(key: string, value: any)\`: Stores a JSON-serializable value under a string key for later \`exec\` calls in the same session.
+- \`await importModule("./helpers.js")\`: Loads a JavaScript ES module via the session's read tool and returns its exports. Put functions you reuse across cells or sessions in a module file written with the file tools. Do not keep function source in \`store\` and rebuild it with \`eval(load(...))\`. Relative paths use forward slashes and start at the session cwd, even inside a module. Use static imports for siblings. Modules share the guest globals; each load reads current files.
+- \`store(key: string, value: any)\`: Stores a JSON-serializable data value (not code) under a string key for later \`exec\` calls in the same session.
 - \`load(key: string)\`: Returns the stored value for a string key, or \`undefined\` if it is missing.
 - \`setTimeout(callback: () => void, delayMs?: number)\`: Schedules a callback and returns a timeout id. Pending timeouts do not keep \`exec\` alive by themselves; await an explicit promise if you need to wait for one.
 - \`clearTimeout(timeoutId?: number)\`: Cancels a timeout created by \`setTimeout\`.
