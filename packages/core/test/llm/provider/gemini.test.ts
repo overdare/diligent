@@ -74,8 +74,8 @@ describe("Gemini thinking", () => {
     });
   });
 
-  test("sends xhigh in the Hydrogen streaming request", async () => {
-    const hydrogen = resolveModel({ provider: "gemini", modelId: "gemini-4-hydrogen" });
+  test.each(["gemini-4-hydrogen", "gemini-4-neon"])("sends xhigh in the %s streaming request", async (modelId) => {
+    const selectedModel = resolveModel({ provider: "gemini", modelId });
     const originalFetch = globalThis.fetch;
     let request: { url: string; body: unknown } | undefined;
     globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
@@ -91,12 +91,32 @@ describe("Gemini thinking", () => {
     try {
       const stream = createGeminiStream("test-key");
       const result = await stream(
-        hydrogen,
-        { systemPrompt: [], messages: [{ role: "user", content: "Hello", timestamp: 0 }], tools: [] },
+        selectedModel,
+        {
+          systemPrompt: [],
+          messages: [{ role: "user", content: "Hello", timestamp: 0 }],
+          tools: [
+            {
+              kind: "function",
+              name: "read_file",
+              description: "Read a file",
+              inputSchema: { type: "object", properties: {} },
+            },
+            { kind: "provider_builtin", capability: "web" },
+          ],
+        },
         { effort: "xhigh" },
       ).result();
-      expect(request?.url).toContain("/models/gemini-4-hydrogen:streamGenerateContent");
-      expect(request?.body).toMatchObject({ generationConfig: { thinkingConfig: { thinkingLevel: "xhigh" } } });
+      expect(request?.url).toContain(`/models/${modelId}:streamGenerateContent`);
+      expect(request?.body).toMatchObject({
+        generationConfig: { thinkingConfig: { thinkingLevel: "xhigh" } },
+        tools: expect.arrayContaining([
+          expect.objectContaining({ googleSearch: expect.anything() }),
+          expect.objectContaining({
+            functionDeclarations: expect.arrayContaining([expect.objectContaining({ name: "read_file" })]),
+          }),
+        ]),
+      });
       expect(result.message.content).toEqual([{ type: "text", text: "ok" }]);
     } finally {
       globalThis.fetch = originalFetch;
@@ -111,6 +131,71 @@ describe("Gemini thinking", () => {
 });
 
 describe("Gemini tools", () => {
+  test("returns the signed parallel Neon tool calls and their results in order", async () => {
+    const neon = resolveModel({ provider: "gemini", modelId: "gemini-4-neon" });
+    const context = {
+      systemPrompt: [],
+      messages: [{ role: "user" as const, content: "Read both files", timestamp: 0 }],
+      tools: [
+        {
+          kind: "function" as const,
+          name: "read_file",
+          description: "Read a file",
+          inputSchema: { type: "object" as const, properties: { path: { type: "string" } }, required: ["path"] },
+        },
+      ],
+    };
+    const firstCall = { functionCall: { id: "read-1", name: "read_file", args: { path: "a.txt" } } };
+    const secondCall = { functionCall: { id: "read-2", name: "read_file", args: { path: "b.txt" } } };
+    const signedCall = { ...firstCall, thoughtSignature: "dGVzdC1zaWduYXR1cmU=" };
+    const requests: Array<{ contents: unknown[] }> = [];
+    const originalFetch = globalThis.fetch;
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      requests.push(JSON.parse(String(init?.body)));
+      const parts = requests.length === 1 ? [signedCall, secondCall] : [{ text: "Read both files." }];
+      const event = { candidates: [{ content: { role: "model", parts }, finishReason: "STOP" }] };
+      return new Response(`data: ${JSON.stringify(event)}\n\n`, {
+        headers: { "content-type": "text/event-stream" },
+      });
+    }) as unknown as typeof fetch;
+
+    try {
+      const stream = createGeminiStream("test-key");
+      const { message } = await stream(neon, context, {}).result();
+      const toolResults = ["read-1", "read-2"].map((toolCallId) => ({
+        role: "tool_result" as const,
+        toolCallId,
+        toolName: "read_file",
+        output: `Contents for ${toolCallId}`,
+        isError: false,
+        timestamp: 1,
+      }));
+      const continued = await stream(
+        neon,
+        { ...context, messages: [...context.messages, message, ...toolResults] },
+        {},
+      ).result();
+
+      expect(requests[1]?.contents).toEqual([
+        { role: "user", parts: [{ text: "Read both files" }] },
+        { role: "model", parts: [signedCall, secondCall] },
+        {
+          role: "user",
+          parts: toolResults.map(({ toolCallId, toolName, output }) => ({
+            functionResponse: expect.objectContaining({
+              id: toolCallId,
+              name: toolName,
+              response: expect.objectContaining({ content: output }),
+            }),
+          })),
+        },
+      ]);
+      expect(continued.message.content).toEqual([{ type: "text", text: "Read both files." }]);
+    } finally {
+      globalThis.fetch = originalFetch;
+    }
+  });
+
   test("combines Diligent function tools with AI SDK Google web tools", () => {
     const tools: ToolDefinition[] = [
       {
