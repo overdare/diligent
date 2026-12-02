@@ -1,6 +1,6 @@
 // @summary Tests for bash tool execution, error handling, and env var filtering
 import { describe, expect, test } from "bun:test";
-import { executeTool, type ToolContext, type ToolRegistry } from "@diligent/core/tool-contract";
+import { executeTool, type ToolContext, type ToolRegistry, truncateHeadTail } from "@diligent/core/tool-contract";
 import { createBashTool, filterSensitiveEnv } from "@diligent/runtime/tools";
 
 const bashTool = createBashTool(process.cwd());
@@ -53,6 +53,20 @@ describe("bash tool", () => {
     const result = await bashTool.execute({ command: "echo err >&2" }, makeCtx());
     expect(result.output).toContain("[stderr]");
     expect(result.output).toContain("err");
+  });
+
+  test("foreground bash accepts a token budget and applies it to the model's output", async () => {
+    const output = `HEAD${"x".repeat(160)}TAIL`;
+    const input = { command: `bun --eval "process.stdout.write('${output}')"`, max_output_tokens: 10 };
+    expect(bashTool.parameters.parse(input)).toEqual(input);
+
+    const result = await executeTool(
+      new Map([[bashTool.name, bashTool]]) as ToolRegistry,
+      { type: "tool_call", id: "tc_bash", name: "bash", input },
+      makeCtx(),
+    );
+    expect(result.metadata?.truncated).toBe(true);
+    expect(result.output).toStartWith(truncateHeadTail(output, input.max_output_tokens * 4).output);
   });
 
   test("large output stays whole for callers while the executor truncates the model copy", async () => {

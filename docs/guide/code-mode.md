@@ -42,7 +42,7 @@ Input (JSON function tool on every provider):
 | Field | Meaning |
 |---|---|
 | `code` | Raw JavaScript, run as the body of an async function (top-level `await` works). |
-| `yield_time_ms` | Longest wait before reporting a running script. Defaults to the 10000 ms floor; explicit values are clamped between the floor and the session maximum (two minutes by default). |
+| `yield_time_ms` | Longest wait before reporting a running script. Defaults to the 30-second floor; explicit values are clamped between the floor and the session maximum (two minutes by default). |
 | `max_output_tokens` | Output budget (≈4 bytes/token, head+tail truncation). Default 10000. |
 
 Guest globals:
@@ -58,7 +58,7 @@ There is no `console`, `require`, native `import()` in the script, `process`, `B
 
 The result's first line is the status: `Script completed`, `Script failed` (followed by `Script error:` and the error with `exec.js:<line>` frames), `Script terminated`, or `Script running with cell ID <id>`.
 
-`exec` returns as soon as the script finishes. If it is still running, `exec` returns after 10 seconds by default. Both tools raise shorter explicit `yield_time_ms` values to this floor so a script that needs a few seconds does not cost another model turn. Hosts and tests can change the floor with `CodeModeSessionOptions.minYieldTimeMs`.
+`exec` returns as soon as the script finishes, calls `yield_control()`, or receives queued steering. Otherwise it waits 30 seconds by default before reporting a running cell. Both `exec` and `exec_wait` raise shorter explicit `yield_time_ms` values to this floor. Hosts can change the floor with `CodeModeSessionOptions.minYieldTimeMs`.
 
 Images returned by nested tools (for example screenshots) are attached to the `exec`/`exec_wait` result that reports the call, in completion order, with a text line `[image N attached from <tool> (<toolCallId>)]` at that point of the output. A failed call attaches none. One result attaches at most 8 nested images (`MAX_FORWARDED_NESTED_IMAGES`) and 16 MiB of base64 data; further images are counted in a final line, and the tool's text output still names any saved file. Images never cross into the guest script, and `read_image` stays direct-only.
 
@@ -89,11 +89,11 @@ Every file in the graph must be readable through the session's registered `read`
 | `exec`/`exec_wait` result the model sees | `max_output_tokens`/`max_tokens` × 4 bytes, head+tail, full text saved through the output store. |
 | Nested output in history and live `tool_end` events | 8000 characters. A longer output is saved through the output store (or the executor's spill file is reused); the record's `fullOutputPath` and a `full output at: <path>` marker point at the complete text. |
 
-`bash` returns its complete output and leaves model-facing truncation (head+tail, so the status header stays) and the spill file to the core executor; its render payload keeps the last 50 KB.
+`max_output_tokens` on foreground `bash` limits its direct model-facing result. Inside `exec`, `tools.bash` accepts the same argument but the script receives the output up to the guest limit; set `max_output_tokens` on `exec` to limit what the model sees. The executor keeps the head and tail of truncated results and saves the full output through the output store; the bash render payload keeps the last 50 KB.
 
 ## `exec_wait`
 
-Call `exec_wait` with just `cell_id` when you have nothing else to do. It returns on completion, failure, termination, or `yield_control()`. If none occurs within two minutes (`CodeModeSessionOptions.maxWaitTimeMs`), it returns `Script running` with the same cell ID. Set a shorter `yield_time_ms` only to do other work before waiting again; the wait applies the same floor as `exec`, then caps the interval at the session maximum.
+Call `exec_wait` with just `cell_id` when you have nothing else to do. It returns on completion, failure, termination, `yield_control()`, or queued steering. If none occurs within two minutes (`CodeModeSessionOptions.maxWaitTimeMs`), it returns `Script running` with the same cell ID. Set a shorter `yield_time_ms` only to do other work before waiting again; the wait applies the same floor as `exec`, then caps the interval at the session maximum.
 
 `max_tokens` budgets new output since the previous yield, not script runtime. `terminate: true` stops the cell instead of waiting. Finished cells are closed. Interrupting the turn or the active tool batch terminates a running cell. Ordinary user steering instead makes `exec` or `exec_wait` yield a still-running cell so the model can receive the message on its next turn. A later `exec_wait` can collect the result.
 

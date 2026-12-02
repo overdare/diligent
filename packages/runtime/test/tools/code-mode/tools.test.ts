@@ -391,14 +391,17 @@ describe("exec_wait", () => {
     });
     const { exec, execWait } = setup([slow]);
     const first = await exec.execute(
-      { code: `text("working"); return await tools.slow({});` },
+      { code: `text("working"); return await tools.slow({});`, yield_time_ms: 1_000 },
       { ...makeCtx("start"), steeringSignal: AbortSignal.abort() },
     );
     expect(first.output).toBe("Script running with cell ID 1");
 
     const steering = new AbortController();
     const run = makeRun();
-    const pending = execWait.execute({ cell_id: "1" }, { ...makeRunCtx("wait", run), steeringSignal: steering.signal });
+    const pending = execWait.execute(
+      { cell_id: "1", yield_time_ms: 1_000 },
+      { ...makeRunCtx("wait", run), steeringSignal: steering.signal },
+    );
     try {
       await started.promise;
       steering.abort();
@@ -529,6 +532,29 @@ describe("exec_wait", () => {
 });
 
 describe("yield floor", () => {
+  test("a short exec wait reports a running script at 30 seconds, not sooner", async () => {
+    const clock = spyOn(Date, "now").mockReturnValue(0);
+    const tick = makeTool("tick", async ({ value }) => {
+      clock.mockReturnValue(Number(value));
+      return { output: "" };
+    });
+    try {
+      const { exec } = setup([tick]);
+      // Completing a nested call wakes the driver to check the elapsed time.
+      const result = await exec.execute(
+        {
+          code: `await tools.tick({value: "29999"}); text("before deadline");
+                 await tools.tick({value: "30000"}); await new Promise(() => {});`,
+          yield_time_ms: 1_000,
+        },
+        makeCtx("start"),
+      );
+      expect(result.output).toBe("Script running with cell ID 1\nbefore deadline");
+    } finally {
+      clock.mockRestore();
+    }
+  }, 2_000);
+
   test("a requested yield below the floor still returns a script that finishes within the floor", async () => {
     const { exec } = setup([], "only", undefined, { minYieldTimeMs: 2_000 });
     const started = Date.now();
@@ -819,6 +845,20 @@ describe("background dispatch", () => {
 });
 
 describe.if(process.platform !== "win32")("nested bash", () => {
+  test("a foreground output budget does not truncate the script's copy", async () => {
+    const registry = new ShellProcessRegistry();
+    try {
+      const { exec } = setup(createBashTools(process.cwd(), undefined, registry));
+      const result = await exec.execute(
+        { code: `return await tools.bash({command: "printf nested-output", max_output_tokens: 1});` },
+        makeCtx("nested"),
+      );
+      expect(result.output).toBe("Script completed\nnested-output");
+    } finally {
+      await registry.dispose();
+    }
+  });
+
   test.each([
     ["tty", { tty: true }],
     ["interactive", { interactive: true }],

@@ -10,12 +10,6 @@ import { type RuntimeToolHost, requestToolApprovalOutcome, resolveRejectedApprov
 import { createCommandRenderPayload } from "./render-payload";
 import { SHELL_INPUT_LIMIT, type ShellProcess, type ShellProcessRegistry } from "./shell-processes";
 
-const ForegroundBashParams = z.object({
-  command: z.string().min(1).describe("The shell command to execute"),
-  description: z.string().optional().describe("Short description of what the command does (5-10 words)"),
-  timeout: z.number().positive().optional().describe("Foreground timeout in milliseconds. Default: 120000 (2 min)"),
-});
-
 const DEFAULT_TIMEOUT = 120_000;
 const BASH_DESCRIPTION =
   "Execute a shell command. Use this to run programs, install packages, manage files, or interact with the system.";
@@ -29,9 +23,16 @@ const outputBudget = z
   .positive()
   .max(250_000)
   .optional()
-  .describe("Maximum output tokens (default 10000 for background commands).");
-const TerminalForegroundBashParams = ForegroundBashParams.extend({
+  .describe(
+    "Model-facing output budget in tokens (default 10000 for background commands). Inside exec, the script gets the guest limit; budget the model's result on exec instead.",
+  );
+const ForegroundBashParams = z.object({
+  command: z.string().min(1).describe("The shell command to execute"),
+  description: z.string().optional().describe("Short description of what the command does (5-10 words)"),
+  timeout: z.number().positive().optional().describe("Foreground timeout in milliseconds. Default: 120000 (2 min)"),
   max_output_tokens: outputBudget,
+});
+const TerminalForegroundBashParams = ForegroundBashParams.extend({
   tty: z
     .boolean()
     .optional()
@@ -415,6 +416,7 @@ async function runForeground(
     output: finalOutput,
     render: createCommandRenderPayload(args.command, header + truncateTail(output, MAX_OUTPUT_BYTES).output, isError),
     truncateDirection: "head_tail",
+    maxOutputBytes: args.max_output_tokens === undefined ? undefined : args.max_output_tokens * 4,
     metadata: {
       error: isError,
       exitCode,
@@ -520,9 +522,7 @@ function createYieldingBashTool(
         return runForeground(cwd, host, args, ctx, { registry, connectionId, sessionId });
       }
       if (yieldMs === undefined) {
-        const result = await runForeground(cwd, host, args, ctx, args.tty ? registry.terminalSpawner : undefined);
-        if (args.max_output_tokens !== undefined) result.maxOutputBytes = args.max_output_tokens * 4;
-        return result;
+        return runForeground(cwd, host, args, ctx, args.tty ? registry.terminalSpawner : undefined);
       }
       const owner = ctx.sessionId;
       if (!owner) return shellError("Background commands require a session");
