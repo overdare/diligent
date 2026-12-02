@@ -1,4 +1,5 @@
 import type { AssistantMessage, UserMessage } from "@diligent/protocol";
+import type { FunctionToolDefinition } from "./llm/types";
 
 // Re-exports from protocol (canonical source of truth per ARCHITECTURE.md)
 export type {
@@ -29,6 +30,7 @@ export interface ToolResultMessage {
   toolName: string;
   output: string;
   outputImages?: import("@diligent/protocol").ImageBlock[];
+  loadedTools?: FunctionToolDefinition[];
   isError: boolean;
   timestamp: number;
   render?: ToolRenderPayloadLike;

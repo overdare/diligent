@@ -65,6 +65,7 @@ export {
 export type { StreamSessionScope, StreamTurnResource, StreamTurnScope } from "./turn-scope";
 export { createStreamSessionScope, createStreamTurnScope } from "./turn-scope";
 export type {
+  ClientToolSearchDefinition,
   FunctionToolDefinition,
   Model,
   ModelInfo,
@@ -79,4 +80,4 @@ export type {
   ToolDefinition,
   WebToolUserLocation,
 } from "./types";
-export { ProviderError, ProviderErrorReason, ProviderErrorType } from "./types";
+export { CLIENT_TOOL_SEARCH_NAME, ProviderError, ProviderErrorReason, ProviderErrorType } from "./types";

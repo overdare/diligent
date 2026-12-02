@@ -2,7 +2,7 @@
 import type { EventStream } from "../../../event-stream";
 import type { ContentBlock } from "../../../types";
 import type { Model, ProviderEvent, ProviderExchange, ProviderResult } from "../../types";
-import { ProviderError, ProviderErrorType } from "../../types";
+import { CLIENT_TOOL_SEARCH_NAME, ProviderError, ProviderErrorType } from "../../types";
 import { OpenAIContentAccumulator } from "./content-accumulator";
 import { mapStopReason, mapUsage } from "./responses";
 import { classifyOpenAIFamilyError } from "./shared";
@@ -83,6 +83,14 @@ function decodeResponsesAPIEvent(event: Record<string, unknown>): ResponsesAPIDe
       if (item.type === "web_search_call") {
         return { kind: "provider_web_call_start", item };
       }
+      if (item.type === "tool_search_call" && item.execution === "client") {
+        return {
+          kind: "tool_call_start",
+          id: (item.call_id as string) ?? "",
+          itemId: typeof item.id === "string" ? item.id : undefined,
+          name: CLIENT_TOOL_SEARCH_NAME,
+        };
+      }
       if (item.type !== "function_call") return undefined;
       return {
         kind: "tool_call_start",
@@ -116,6 +124,15 @@ function decodeResponsesAPIEvent(event: Record<string, unknown>): ResponsesAPIDe
           id: (item.call_id as string) ?? "",
           name: (item.name as string) ?? "",
           args: (item.arguments as string) ?? "",
+        };
+      }
+      if (item.type === "tool_search_call" && item.execution === "client") {
+        const args = typeof item.arguments === "string" ? item.arguments : JSON.stringify(item.arguments ?? {});
+        return {
+          kind: "tool_call_done",
+          id: (item.call_id as string) ?? "",
+          name: CLIENT_TOOL_SEARCH_NAME,
+          args,
         };
       }
       if (item.type === "web_search_call") {
