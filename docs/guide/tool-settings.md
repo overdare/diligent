@@ -54,6 +54,7 @@ exists. This does not stop descendants that move to another process group. Windo
 
 On POSIX, foreground `bash` also cleans up any remaining group members when the shell exits normally. Use
 `yield_time_ms` rather than shell `&` to keep a command running after the tool returns.
+For foreground calls, `max_output_tokens` limits the text returned to the model (about four bytes per token), keeping the beginning and end of long output.
 
 ### Background shell commands
 

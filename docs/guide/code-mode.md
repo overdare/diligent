@@ -89,7 +89,7 @@ Every file in the graph must be readable through the session's registered `read`
 | `exec`/`exec_wait` result the model sees | `max_output_tokens`/`max_tokens` × 4 bytes, head+tail, full text saved through the output store. |
 | Nested output in history and live `tool_end` events | 8000 characters. A longer output is saved through the output store (or the executor's spill file is reused); the record's `fullOutputPath` and a `full output at: <path>` marker point at the complete text. |
 
-`bash` returns its complete output and leaves model-facing truncation (head+tail, so the status header stays) and the spill file to the core executor; its render payload keeps the last 50 KB.
+`max_output_tokens` on foreground `bash` limits its direct model-facing result. Inside `exec`, `tools.bash` accepts the same argument but the script receives the output up to the guest limit; set `max_output_tokens` on `exec` to limit what the model sees. The executor keeps the head and tail of truncated results and saves the full output through the output store; the bash render payload keeps the last 50 KB.
 
 ## `exec_wait`
 

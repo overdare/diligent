@@ -845,6 +845,20 @@ describe("background dispatch", () => {
 });
 
 describe.if(process.platform !== "win32")("nested bash", () => {
+  test("a foreground output budget does not truncate the script's copy", async () => {
+    const registry = new ShellProcessRegistry();
+    try {
+      const { exec } = setup(createBashTools(process.cwd(), undefined, registry));
+      const result = await exec.execute(
+        { code: `return await tools.bash({command: "printf nested-output", max_output_tokens: 1});` },
+        makeCtx("nested"),
+      );
+      expect(result.output).toBe("Script completed\nnested-output");
+    } finally {
+      await registry.dispose();
+    }
+  });
+
   test.each([
     ["tty", { tty: true }],
     ["interactive", { interactive: true }],
