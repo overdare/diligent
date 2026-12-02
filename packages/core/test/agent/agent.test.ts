@@ -133,7 +133,7 @@ describe("Agent", () => {
     expect(contexts).toHaveLength(1);
     expect(contexts[0]?.compactionSummary).toBe(checkpoint);
     expect(contexts[0]?.messages.slice(0, 2)).toEqual([previous, user]);
-    expect(messages).toEqual([previous, user, response]);
+    expect(messages).toEqual([previous, user, { ...response, timing: expect.any(Object) }]);
     expect(events.some((event) => event.type === "compaction_end")).toBe(false);
   });
 

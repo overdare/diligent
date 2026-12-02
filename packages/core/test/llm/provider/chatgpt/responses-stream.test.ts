@@ -1,5 +1,5 @@
 // @summary Tests for OpenAI Responses event reduction used by ChatGPT
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, describe, expect, setSystemTime, test } from "bun:test";
 import { toSerializableError } from "../../../../src/agent/util/errors";
 import type { EventStream } from "../../../../src/event-stream";
 import { handleResponsesAPIEvents } from "../../../../src/llm/provider/openai/sse";
@@ -12,8 +12,76 @@ import {
 } from "../../../helpers/chatgpt-stream";
 
 afterEach(restoreChatGPTStreamTestState);
+afterEach(() => {
+  setSystemTime();
+});
 
 describe("handleResponsesAPIEvents", () => {
+  test("marks first token at hidden reasoning start, before any visible output of a tool-call response", async () => {
+    const T0 = Date.UTC(2026, 0, 1);
+    const stream = makeProviderEventStream();
+    async function* iter(): AsyncIterable<Record<string, unknown>> {
+      setSystemTime(new Date(T0 + 100));
+      yield { type: "response.created", response: { id: "resp_1", status: "in_progress" } };
+      setSystemTime(new Date(T0 + 400));
+      yield { type: "response.output_item.added", output_index: 0, item: { id: "rs_1", type: "reasoning" } };
+      setSystemTime(new Date(T0 + 2000));
+      yield {
+        type: "response.output_item.done",
+        output_index: 0,
+        item: { id: "rs_1", type: "reasoning", summary: [], encrypted_content: "opaque" },
+      };
+      yield {
+        type: "response.output_item.added",
+        output_index: 1,
+        item: { id: "fc_1", type: "function_call", call_id: "call_1", name: "read" },
+      };
+      yield { type: "response.function_call_arguments.delta", item_id: "fc_1", output_index: 1, delta: "{}" };
+      yield {
+        type: "response.output_item.done",
+        output_index: 1,
+        item: { id: "fc_1", type: "function_call", call_id: "call_1", name: "read", arguments: "{}" },
+      };
+      yield {
+        type: "response.completed",
+        response: {
+          status: "completed",
+          usage: { input_tokens: 10, output_tokens: 30, output_tokens_details: { reasoning_tokens: 25 } },
+        },
+      };
+    }
+
+    await handleResponsesAPIEvents(iter(), stream, TEST_MODEL, undefined, {
+      requestStartedAt: T0,
+      transport: "websocket",
+      inputItems: 2,
+    });
+    const events = await collectEvents(stream);
+
+    // response.created is first event only; generation starts at the reasoning item.
+    expect(events.filter((event) => event.type === "exchange")).toEqual([
+      {
+        type: "exchange",
+        exchange: { requestStartedAt: T0, transport: "websocket", inputItems: 2, firstEventAt: T0 + 100 },
+      },
+      {
+        type: "exchange",
+        exchange: {
+          requestStartedAt: T0,
+          transport: "websocket",
+          inputItems: 2,
+          firstEventAt: T0 + 100,
+          firstTokenAt: T0 + 400,
+        },
+      },
+    ]);
+    const types = events.map((event) => event.type);
+    expect(types.lastIndexOf("exchange")).toBeLessThan(types.indexOf("tool_call_start"));
+    expect(types).not.toContain("thinking_delta");
+    expect(types).not.toContain("text_delta");
+    expect((await stream.result()).message.usage.reasoningTokens).toBe(25);
+  });
+
   test("correlates interleaved function-call item IDs with public call IDs", async () => {
     const stream = makeProviderEventStream();
 
@@ -113,28 +181,28 @@ describe("handleResponsesAPIEvents", () => {
     expect(events.some((event) => event.type === "done")).toBe(false);
   });
 
-  test.each([
-    undefined,
-    "future_reason",
-  ])("rejects response.incomplete reason %p without emitting done", async (reason) => {
-    const stream = makeProviderEventStream();
-    async function* iter(): AsyncIterable<Record<string, unknown>> {
-      yield {
-        type: "response.incomplete",
-        response: {
-          status: "incomplete",
-          ...(reason === undefined ? {} : { incomplete_details: { reason } }),
-          usage: { input_tokens: 4, output_tokens: 1 },
-        },
-      };
-    }
+  test.each([undefined, "future_reason"])(
+    "rejects response.incomplete reason %p without emitting done",
+    async (reason) => {
+      const stream = makeProviderEventStream();
+      async function* iter(): AsyncIterable<Record<string, unknown>> {
+        yield {
+          type: "response.incomplete",
+          response: {
+            status: "incomplete",
+            ...(reason === undefined ? {} : { incomplete_details: { reason } }),
+            usage: { input_tokens: 4, output_tokens: 1 },
+          },
+        };
+      }
 
-    await handleResponsesAPIEvents(iter(), stream, TEST_MODEL);
-    const events = await collectEvents(stream);
-    expect(events.map((event) => event.type)).toEqual(["usage", "error"]);
-    const terminalEvent = events.at(-1);
-    expect(terminalEvent?.type === "error" ? terminalEvent.error.message : "").toContain(reason ?? "unknown");
-  });
+      await handleResponsesAPIEvents(iter(), stream, TEST_MODEL);
+      const events = await collectEvents(stream);
+      expect(events.map((event) => event.type)).toEqual(["usage", "error"]);
+      const terminalEvent = events.at(-1);
+      expect(terminalEvent?.type === "error" ? terminalEvent.error.message : "").toContain(reason ?? "unknown");
+    },
+  );
 
   test("preserves reasoning item identity and encrypted content with its plaintext summary", async () => {
     const stream = makeProviderEventStream();
@@ -191,29 +259,32 @@ describe("handleResponsesAPIEvents", () => {
     ["server_error", "server_error", true, undefined],
     ["bio_policy", "unknown", false, undefined],
     ["invalid_api_key", "auth", false, "credentials_rejected"],
-  ] as const)("classifies streamed provider code %s before its opaque message", async (code, type, retryable, reason) => {
-    const events: ProviderEvent[] = [];
-    const stream = { push: (event: ProviderEvent) => events.push(event) } as unknown as EventStream<
-      ProviderEvent,
-      ProviderResult
-    >;
-    async function* iter(): AsyncIterable<Record<string, unknown>> {
-      yield {
-        type: "response.failed",
-        response: {
-          error: { code, message: "opaque provider failure" },
-          usage: { input_tokens: 2, output_tokens: 0 },
-        },
-      };
-    }
+  ] as const)(
+    "classifies streamed provider code %s before its opaque message",
+    async (code, type, retryable, reason) => {
+      const events: ProviderEvent[] = [];
+      const stream = { push: (event: ProviderEvent) => events.push(event) } as unknown as EventStream<
+        ProviderEvent,
+        ProviderResult
+      >;
+      async function* iter(): AsyncIterable<Record<string, unknown>> {
+        yield {
+          type: "response.failed",
+          response: {
+            error: { code, message: "opaque provider failure" },
+            usage: { input_tokens: 2, output_tokens: 0 },
+          },
+        };
+      }
 
-    await handleResponsesAPIEvents(iter(), stream, TEST_MODEL);
-    const errorEvent = events.find(
-      (event): event is Extract<ProviderEvent, { type: "error" }> => event.type === "error",
-    );
-    expect(errorEvent?.error).toMatchObject({ errorType: type, isRetryable: retryable, reason });
-    expect(toSerializableError(errorEvent?.error).code).toBe(code);
-  });
+      await handleResponsesAPIEvents(iter(), stream, TEST_MODEL);
+      const errorEvent = events.find(
+        (event): event is Extract<ProviderEvent, { type: "error" }> => event.type === "error",
+      );
+      expect(errorEvent?.error).toMatchObject({ errorType: type, isRetryable: retryable, reason });
+      expect(toSerializableError(errorEvent?.error).code).toBe(code);
+    },
+  );
 
   test("preserves the Responses empty-object fallback for malformed tool arguments", async () => {
     const stream = makeProviderEventStream();

@@ -29,8 +29,8 @@ export interface ChatGPTWebSocketExchange {
 export interface ChatGPTWebSocketRequestOptions {
   /** Shorter wait for the first response frame; later frames use the session idle timeout. */
   firstEventTimeoutMs?: number;
-  /** Called after the connection opens, immediately before writing the request. */
-  beforeSend?: () => void;
+  /** Called after the connection opens, immediately before writing the serialized request. */
+  beforeSend?: (requestText: string) => void;
 }
 
 /** A reused socket stayed silent past the per-request first-event bound; the socket was discarded. */
@@ -179,7 +179,11 @@ export class ChatGPTWebSocketSession {
     else this.closeSocket(this.socket, false);
   }
 
-  private async send(request: Record<string, unknown>, active: ActiveExchange, beforeSend?: () => void): Promise<void> {
+  private async send(
+    request: Record<string, unknown>,
+    active: ActiveExchange,
+    beforeSend?: (requestText: string) => void,
+  ): Promise<void> {
     try {
       const socket = await this.ensureSocket(active);
       if (this.active !== active) return;
@@ -187,7 +191,7 @@ export class ChatGPTWebSocketSession {
       const requestText = JSON.stringify(request);
       this.options.diagnostics?.onSend?.(requestText, request);
       try {
-        beforeSend?.();
+        beforeSend?.(requestText);
       } catch {
         // An observation failure must not interrupt transport.
       }
@@ -391,8 +395,11 @@ export class ChatGPTWebSocketSession {
   }
 
   private attachSocketListeners(socket: WebSocket): void {
+    // biome-ignore lint/plugin/no-tiny-function: listener identity: added and removed by reference
     const onMessage = (event: MessageEvent) => this.handleMessage(socket, event);
+    // biome-ignore lint/plugin/no-tiny-function: listener identity: added and removed by reference
     const onError = () => this.handleError(socket);
+    // biome-ignore lint/plugin/no-tiny-function: listener identity: added and removed by reference
     const onClose = (event: CloseEvent) => this.handleClose(socket, event);
     socket.addEventListener("message", onMessage);
     socket.addEventListener("error", onError);

@@ -131,6 +131,24 @@ describe("detectEntryType", () => {
     expect((entry as { model: string }).model).toBe("claude-sonnet-4-20250514");
   });
 
+  test("reads the model ID from a persisted model reference object", () => {
+    const entry = detectEntryType({
+      type: "message",
+      id: "b12def03",
+      parentId: null,
+      timestamp: "2026-02-25T04:58:31.000Z",
+      message: {
+        role: "assistant",
+        content: [{ type: "text", text: "Hello!" }],
+        model: { provider: "chatgpt", modelId: "gpt-6.2-sol" },
+        usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 },
+        stopReason: "end_turn",
+        timestamp: 1771995506000,
+      },
+    });
+    expect(entry && "model" in entry ? entry.model : undefined).toBe("gpt-6.2-sol");
+  });
+
   test("detects core message envelope (tool_result)", () => {
     const entry = detectEntryType({
       type: "message",
@@ -295,6 +313,13 @@ describe("parseSessionText", () => {
       '{"id":"m1","role":"user","content":"hi","timestamp":1}\nnot json\n{"id":"m2","role":"user","content":"bye","timestamp":2}\n',
     );
     expect(entries.length).toBe(2);
+  });
+
+  test("recovers an entry preceded by NUL padding", () => {
+    const entries = parseSessionText(
+      `{"id":"m1","role":"user","content":"hi","timestamp":1}\n${"\u0000".repeat(32)}{"id":"m2","role":"user","content":"bye","timestamp":2}\n`,
+    );
+    expect(entries.map((entry) => ("id" in entry ? entry.id : undefined))).toEqual(["m1", "m2"]);
   });
 
   test("skips unknown entry types", () => {

@@ -14,15 +14,16 @@ export interface SearchRenderInput {
   path?: string;
 }
 
-export interface UpdateKnowledgeRenderInput {
+export interface UpdateMemoryRenderInput {
   action?: string;
   id?: string;
   type?: string;
+  name?: string;
+  description?: string;
   content?: string;
-  tags?: string[];
 }
 
-export interface SearchKnowledgeRenderInput {
+export interface SearchMemoryRenderInput {
   id?: string;
   query?: string;
 }
@@ -227,7 +228,7 @@ export function createGlobRenderPayload(
   });
 
   const blocks: ToolRenderPayload["blocks"] = [
-    { type: "summary", text: buildSearchHeader(pattern, displaySearchPath), tone: "info" },
+    { type: "summary", text: buildSearchSummary(pattern, displaySearchPath), tone: "info" },
     { type: "list", title: buildFoundTitle(items.length, "file"), items },
   ];
   if (queryItems.length > 0) blocks.push({ type: "key_value", title: "Query", items: queryItems });
@@ -261,7 +262,7 @@ export function createGrepRenderPayload(
   });
 
   const blocks: ToolRenderPayload["blocks"] = [
-    { type: "summary", text: buildSearchHeader(pattern, displaySearchPath), tone: "info" },
+    { type: "summary", text: buildSearchSummary(pattern, displaySearchPath), tone: "info" },
     { type: "list", title: buildFoundTitle(items.length, "match"), items },
   ];
   if (queryItems.length > 0) blocks.push({ type: "key_value", title: "Query", items: queryItems });
@@ -281,8 +282,8 @@ export function createListRenderPayload(outputText: string, input?: { path?: str
   };
 }
 
-export function createUpdateKnowledgeRenderPayload(
-  input: UpdateKnowledgeRenderInput,
+export function createUpdateMemoryRenderPayload(
+  input: UpdateMemoryRenderInput,
   outputText: string,
   isError: boolean,
 ): ToolRenderPayload | undefined {
@@ -290,21 +291,18 @@ export function createUpdateKnowledgeRenderPayload(
   const action = actionValue === "delete" ? "delete" : "upsert";
   const id = typeof input.id === "string" ? input.id.trim() : "";
   const typeValue = typeof input.type === "string" ? input.type.trim() : "";
+  const name = typeof input.name === "string" ? input.name.trim() : "";
+  const description = typeof input.description === "string" ? input.description.trim() : "";
   const content = typeof input.content === "string" ? input.content : "";
-  const tags = Array.isArray(input.tags)
-    ? input.tags
-        .map((value) => String(value).trim())
-        .filter(Boolean)
-        .slice(0, 10)
-    : [];
 
   const contentPreview = content ? clipInlineText(content.replace(/\s+/g, " ").trim(), 140) : "";
   const items = [
     { key: "action", value: action },
     ...(id ? [{ key: "id", value: id }] : []),
     ...(typeValue ? [{ key: "type", value: typeValue }] : []),
+    ...(name ? [{ key: "name", value: clipInlineText(name, 140) }] : []),
+    ...(description ? [{ key: "description", value: clipInlineText(description, 140) }] : []),
     ...(contentPreview ? [{ key: "content", value: contentPreview }] : []),
-    ...(tags.length > 0 ? [{ key: "tags", value: tags.join(", ") }] : []),
   ];
 
   const outputSummary = outputText
@@ -313,27 +311,22 @@ export function createUpdateKnowledgeRenderPayload(
     .find(Boolean);
   const blocks: ToolRenderPayload["blocks"] = [];
   if (items.length > 0) blocks.push({ type: "key_value", items });
-  if (tags.length > 0) {
-    blocks.push({ type: "status_badges", title: "Tags", items: tags.map((tag) => ({ label: tag })) });
-  }
   if (outputSummary) blocks.push({ type: "summary", text: outputSummary, tone: isError ? "muted" : "success" });
   if (blocks.length === 0) return undefined;
 
   return {
-    inputSummary: buildKnowledgeInputSummary(input, contentPreview),
-    outputSummary: buildKnowledgeSummary(input, outputSummary),
+    inputSummary: buildMemoryInputSummary(input, contentPreview),
+    outputSummary: buildMemorySummary(input, outputSummary),
     blocks,
   };
 }
 
-export function createSearchKnowledgeRenderPayload(
-  input: SearchKnowledgeRenderInput,
+export function createSearchMemoryRenderPayload(
+  input: SearchMemoryRenderInput,
   matches: Array<{
     id: string;
     type: string;
-    content: string;
-    timestamp: string;
-    tags?: string[];
+    description: string;
   }>,
   outputText: string,
   isError: boolean,
@@ -350,9 +343,9 @@ export function createSearchKnowledgeRenderPayload(
   if (matches.length > 0) {
     blocks.push({
       type: "list",
-      title: `${matches.length} knowledge ${matches.length === 1 ? "entry" : "entries"}`,
+      title: `${matches.length} memory ${matches.length === 1 ? "entry" : "entries"}`,
       items: matches.map((match) => {
-        const summary = `[${match.type}] ${clipInlineText(match.content.replace(/\s+/g, " ").trim(), 120)}`;
+        const summary = `[${match.type}] ${clipInlineText(match.description.replace(/\s+/g, " ").trim(), 120)}`;
         return `${match.id} — ${summary}`;
       }),
     });
@@ -365,8 +358,8 @@ export function createSearchKnowledgeRenderPayload(
   if (blocks.length === 0) return undefined;
 
   return {
-    inputSummary: buildSearchKnowledgeInputSummary(input),
-    outputSummary: firstLine ?? (matches.length === 0 ? "No knowledge entries found" : undefined),
+    inputSummary: buildSearchMemoryInputSummary(input),
+    outputSummary: firstLine ?? (matches.length === 0 ? "No memory entries found" : undefined),
     blocks,
   };
 }
@@ -385,10 +378,7 @@ function buildPatchFileLabel(file: DiffFile): string {
   return file.filePath;
 }
 
-export function buildKnowledgeInputSummary(
-  input: UpdateKnowledgeRenderInput,
-  contentPreview: string,
-): string | undefined {
+export function buildMemoryInputSummary(input: UpdateMemoryRenderInput, contentPreview: string): string | undefined {
   const actionValue = typeof input.action === "string" ? input.action : "upsert";
   const id = typeof input.id === "string" ? input.id.trim() : "";
   if (actionValue === "delete") {
@@ -405,14 +395,14 @@ export function buildKnowledgeInputSummary(
   return "upsert";
 }
 
-export function buildSearchKnowledgeInputSummary(input: SearchKnowledgeRenderInput): string | undefined {
+export function buildSearchMemoryInputSummary(input: SearchMemoryRenderInput): string | undefined {
   const id = typeof input.id === "string" ? input.id.trim() : "";
   const query = typeof input.query === "string" ? input.query.trim() : "";
   const queryPreview = query ? clipInlineText(query.replace(/\s+/g, " "), 120) : "";
   if (id && queryPreview) return summarizeRenderText(`id:${id} query:${queryPreview}`, 120);
   if (id) return summarizeRenderText(`id:${id}`, 120);
   if (queryPreview) return summarizeRenderText(`query:${queryPreview}`, 120);
-  return "search knowledge";
+  return "search memory";
 }
 
 export function parsePatchForRender(patch: string): DiffFile[] {
@@ -559,10 +549,6 @@ function buildSearchSummary(pattern?: string, path?: string): string {
   return `Search(${parts.join(", ")})`;
 }
 
-function buildSearchHeader(pattern?: string, path?: string): string {
-  return buildSearchSummary(pattern, path);
-}
-
 function buildFoundTitle(count: number, singularNoun: string): string {
   const noun = pluralizeNoun(singularNoun, count);
   return `└ Found ${count} ${noun}`;
@@ -587,16 +573,13 @@ function summarizeCommandOutput(outputText: string, isError: boolean): string | 
   return isError ? "Command failed" : "Command completed";
 }
 
-function buildKnowledgeSummary(
-  input: UpdateKnowledgeRenderInput,
-  fallbackSummary: string | undefined,
-): string | undefined {
+function buildMemorySummary(input: UpdateMemoryRenderInput, fallbackSummary: string | undefined): string | undefined {
   const actionValue = typeof input.action === "string" ? input.action : "upsert";
   if (actionValue === "delete") {
-    return fallbackSummary?.startsWith("Knowledge not found") ? "Knowledge not found" : "1 knowledge entry deleted";
+    return fallbackSummary?.startsWith("Memory not found") ? "Memory not found" : "1 memory entry deleted";
   }
-  if (typeof input.id === "string" && input.id.trim()) return "1 knowledge entry updated";
-  return "1 knowledge entry saved";
+  if (typeof input.id === "string" && input.id.trim()) return "1 memory entry updated";
+  return "1 memory entry saved";
 }
 
 function pluralizeNoun(singularNoun: string, count: number): string {
@@ -730,6 +713,7 @@ function trimTrailingSlash(pathValue: string): string {
   return pathValue.endsWith("/") ? pathValue.slice(0, -1) : pathValue;
 }
 
+// biome-ignore lint/plugin/no-tiny-function: six renderers must normalize paths identically
 function normalizePath(pathValue: string): string {
   return pathValue.replace(/\\/g, "/").replace(/\/{2,}/g, "/");
 }

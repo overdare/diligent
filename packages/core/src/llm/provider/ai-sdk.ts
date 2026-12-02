@@ -197,7 +197,7 @@ export async function consumeAISDKStreamParts<TState>(
   const startedToolCalls = new Set<string>();
   let text = "";
   let thinking = "";
-  let usage = emptyUsage();
+  let usage: Usage = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
   let stopReason: StopReason = "end_turn";
   stream.push({ type: "start" });
 
@@ -313,6 +313,7 @@ export function mapAISDKFinishReason(reason: string): StopReason {
 export function mapAISDKUsage(usage: LanguageModelUsage): Usage {
   const cacheReadTokens = usage.inputTokenDetails.cacheReadTokens ?? 0;
   const cacheWriteTokens = usage.inputTokenDetails.cacheWriteTokens ?? 0;
+  const reasoningTokens = usage.outputTokenDetails.reasoningTokens;
   return {
     inputTokens:
       usage.inputTokenDetails.noCacheTokens ??
@@ -320,9 +321,6 @@ export function mapAISDKUsage(usage: LanguageModelUsage): Usage {
     outputTokens: usage.outputTokens ?? 0,
     cacheReadTokens,
     cacheWriteTokens,
+    ...(reasoningTokens !== undefined && { reasoningTokens }),
   };
-}
-
-function emptyUsage(): Usage {
-  return { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0, cacheWriteTokens: 0 };
 }

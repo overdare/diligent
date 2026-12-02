@@ -1,11 +1,11 @@
-// @summary REST API endpoint handlers for sessions, search, and knowledge queries
+// @summary REST API endpoint handlers for sessions, search, and memory queries
 
 import { findModel } from "@diligent/core/model-registry";
 import { createLogger, type Logger } from "@diligent/logging";
 import { readdirSync } from "fs";
 import { join } from "path";
 import type {
-  KnowledgeResponse,
+  MemoryResponse,
   SearchResponse,
   SearchResult,
   SessionDataResponse,
@@ -13,7 +13,7 @@ import type {
   SessionTreeResponse,
   UsageSummaryResponse,
 } from "../shared/protocol.js";
-import type { AssistantMessageEntry, KnowledgeEntry, SessionEntry, UsageSummary } from "../shared/types.js";
+import type { AssistantMessageEntry, MemoryEntry, SessionEntry, UsageSummary } from "../shared/types.js";
 import { buildTree, extractSessionMeta, parseSessionFile } from "./parser.js";
 
 const apiLogger = createLogger({
@@ -51,9 +51,47 @@ function calculateUsageCost(
   return inputCost + outputCost + cacheReadCost + cacheWriteCost;
 }
 
+const MEMORY_TYPES = new Set<string>(["user", "feedback", "project", "reference"]);
+/** `- [title](<id>.md)` index lines; a title escapes "[", "]", and "\" with a backslash. */
+const INDEX_LINK_PATTERN = /^\s*[-*]\s*\[((?:\\.|[^\]\\])*)\]\((?:\.\/)?([^)\s]+)\.md\)/gm;
+
+/** Entry titles by id from MEMORY.md link text; other harnesses rewrite the frontmatter `name` into a slug. */
+function readIndexTitles(index: string): Map<string, string> {
+  const titles = new Map<string, string>();
+  for (const match of index.matchAll(INDEX_LINK_PATTERN)) {
+    const title = match[1].replace(/\\(.)/g, "$1").trim();
+    if (title && !titles.has(match[2])) titles.set(match[2], title);
+  }
+  return titles;
+}
+
+/** Parse one `<id>.md` memory file: YAML frontmatter with name, description, and metadata.type above a body. */
+function parseMemoryFile(id: string, text: string): MemoryEntry | undefined {
+  const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(text);
+  if (!match) return undefined;
+  let frontmatter: Record<string, unknown>;
+  try {
+    frontmatter = (Bun.YAML.parse(match[1]) ?? {}) as Record<string, unknown>;
+  } catch {
+    return undefined;
+  }
+  const metadata = (frontmatter.metadata ?? {}) as Record<string, unknown>;
+  const type = metadata.type ?? frontmatter.type;
+  if (typeof type !== "string" || !MEMORY_TYPES.has(type)) return undefined;
+  return {
+    id,
+    name: typeof frontmatter.name === "string" ? frontmatter.name : id,
+    description: typeof frontmatter.description === "string" ? frontmatter.description : "",
+    type: type as MemoryEntry["type"],
+    content: match[2].trim(),
+    modified: String(metadata.modified ?? frontmatter.modified ?? ""),
+    ...(typeof metadata.originSessionId === "string" ? { sessionId: metadata.originSessionId } : {}),
+  };
+}
+
 export function createApiHandler(dataDir: string, logger: Logger = apiLogger) {
   const sessionsDir = join(dataDir, "sessions");
-  const knowledgeDir = join(dataDir, "knowledge");
+  const memoryDir = join(dataDir, "memory");
 
   async function listSessions(): Promise<SessionListResponse> {
     let files: string[];
@@ -104,29 +142,29 @@ export function createApiHandler(dataDir: string, logger: Logger = apiLogger) {
     }
   }
 
-  async function getKnowledge(): Promise<KnowledgeResponse> {
-    const filePath = join(knowledgeDir, "knowledge.jsonl");
+  async function getMemory(): Promise<MemoryResponse> {
+    let files: string[];
     try {
-      const file = Bun.file(filePath);
-      const text = await file.text();
-      const entries: KnowledgeEntry[] = [];
-      for (const line of text.split("\n")) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
-        try {
-          entries.push(JSON.parse(trimmed));
-        } catch (error) {
-          logger.warn("knowledge_jsonl_line_parse_failed", {
-            message: "Failed to parse knowledge JSONL line.",
-            error,
-            fields: { line: trimmed.slice(0, 80), filePath },
-          });
-        }
-      }
-      return { entries };
+      files = readdirSync(memoryDir).filter(
+        (name) => name.endsWith(".md") && !name.startsWith(".") && name.toLowerCase() !== "memory.md",
+      );
     } catch {
       return { entries: [] };
     }
+    const indexFile = Bun.file(join(memoryDir, "MEMORY.md"));
+    const titles = readIndexTitles((await indexFile.exists()) ? await indexFile.text() : "");
+    const entries: MemoryEntry[] = [];
+    for (const name of files) {
+      const filePath = join(memoryDir, name);
+      const entry = parseMemoryFile(name.slice(0, -3), await Bun.file(filePath).text());
+      if (entry) entries.push({ ...entry, name: titles.get(entry.id) ?? entry.name });
+      else
+        logger.warn("memory_file_parse_failed", {
+          message: "Skipped a memory file without valid frontmatter.",
+          fields: { filePath },
+        });
+    }
+    return { entries: entries.sort((left, right) => right.modified.localeCompare(left.modified)) };
   }
 
   async function getUsageSummary(): Promise<UsageSummaryResponse> {
@@ -360,8 +398,8 @@ export function createApiHandler(dataDir: string, logger: Logger = apiLogger) {
       return Response.json(data);
     }
 
-    if (path === "/api/knowledge" && req.method === "GET") {
-      const data = await getKnowledge();
+    if (path === "/api/memory" && req.method === "GET") {
+      const data = await getMemory();
       return Response.json(data);
     }
 

@@ -10,12 +10,11 @@ import { getGlobalConfigPath } from "../config";
 import type { DiligentConfig } from "../config/schema";
 import { createGoalTools, type GoalToolHost } from "../goals/tools";
 import type { DiligentPaths } from "../infrastructure";
-import type { SkillMetadata } from "../skills";
 import { createApplyPatchTool } from "./apply-patch";
 import { createBashTools } from "./bash";
 import type { BundledToolProvider, TextGenerationFn } from "./bundled-provider";
 import type { RuntimeToolHost } from "./capabilities";
-import type { PluginLoadError, PluginStateEntry, ToolStateEntry } from "./catalog";
+import type { PluginLoadError, PluginStateEntry, ToolCatalogResult, ToolStateEntry } from "./catalog";
 import { buildToolCatalog } from "./catalog";
 import { createEditTool, createMultiEditTool } from "./edit";
 import { createGlobTool } from "./glob";
@@ -27,10 +26,10 @@ import type { PluginDiscoveryMode } from "./plugin-loader";
 import { createReadTool } from "./read";
 import { createReadImageTool } from "./read-image";
 import { createRequestUserInputTool } from "./request-user-input";
-import { createSearchKnowledgeTool } from "./search-knowledge";
+import { createSearchMemoryTool } from "./search-memory";
 import { ShellProcessRegistry } from "./shell-processes";
-import { createSkillTool } from "./skill";
-import { createUpdateKnowledgeTool } from "./update-knowledge";
+import { createSkillTool, type SkillCatalog } from "./skill";
+import { createUpdateMemoryTool } from "./update-memory";
 import { createWebTool } from "./web";
 
 export interface BuildDefaultToolsResult {
@@ -47,7 +46,7 @@ export interface BuildDefaultToolsOptions {
   paths?: DiligentPaths;
   collabDeps?: Omit<CollabToolDeps, "cwd" | "paths" | "parentTools">;
   toolsConfig?: DiligentConfig["tools"];
-  skills?: SkillMetadata[];
+  skills?: SkillCatalog;
   parentToolOverride?: Tool[];
   enableCollabTools?: boolean;
   /**
@@ -106,7 +105,7 @@ export async function buildDefaultTools(options: BuildDefaultToolsOptions): Prom
     paths,
     collabDeps,
     toolsConfig,
-    skills = [],
+    skills = { skills: [] },
     parentToolOverride,
     enableCollabTools = true,
     existingRegistry,
@@ -144,49 +143,50 @@ export async function buildDefaultTools(options: BuildDefaultToolsOptions): Prom
       }),
     );
   }
-  const catalog = parentToolOverride
-    ? {
-        tools: [...parentToolOverride],
-        state: [],
-        plugins: [],
-        pluginErrors: [],
-      }
-    : await (async () => {
-        const webEnabled = toolsConfig?.web_action !== false;
+  let catalog: ToolCatalogResult;
+  if (parentToolOverride) {
+    catalog = {
+      tools: [...parentToolOverride],
+      state: [],
+      plugins: [],
+      pluginErrors: [],
+    };
+  } else {
+    const webEnabled = toolsConfig?.web_action !== false;
 
-        const builtinTools: Tool[] = [
-          ...createBashTools(cwd, host, options.shellProcesses ?? new ShellProcessRegistry()),
-          createSkillTool(skills),
-          createReadTool(),
-          createReadImageTool(),
-          ...createProviderEditTools(provider, cwd, host),
-          createLsTool(),
-          createGlobTool(cwd),
-          createGrepTool(cwd),
-          createPlanTool(),
-          createRequestUserInputTool(host),
-          ...(options.goalHost ? createGoalTools(options.goalHost) : []),
-        ];
+    const builtinTools: Tool[] = [
+      ...createBashTools(cwd, host, options.shellProcesses ?? new ShellProcessRegistry()),
+      createSkillTool(skills),
+      createReadTool(),
+      createReadImageTool(),
+      ...createProviderEditTools(provider, cwd, host),
+      createLsTool(),
+      createGlobTool(cwd),
+      createGrepTool(cwd),
+      createPlanTool(),
+      createRequestUserInputTool(host),
+      ...(options.goalHost ? createGoalTools(options.goalHost) : []),
+    ];
 
-        if (webEnabled) {
-          builtinTools.push(createWebTool());
-        }
+    if (webEnabled) {
+      builtinTools.push(createWebTool());
+    }
 
-        if (paths) {
-          builtinTools.push(createSearchKnowledgeTool(paths.knowledge));
-          builtinTools.push(createUpdateKnowledgeTool(paths.knowledge));
-        }
+    if (paths) {
+      builtinTools.push(createSearchMemoryTool(paths.memory));
+      builtinTools.push(createUpdateMemoryTool(paths.memory));
+    }
 
-        return buildToolCatalog(builtinTools, toolsConfig, cwd, host, {
-          bundledProviders: providers,
-          modelProvider: provider,
-          generateImage: options.generateImage,
-          generateText: options.generateText,
-          sessionId: options.sessionId,
-          disabledToolNames,
-          pluginDiscovery,
-        });
-      })();
+    catalog = await buildToolCatalog(builtinTools, toolsConfig, cwd, host, {
+      bundledProviders: providers,
+      modelProvider: provider,
+      generateImage: options.generateImage,
+      generateText: options.generateText,
+      sessionId: options.sessionId,
+      disabledToolNames,
+      pluginDiscovery,
+    });
+  }
 
   // 2. Add collab tools (always enabled, not user-configurable)
   if (enableCollabTools && paths && collabDeps) {

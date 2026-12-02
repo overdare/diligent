@@ -32,6 +32,7 @@ export async function runToolCalls(
   outputStore?: ToolOutputFileStore,
   sessionId?: string,
   runScope?: ToolRunScope,
+  steeringSignal?: AbortSignal,
 ): Promise<ToolCallBatchResult> {
   if (toolCalls.length === 0) {
     return { executions: [] };
@@ -41,6 +42,7 @@ export async function runToolCalls(
     toolCallId: toolCall.id,
     sessionId,
     signal: signal ?? new AbortController().signal,
+    steeringSignal,
     abort: onToolAbort,
     onUpdate: (partial) => {
       stream.emit({

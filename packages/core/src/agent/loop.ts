@@ -41,7 +41,7 @@ export interface LoopRuntime {
   toolOutputStore?: ToolOutputFileStore;
   hooks: {
     drainSteeringMessages: () => QueuedSteeringMessage[];
-    pendingSteeringCount: () => number;
+    steeringSignal: () => AbortSignal;
     /** Receives an abort for the tool batch about to run; aborting it ends only that batch, not the loop. */
     beginToolBatch?: (abort: () => void) => void;
     endToolBatch?: () => void;
@@ -92,7 +92,6 @@ export async function runAgentLoop(
   let itemCounter = 0;
   let turnNumber = 0;
   let stopReason: AgentStopReason = "completed";
-  const nextItemId = () => `item-${++itemCounter}`;
 
   stream.emit({ type: "agent_start" });
 
@@ -156,11 +155,12 @@ export async function runAgentLoop(
             loopRequest,
             { tools: config.tools, systemPrompt: config.systemPrompt, providerStream },
             stream,
-            nextItemId,
+            () => `item-${++itemCounter}`,
           );
           break;
         } catch (err) {
-          if (!isContextOverflowError(err) || retriedAfterContextOverflow) throw err;
+          const isContextOverflow = err instanceof ProviderError && err.errorType === ProviderErrorType.ContextOverflow;
+          if (!isContextOverflow || retriedAfterContextOverflow) throw err;
           let compacted = false;
           try {
             compacted = await compactAfterContextOverflow(
@@ -193,11 +193,12 @@ export async function runAgentLoop(
         AbortSignal.any([signal, batchAbortController.signal]),
         registry,
         stream,
-        nextItemId,
+        () => `item-${++itemCounter}`,
         () => toolAbortController.abort(),
         runtime.toolOutputStore,
         runtime.sessionId,
         run.scope,
+        hooks.steeringSignal(),
       ).finally(() => hooks.endToolBatch?.());
 
       // Always record tool results — including when the turn was aborted. Every
@@ -237,7 +238,7 @@ export async function runAgentLoop(
       });
 
       const endTurn = toolCalls.length === 0 || executions.some((execution) => execution.endTurn);
-      if (signal.aborted || (endTurn && hooks.pendingSteeringCount() === 0)) break;
+      if (signal.aborted || (endTurn && !hooks.steeringSignal().aborted)) break;
     }
   } catch (err) {
     if (!userSignal?.aborted) {
@@ -283,10 +284,6 @@ function createRunScope(signal: AbortSignal): { scope: ToolRunScope; close: () =
       while (tracked.size > 0) await Promise.all(tracked);
     },
   };
-}
-
-function isContextOverflowError(err: unknown): err is ProviderError {
-  return err instanceof ProviderError && err.errorType === ProviderErrorType.ContextOverflow;
 }
 
 async function compactIfNeeded(

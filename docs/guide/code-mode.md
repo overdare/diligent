@@ -26,19 +26,23 @@ Direct-only tools never become nested: tools flagged `codeModeDirect` in `packag
 
 The `exec` description lists the direct-only tools and tells the model to call them directly. In `on` mode, `ALL_TOOLS` identifies which tools are callable inside `exec`; a tool's presence in the direct tool list does not imply it is nested-callable.
 
-Use direct `bash` with `yield_time_ms` and direct `bash_wait` for shell processes that must outlive a turn. Both are
-available in `only` mode when enabled there. A nested `tools.bash` call cannot yield independently of its `exec` cell.
+Use direct `bash` with `yield_time_ms` and direct `bash_wait` for shell processes that must outlive a turn.
+For a private foreground terminal, call `bash` directly with `interactive: true` and omit `yield_time_ms`.
+This works in `only` mode with a PTY backend and a client that supports private input. Nested `tools.bash` remains
+for ordinary foreground commands. It rejects `tty`, `interactive`, and `yield_time_ms`.
 
 Sub-agents spawned by collab tools apply the same `codeMode` to their own tool list. Each child has its own `CodeModeSession` (cells and `store`), kept across that child's turns and not shared with the parent. Children inherit the parent's direct tool list and wrap it themselves, so `exec`/`exec_wait` are never passed down.
 
 ## `exec`
+
+The description first tells the model to keep a sequence of dependent steps in one script. Each `exec` result costs a model turn, so a script that checks each tool result in JavaScript and continues (parse, branch, retry, stop) replaces one turn per call. It returns to the model only when a result is unexpected or needs judgment. Stepping one call per `exec` is reserved for exploration where the next call cannot be chosen before seeing the result. Without this guidance, models tend to wrap a single call-then-check pair in each `exec` and to keep helper source in `store` rebuilt with `eval(load(...))`, so the description names both patterns.
 
 Input (JSON function tool on every provider):
 
 | Field | Meaning |
 |---|---|
 | `code` | Raw JavaScript, run as the body of an async function (top-level `await` works). |
-| `yield_time_ms` | Return after this long while the script keeps running in the background. Default 10000. |
+| `yield_time_ms` | Longest wait before reporting a running script. Defaults to the 30-second floor; explicit values are clamped between the floor and the session maximum (two minutes by default). |
 | `max_output_tokens` | Output budget (≈4 bytes/token, head+tail truncation). Default 10000. |
 
 Guest globals:
@@ -46,14 +50,36 @@ Guest globals:
 - `tools.<name>(args)`: calls a nested tool; resolves to its text output, rejects with an `Error` when the tool result is an error. Names outside `[A-Za-z0-9_$]` become `_`. Outputs are text; `JSON.parse` only works on tools that return JSON.
 - `text(value)`, `image(dataUrl | { image_url })`: append output items.
 - `store(key, value)` / `load(key)`: JSON values kept for the agent's lifetime, across `exec` calls.
-- `exit()`, `yield_control()`, `setTimeout`, `clearTimeout`, `ALL_TOOLS`.
+- `await importModule("./helpers.js")`: load a workspace JavaScript ES module and return its exports. Use `store`/`load` for JSON data within a session; put functions you want to edit or reuse across sessions in a file.
+- `exit()`, `yield_control()`, `setTimeout`, `clearTimeout`, `ALL_TOOLS`. Use `yield_control()` to report progress before the wait floor.
 - A non-`undefined` top-level `return` value is appended like `text(value)` (Diligent addition).
 
-There is no `console`, `require`, `import`, `process`, `Bun`, `fetch`, or file system; all side effects go through `tools`.
+There is no `console`, `require`, native `import()` in the script, `process`, `Bun`, `fetch`, or direct file system. Module source and other I/O go through the session's tools.
 
 The result's first line is the status: `Script completed`, `Script failed` (followed by `Script error:` and the error with `exec.js:<line>` frames), `Script terminated`, or `Script running with cell ID <id>`.
 
+`exec` returns as soon as the script finishes, calls `yield_control()`, or receives queued steering. Otherwise it waits 30 seconds by default before reporting a running cell. Both `exec` and `exec_wait` raise shorter explicit `yield_time_ms` values to this floor. Hosts can change the floor with `CodeModeSessionOptions.minYieldTimeMs`.
+
+Images returned by nested tools (for example screenshots) are attached to the `exec`/`exec_wait` result that reports the call, in completion order, with a text line `[image N attached from <tool> (<toolCallId>)]` at that point of the output. A failed call attaches none. One result attaches at most 8 nested images (`MAX_FORWARDED_NESTED_IMAGES`) and 16 MiB of base64 data; further images are counted in a final line, and the tool's text output still names any saved file. Images never cross into the guest script, and `read_image` stays direct-only.
+
 Guest syntax errors report `exec.js:<line>:<column>`, the failing line with the previous one, and a caret. JavaScriptCore only reports the line, so the worker re-parses the source with `Bun.Transpiler` to recover the column and a parser message (it falls back to the engine line when the transpiler accepts the source). For unterminated strings or an unexpected end of input, the error adds a hint to use template literals: raw line breaks inside `"..."`/`'...'` were the most common guest syntax error in practice (for example `bash` heredocs).
+
+### Reusable helpers
+
+For example, write `helpers/report.js` with the normal file tools:
+
+```js
+import { summarize } from "./summary.js";
+
+export async function report(filePath) {
+  text(summarize(await tools.read({ file_path: filePath })));
+}
+```
+
+Then call it from any cell: `const { report } = await importModule("./helpers/report.js"); await report("/absolute/path.txt");`.
+Give explicit paths, including the filename. Relative paths use forward slashes: `./` and `../` in `importModule` start at the session cwd, even inside a module. Use static imports and re-exports to resolve siblings from the importing file. Absolute paths work too. There is no package, URL, or Node built-in resolution. Each module has its own `import.meta.url` and shares the cell's `tools`, `text`, `store` and other globals. Each `importModule` call loads a fresh graph, so edits take effect without restarting the session.
+
+Every file in the graph must be readable through the session's registered `read` tool and fit the 8 MiB nested result limit. Successful module reads report the path and byte count in tool events and history, not the source. A disabled or denied read, incomplete source, or module error fails the import; it never falls back to host filesystem access.
 
 ## Output limits
 
@@ -63,15 +89,19 @@ Guest syntax errors report `exec.js:<line>:<column>`, the failing line with the 
 | `exec`/`exec_wait` result the model sees | `max_output_tokens`/`max_tokens` × 4 bytes, head+tail, full text saved through the output store. |
 | Nested output in history and live `tool_end` events | 8000 characters. A longer output is saved through the output store (or the executor's spill file is reused); the record's `fullOutputPath` and a `full output at: <path>` marker point at the complete text. |
 
-`bash` returns its complete output and leaves model-facing truncation (head+tail, so the status header stays) and the spill file to the core executor; its render payload keeps the last 50 KB.
+`max_output_tokens` on foreground `bash` limits its direct model-facing result. Inside `exec`, `tools.bash` accepts the same argument but the script receives the output up to the guest limit; set `max_output_tokens` on `exec` to limit what the model sees. The executor keeps the head and tail of truncated results and saves the full output through the output store; the bash render payload keeps the last 50 KB.
 
 ## `exec_wait`
 
-Named `exec_wait` because `wait` is the collab tool. Input: `cell_id`, `yield_time_ms`, `max_tokens`, `terminate`. It returns output produced since the previous yield, or the final result, and closes finished cells.
+Call `exec_wait` with just `cell_id` when you have nothing else to do. It returns on completion, failure, termination, `yield_control()`, or queued steering. If none occurs within two minutes (`CodeModeSessionOptions.maxWaitTimeMs`), it returns `Script running` with the same cell ID. Set a shorter `yield_time_ms` only to do other work before waiting again; the wait applies the same floor as `exec`, then caps the interval at the session maximum.
+
+`max_tokens` budgets new output since the previous yield, not script runtime. `terminate: true` stops the cell instead of waiting. Finished cells are closed. Interrupting the turn or the active tool batch terminates a running cell. Ordinary user steering instead makes `exec` or `exec_wait` yield a still-running cell so the model can receive the message on its next turn. A later `exec_wait` can collect the result.
 
 A yield detaches only the waiting call. The script keeps running, and its nested tool calls keep running in the background under the call that last waited on the cell, until the agent run (one user turn, `agent_start` to `agent_end`) ends. A yield does not wait for in-flight nested calls, so `yield_time_ms` is honored; their records reach the next `exec_wait` result. When a script finishes, unawaited nested calls are aborted.
 
-The run owns this background work through `ToolContext.runScope` (core `ToolRunScope`): each nested call is tracked, and when the run ends it first stops accepting new calls (`runScope.closing`), then waits for in-flight ones, so no nested event follows `agent_end`. Calls the script requests after that are held until the next `exec_wait`, possibly in a later run. A sequence whose later steps must happen on time (stop, cleanup, capture) needs an `exec_wait` before the model ends its turn. Hosts that pass no `runScope` keep the earlier behavior: a yield waits for in-flight calls and holds later ones until the next wait.
+The run owns this background work through `ToolContext.runScope` (core `ToolRunScope`): each nested call is tracked, and when the run ends it first stops accepting new calls (`runScope.closing`), then waits for in-flight ones, so no nested event follows `agent_end`. Calls the script requests after that are held until the next `exec_wait`, possibly in a later run. A sequence whose later steps must happen on time (stop, cleanup, capture) needs an `exec_wait` before the model ends its turn.
+
+Hosts without `runScope` hold new nested calls for the next driver. On an early yield, any time remaining before the session maximum can be spent draining in-flight calls. At the maximum or on steering, a still-running cell returns without waiting for them. Once a cell completes or fails, its final result waits for aborted nested calls to settle so their records are not lost.
 
 ## Execution model
 

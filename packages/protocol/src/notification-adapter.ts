@@ -42,13 +42,11 @@ export class ProtocolNotificationAdapter {
           {
             type: "turn_start",
             turnId: notification.params.turnId,
-            ...(notification.params.childThreadId
-              ? {
-                  childThreadId: notification.params.childThreadId,
-                  nickname: notification.params.nickname,
-                  turnNumber: notification.params.turnNumber,
-                }
-              : {}),
+            ...(notification.params.childThreadId && {
+              childThreadId: notification.params.childThreadId,
+              nickname: notification.params.nickname,
+              turnNumber: notification.params.turnNumber,
+            }),
           },
         ];
       case DILIGENT_SERVER_NOTIFICATION_METHODS.ITEM_STARTED:
@@ -57,11 +55,11 @@ export class ProtocolNotificationAdapter {
         return this.handleItemDelta(notification);
       case DILIGENT_SERVER_NOTIFICATION_METHODS.ITEM_COMPLETED:
         return this.handleItemCompleted(notification);
-      case DILIGENT_SERVER_NOTIFICATION_METHODS.KNOWLEDGE_SAVED:
+      case DILIGENT_SERVER_NOTIFICATION_METHODS.MEMORY_SAVED:
         return [
           {
-            type: "knowledge_saved",
-            knowledgeId: notification.params.knowledgeId,
+            type: "memory_saved",
+            memoryId: notification.params.memoryId,
             content: notification.params.content,
           },
         ];

@@ -106,6 +106,28 @@ describe("appendEntry + readSessionFile", () => {
     expect(entries[1].id).toBe(entry2.id);
   });
 
+  it("persists an assistant's model as a provider/model reference, not the full model card", async () => {
+    const dir = await setupDir();
+    const { path } = await createSessionFile(dir, "/project");
+    const user = makeUserEntry();
+    const assistant = makeAssistantEntry(user.id);
+    if (assistant.message.role !== "assistant") throw new Error("Expected assistant entry");
+    const card = {
+      provider: "chatgpt" as const,
+      modelId: "gpt-6.2-sol",
+      contextWindow: 500_000,
+      supportsThinking: true,
+    };
+    assistant.message.model = card;
+
+    await appendEntry(path, user);
+    await appendEntry(path, assistant);
+
+    const persisted = JSON.parse((await Bun.file(path).text()).trimEnd().split("\n").at(-1)!);
+    expect(persisted.message.model).toEqual({ provider: "chatgpt", modelId: "gpt-6.2-sol" });
+    expect(assistant.message.model).toBe(card);
+  });
+
   it("round-trips typed OpenAI reasoning state", async () => {
     const dir = await setupDir();
     const { path } = await createSessionFile(dir, "/project");
@@ -129,6 +151,46 @@ describe("appendEntry + readSessionFile", () => {
 
     const { entries } = await readSessionFile(path);
     expect(entries[1]).toEqual(assistant);
+  });
+
+  it("reads legacy knowledge tool calls under the memory tool names", async () => {
+    const dir = await setupDir();
+    const { path } = await createSessionFile(dir, "/project");
+    const user = makeUserEntry();
+    const assistant = makeAssistantEntry(user.id);
+    if (assistant.message.role !== "assistant") throw new Error("expected assistant");
+    assistant.message.content = [
+      { type: "tool_call", id: "call-1", name: "update_knowledge", input: { action: "upsert" } },
+      { type: "tool_call", id: "call-2", name: "read", input: { path: "a" } },
+    ];
+    const result: SessionMessageEntry = {
+      type: "message",
+      id: generateEntryId(),
+      parentId: assistant.id,
+      timestamp: new Date().toISOString(),
+      message: {
+        role: "tool_result",
+        toolCallId: "call-1",
+        toolName: "update_knowledge",
+        output: "saved",
+        isError: false,
+        timestamp: Date.now(),
+      },
+    };
+
+    await appendEntry(path, user);
+    await appendEntry(path, assistant);
+    await appendEntry(path, result);
+
+    const { entries } = await readSessionFile(path);
+    const [, readAssistant, readResult] = entries;
+    if (readAssistant.type !== "message" || readAssistant.message.role !== "assistant") throw new Error("assistant");
+    if (readResult.type !== "message" || readResult.message.role !== "tool_result") throw new Error("tool_result");
+    expect(readAssistant.message.content).toEqual([
+      { type: "tool_call", id: "call-1", name: "update_memory", input: { action: "upsert" } },
+      { type: "tool_call", id: "call-2", name: "read", input: { path: "a" } },
+    ]);
+    expect(readResult.message.toolName).toBe("update_memory");
   });
 });
 

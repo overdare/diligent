@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { NodeTracerProvider } from "@opentelemetry/sdk-trace-node";
+import { TracerProvider } from "@opentelemetry/sdk-trace";
 import { SpanDelivery } from "../../src/observability/span-delivery";
 import { ConsentSpanProcessor } from "../../src/observability/span-processor";
 
@@ -20,7 +20,7 @@ test("exports sanitized spans to the gateway as standard OTLP JSON", async () =>
     isAuthorizedContext: () => true,
     onSpan: (span, snapshot) => delivery.enqueue(span, snapshot),
   });
-  const provider = new NodeTracerProvider({ spanProcessors: [processor] });
+  const provider = new TracerProvider({ spanProcessors: [processor] });
   const span = provider.getTracer("test").startSpan("private prompt", {
     attributes: { "input.value": "secret text", "llm.model_name": "sample", "openinference.span.kind": "LLM" },
   });
@@ -38,10 +38,9 @@ test("exports sanitized spans to the gateway as standard OTLP JSON", async () =>
 test("discards queued data after consent changes", async () => {
   let generation = 1;
   let sends = 0;
-  const getPolicy = () => ({ granted: true, generation, userId: "user-1", contentMode: "none" as const });
   const delivery = new SpanDelivery({
     baseUrl: "https://gateway.example",
-    getPolicy,
+    getPolicy: () => ({ granted: true, generation, userId: "user-1", contentMode: "none" as const }),
     resolveToken: async () => "token",
     fetch: async () => {
       sends++;
@@ -49,11 +48,11 @@ test("discards queued data after consent changes", async () => {
     },
   });
   const processor = new ConsentSpanProcessor({
-    getPolicy,
+    getPolicy: () => ({ granted: true, generation, userId: "user-1", contentMode: "none" as const }),
     isAuthorizedContext: () => true,
     onSpan: (span, policy) => delivery.enqueue(span, policy),
   });
-  const provider = new NodeTracerProvider({ spanProcessors: [processor] });
+  const provider = new TracerProvider({ spanProcessors: [processor] });
   provider.getTracer("test").startSpan("test").end();
   generation++;
   await delivery.flush();
@@ -80,7 +79,7 @@ test("retries transient errors without retrying successful payloads", async () =
     isAuthorizedContext: () => true,
     onSpan: (span, snapshot) => delivery.enqueue(span, snapshot),
   });
-  const provider = new NodeTracerProvider({ spanProcessors: [processor] });
+  const provider = new TracerProvider({ spanProcessors: [processor] });
   provider.getTracer("test").startSpan("test").end();
   await delivery.flush();
   expect(calls).toBe(2);
@@ -109,7 +108,7 @@ test("honors retry-after when the gateway asks the client to slow down", async (
     isAuthorizedContext: () => true,
     onSpan: (span, snapshot) => delivery.enqueue(span, snapshot),
   });
-  const provider = new NodeTracerProvider({ spanProcessors: [processor] });
+  const provider = new TracerProvider({ spanProcessors: [processor] });
   provider.getTracer("test").startSpan("test").end();
   await delivery.flush();
   expect(calls).toBe(2);

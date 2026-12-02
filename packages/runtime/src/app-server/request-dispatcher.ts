@@ -33,8 +33,8 @@ import {
 } from "./config-handlers";
 import { type ExperimentConfigManager, handleExperimentsList, handleExperimentsSet } from "./experiment-handlers";
 import { readFilePreview, resolveFilePreviewCwd } from "./file-handlers";
-import { handleKnowledgeList, handleKnowledgeUpdate } from "./knowledge-handlers";
 import { handleMcpList, handleMcpLoginStart, handleMcpLogout } from "./mcp-handlers";
+import { handleMemoryList, handleMemoryUpdate } from "./memory-handlers";
 import { handleThreadDelete, handleThreadHistory, handleThreadList, handleThreadResume } from "./session-handlers";
 import { handleSkillsList, handleSkillsSet, type SkillConfigManager } from "./skill-handlers";
 import { handleSubagentsList, handleSubagentsSet, type SubagentConfigManager } from "./subagent-handlers";
@@ -66,6 +66,7 @@ export interface ConnectedPeer {
   subscriptions: Set<string>;
   currentThreadId: string | null;
   threadSelection?: number;
+  interactiveTerminal?: boolean;
   cwd: string;
   mode: Mode;
   effort: ThinkingEffort;
@@ -98,6 +99,7 @@ export interface ClientRequestDispatchContext {
 
   // Connection access
   getConnection(id: string): ConnectedPeer | undefined;
+  terminalAvailable: boolean;
   setConnectionCurrentThreadId(connectionId: string, threadId: string | null): void;
 
   // Thread operations
@@ -177,8 +179,8 @@ export function applySessionDefaults(
     DILIGENT_CLIENT_REQUEST_METHODS.EFFORT_SET,
     DILIGENT_CLIENT_REQUEST_METHODS.FAST_MODE_SET,
     DILIGENT_CLIENT_REQUEST_METHODS.THREAD_READ,
-    DILIGENT_CLIENT_REQUEST_METHODS.KNOWLEDGE_LIST,
-    DILIGENT_CLIENT_REQUEST_METHODS.KNOWLEDGE_UPDATE,
+    DILIGENT_CLIENT_REQUEST_METHODS.MEMORY_LIST,
+    DILIGENT_CLIENT_REQUEST_METHODS.MEMORY_UPDATE,
     DILIGENT_CLIENT_REQUEST_METHODS.TOOLS_LIST,
     DILIGENT_CLIENT_REQUEST_METHODS.TOOLS_SET,
     DILIGENT_CLIENT_REQUEST_METHODS.SKILLS_LIST,
@@ -225,6 +227,8 @@ export async function dispatchClientRequest(
         );
       }
       const extra = (await ctx.getInitializeResult?.()) ?? {};
+      const conn = ctx.getConnection(connectionId);
+      if (conn) conn.interactiveTerminal = request.params.interactiveTerminal === true && ctx.terminalAvailable;
       return {
         serverName: ctx.serverName,
         serverVersion: ctx.serverVersion,
@@ -244,10 +248,12 @@ export async function dispatchClientRequest(
       const conn = ctx.getConnection(connectionId);
       const selection = (conn?.threadSelection ?? 0) + 1;
       if (conn) conn.threadSelection = selection;
-      const result =
-        request.method === DILIGENT_CLIENT_REQUEST_METHODS.THREAD_START
-          ? await handleThreadStart(ctx.threadHandlersCtx, request.params)
-          : await handleThreadResume(ctx.threadHandlersCtx, request.params);
+      let result: { threadId: string } | { found: boolean; threadId?: string };
+      if (request.method === DILIGENT_CLIENT_REQUEST_METHODS.THREAD_START) {
+        result = await handleThreadStart(ctx.threadHandlersCtx, request.params);
+      } else {
+        result = await handleThreadResume(ctx.threadHandlersCtx, request.params);
+      }
       // A slow restore must not become the implicit target after a newer navigation.
       if (result.threadId && conn?.threadSelection === selection) {
         ctx.setConnectionCurrentThreadId(connectionId, result.threadId);
@@ -265,6 +271,18 @@ export async function dispatchClientRequest(
 
     case DILIGENT_CLIENT_REQUEST_METHODS.THREAD_READ:
       return handleThreadRead(ctx.threadHandlersCtx, request.params.threadId, request.params.includeItems);
+
+    case DILIGENT_CLIENT_REQUEST_METHODS.THREAD_TERMINAL: {
+      const conn = ctx.getConnection(connectionId);
+      if (!conn?.interactiveTerminal) throw new Error("Private terminal input is unavailable on this connection");
+      const { threadId } = request.params;
+      if (conn.currentThreadId !== threadId && ctx.turnInitiators.get(threadId) !== connectionId) {
+        throw new Error("Private terminal is not in the current thread");
+      }
+      const registry = ctx.threadHandlersCtx.threads.get(threadId)?.shellProcesses;
+      if (!registry) throw new Error("Private terminal thread is not running");
+      return registry.exchangeTerminal(connectionId, request.params);
+    }
 
     case DILIGENT_CLIENT_REQUEST_METHODS.THREAD_HISTORY:
       return handleThreadHistory(ctx.threadHandlersCtx, request.params);
@@ -326,11 +344,11 @@ export async function dispatchClientRequest(
     case DILIGENT_CLIENT_REQUEST_METHODS.FAST_MODE_SET:
       return handleFastModeSet(ctx.threadHandlersCtx, request.params.threadId, request.params.fastMode);
 
-    case DILIGENT_CLIENT_REQUEST_METHODS.KNOWLEDGE_LIST:
-      return handleKnowledgeList(ctx.threadHandlersCtx, request.params.threadId, request.params.limit);
+    case DILIGENT_CLIENT_REQUEST_METHODS.MEMORY_LIST:
+      return handleMemoryList(ctx.threadHandlersCtx, request.params.threadId, request.params.limit);
 
-    case DILIGENT_CLIENT_REQUEST_METHODS.KNOWLEDGE_UPDATE:
-      return handleKnowledgeUpdate(ctx.threadHandlersCtx, request.params.threadId, request.params);
+    case DILIGENT_CLIENT_REQUEST_METHODS.MEMORY_UPDATE:
+      return handleMemoryUpdate(ctx.threadHandlersCtx, request.params.threadId, request.params);
 
     case DILIGENT_CLIENT_REQUEST_METHODS.THREAD_DELETE: {
       const result = await handleThreadDelete(ctx.threadHandlersCtx, request.params.threadId);

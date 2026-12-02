@@ -33,7 +33,7 @@ function makeCtx(cwd: string, threads = new Map<string, ThreadRuntime>()): Threa
     resolvePaths: async () => ({
       root: join(cwd, ".diligent"),
       sessions: join(cwd, ".diligent", "sessions"),
-      knowledge: join(cwd, ".diligent", "knowledge"),
+      memory: join(cwd, ".diligent", "memory"),
       skills: join(cwd, ".diligent", "skills"),
       images: join(cwd, ".diligent", "images"),
     }),
@@ -47,7 +47,7 @@ function makeCtx(cwd: string, threads = new Map<string, ThreadRuntime>()): Threa
     resolveSkillSettingsCwd: async () => cwd,
     getBundledToolProviders: () => [],
     getMcpServers: () => undefined,
-    getSkillNames: () => [],
+    getSkillNames: async () => [],
     setActiveThreadId: () => {},
   };
 }

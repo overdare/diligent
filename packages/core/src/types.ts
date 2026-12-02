@@ -3,6 +3,7 @@ import type { AssistantMessage, UserMessage } from "@diligent/protocol";
 // Re-exports from protocol (canonical source of truth per ARCHITECTURE.md)
 export type {
   AssistantMessage,
+  AssistantMessageTiming,
   ContentBlock,
   ImageBlock,
   LocalImageBlock,

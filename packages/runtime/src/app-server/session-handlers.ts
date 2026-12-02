@@ -9,9 +9,9 @@ import {
   type ThreadHistoryResponse,
 } from "../protocol/index";
 import { buildSessionTranscript } from "../session/context-builder";
-import { findSessionPath, readSessionHistoryPage, readSessionPreview } from "../session/history";
+import { findMostRecentSession, findSessionPath, readSessionHistoryPage, readSessionPreview } from "../session/history";
 import { deleteSession } from "../session/persistence";
-import { generateSessionId, isSafeSessionId } from "../session/types";
+import { isSafeSessionId } from "../session/types";
 import type { ThreadHandlersContext, ThreadListScan } from "./thread-handlers";
 import { buildThreadReadItems, type ThreadReadTranscriptEntry } from "./thread-read-builder";
 
@@ -19,73 +19,51 @@ export async function handleThreadResume(
   ctx: ThreadHandlersContext,
   params: { threadId?: string; mostRecent?: boolean },
 ): Promise<{ found: boolean; threadId?: string }> {
-  if (!params.threadId) return resumeThread(ctx, params);
-  const existing = ctx.pendingResumes.get(params.threadId);
+  let threadId = params.threadId;
+  if (!threadId && params.mostRecent) threadId = await findMostRecentThreadId(ctx);
+  if (!threadId) return { found: false };
+  const existing = ctx.pendingResumes.get(threadId);
   if (existing) return existing;
-  const pending = resumeThread(ctx, params);
-  ctx.pendingResumes.set(params.threadId, pending);
+  const pending = resumeThread(ctx, threadId);
+  ctx.pendingResumes.set(threadId, pending);
   try {
     return await pending;
   } finally {
-    ctx.pendingResumes.delete(params.threadId);
+    ctx.pendingResumes.delete(threadId);
+  }
+}
+
+/** Resolves `mostRecent` read-only, so it reaches the same live runtime as a resume by ID. */
+async function findMostRecentThreadId(ctx: ThreadHandlersContext): Promise<string | undefined> {
+  for (const cwd of Array.from(ctx.knownCwds)) {
+    const paths = await ctx.resolvePaths(cwd);
+    const latest = await findMostRecentSession(paths.sessions);
+    if (latest) return latest.id;
   }
 }
 
 async function resumeThread(
   ctx: ThreadHandlersContext,
-  params: { threadId?: string; mostRecent?: boolean },
+  threadId: string,
 ): Promise<{ found: boolean; threadId?: string }> {
-  if (params.threadId) {
-    const existing = ctx.threads.get(params.threadId);
-    if (existing) {
-      if (!existing.isRunning && !existing.turnWork) {
-        await existing.manager.reconcileFromDisk();
-        existing.mode = existing.manager.getCurrentMode() ?? existing.mode;
-        existing.effort = existing.manager.getCurrentEffort() ?? existing.effort;
-        existing.fastMode = existing.manager.getCurrentFastMode() ?? false;
-        existing.model = existing.manager.getCurrentModel() ?? existing.model;
-      }
-      const context = existing.manager.getContext();
-      ctx.setActiveThreadId(params.threadId);
-      await ctx.emit({
-        method: DILIGENT_SERVER_NOTIFICATION_METHODS.THREAD_RESUMED,
-        params: { threadId: params.threadId, restoredMessages: context.length },
-      });
-      return { found: true, threadId: params.threadId };
-    }
+  const loaded = ctx.threads.get(threadId);
+  if (loaded && !loaded.isRunning && !loaded.turnWork) {
+    await loaded.manager.reconcileFromDisk();
+    loaded.mode = loaded.manager.getCurrentMode() ?? loaded.mode;
+    loaded.effort = loaded.manager.getCurrentEffort() ?? loaded.effort;
+    loaded.fastMode = loaded.manager.getCurrentFastMode() ?? false;
+    loaded.model = loaded.manager.getCurrentModel() ?? loaded.model;
   }
+  const runtime = loaded ?? (await ctx.loadThreadRuntime(threadId));
+  if (!runtime) return { found: false };
 
-  for (const cwd of Array.from(ctx.knownCwds)) {
-    const placeholderId = params.threadId ?? generateSessionId();
-    const runtime = await ctx.createThreadRuntime(placeholderId, cwd, "default", false);
-
-    const resumed = await runtime.manager.resume({
-      sessionId: params.threadId,
-      mostRecent: params.mostRecent,
-    });
-    if (!resumed) continue;
-
-    const threadId = runtime.manager.sessionId;
-    runtime.id = threadId;
-
-    const context = runtime.manager.getContext();
-    runtime.mode = runtime.manager.getCurrentMode() ?? runtime.mode;
-    runtime.effort = runtime.manager.getCurrentEffort() ?? runtime.effort;
-    runtime.fastMode = runtime.manager.getCurrentFastMode() ?? false;
-    runtime.model = runtime.manager.getCurrentModel() ?? runtime.model;
-    ctx.threads.set(threadId, runtime);
-
-    ctx.setActiveThreadId(threadId);
-
-    await ctx.emit({
-      method: DILIGENT_SERVER_NOTIFICATION_METHODS.THREAD_RESUMED,
-      params: { threadId, restoredMessages: context.length },
-    });
-
-    return { found: true, threadId };
-  }
-
-  return { found: false };
+  const context = runtime.manager.getContext();
+  ctx.setActiveThreadId(threadId);
+  await ctx.emit({
+    method: DILIGENT_SERVER_NOTIFICATION_METHODS.THREAD_RESUMED,
+    params: { threadId, restoredMessages: context.length },
+  });
+  return { found: true, threadId };
 }
 
 const ListCursorSchema = z.object({ version: z.literal(1), after: z.string(), scan: z.string().optional() }).strict();
@@ -104,7 +82,10 @@ async function scanSessionFiles(ctx: ThreadHandlersContext): Promise<ThreadListS
       return files;
     }),
   );
-  return perCwd.flat().sort((a, b) => (a.key < b.key ? 1 : a.key > b.key ? -1 : 0));
+  return perCwd.flat().sort((a, b) => {
+    if (a.key < b.key) return 1;
+    return a.key > b.key ? -1 : 0;
+  });
 }
 
 export async function handleThreadList(
@@ -166,17 +147,19 @@ export async function handleThreadList(
     }),
   );
   data.sort((a, b) => Date.parse(b.modified) - Date.parse(a.modified) || b.id.localeCompare(a.id));
+  let nextCursor: string | undefined;
+  if (hasMore) {
+    nextCursor = Buffer.from(
+      JSON.stringify({
+        version: 1,
+        after: page[page.length - 1].key,
+        ...(nextScanId ? { scan: nextScanId } : {}),
+      }),
+    ).toString("base64url");
+  }
   return {
     data,
-    nextCursor: hasMore
-      ? Buffer.from(
-          JSON.stringify({
-            version: 1,
-            after: page[page.length - 1].key,
-            ...(nextScanId ? { scan: nextScanId } : {}),
-          }),
-        ).toString("base64url")
-      : undefined,
+    nextCursor,
   };
 }
 
@@ -184,6 +167,7 @@ export function handleThreadHistory(
   ctx: ThreadHandlersContext,
   params: { threadId: string; cursor?: string; limit?: number },
 ): Promise<ThreadHistoryResponse> {
+  // biome-ignore lint/plugin/no-tiny-function: the same thunk is either scheduled on the history queue or run directly
   const read = () => readThreadHistory(ctx, params);
   return ctx.historyPriority ? ctx.historyPriority.run(read) : read();
 }

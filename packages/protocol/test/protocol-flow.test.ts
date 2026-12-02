@@ -434,37 +434,37 @@ describe("protocol/flow", () => {
     ).toBe(true);
   });
 
-  it("accepts knowledge update (upsert/delete) request and response payloads", () => {
+  it("accepts memory update (upsert/delete) request and response payloads", () => {
     expect(
       DiligentClientRequestSchema.safeParse({
-        method: DILIGENT_CLIENT_REQUEST_METHODS.KNOWLEDGE_UPDATE,
+        method: DILIGENT_CLIENT_REQUEST_METHODS.MEMORY_UPDATE,
         params: {
           action: "upsert",
           threadId: "th-1",
-          type: "backlog",
+          type: "project",
+          name: "Rollout flag",
+          description: "Feature flag X gates the rollout",
           content: "Use feature flag X for rollout",
-          tags: ["rollout", "flag"],
         },
       }).success,
     ).toBe(true);
 
     expect(
       DiligentClientRequestSchema.safeParse({
-        method: DILIGENT_CLIENT_REQUEST_METHODS.KNOWLEDGE_UPDATE,
+        method: DILIGENT_CLIENT_REQUEST_METHODS.MEMORY_UPDATE,
         params: {
           action: "upsert",
           threadId: "th-1",
           id: "k-1",
-          type: "correction",
+          type: "feedback",
           content: "Feature flag X defaults to false",
-          tags: ["correction"],
         },
       }).success,
     ).toBe(true);
 
     expect(
       DiligentClientRequestSchema.safeParse({
-        method: DILIGENT_CLIENT_REQUEST_METHODS.KNOWLEDGE_UPDATE,
+        method: DILIGENT_CLIENT_REQUEST_METHODS.MEMORY_UPDATE,
         params: {
           action: "delete",
           threadId: "th-1",
@@ -475,14 +475,15 @@ describe("protocol/flow", () => {
 
     expect(
       DiligentClientResponseSchema.safeParse({
-        method: DILIGENT_CLIENT_REQUEST_METHODS.KNOWLEDGE_UPDATE,
+        method: DILIGENT_CLIENT_REQUEST_METHODS.MEMORY_UPDATE,
         result: {
           entry: {
             id: "k-1",
-            timestamp: new Date().toISOString(),
-            type: "pattern",
+            name: "k-1",
+            description: "Always run focused tests first",
+            type: "feedback",
             content: "Always run focused tests first",
-            confidence: 0.8,
+            modified: new Date().toISOString(),
           },
         },
       }).success,
@@ -490,7 +491,7 @@ describe("protocol/flow", () => {
 
     expect(
       DiligentClientResponseSchema.safeParse({
-        method: DILIGENT_CLIENT_REQUEST_METHODS.KNOWLEDGE_UPDATE,
+        method: DILIGENT_CLIENT_REQUEST_METHODS.MEMORY_UPDATE,
         result: { deleted: true },
       }).success,
     ).toBe(true);

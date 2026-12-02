@@ -25,18 +25,36 @@ export function maskTurnText(text: string, mask: (text: string) => string): stri
 
 const numericAttributes = new Set([
   "diligent.retry.attempt",
+  "diligent.request_bytes",
+  "diligent.input_items",
   "llm.token_count.total",
   "llm.token_count.prompt",
   "llm.token_count.completion",
   "llm.token_count.prompt_details.cache_read",
   "llm.token_count.prompt_details.cache_write",
+  "llm.token_count.completion_details.reasoning",
 ]);
+
+const durationAttributes = new Set([
+  "diligent.first_text_ms",
+  "diligent.first_event_ms",
+  "diligent.first_token_ms",
+  "diligent.first_output_ms",
+]);
+
+const booleanAttributes = new Set(["diligent.connection_reused", "diligent.chained"]);
+
+const enumAttributes: Readonly<Record<string, ReadonlySet<unknown>>> = {
+  "diligent.transport": new Set(["websocket", "http_sse"]),
+  "diligent.reasoning_effort": new Set(["none", "minimal", "low", "medium", "high", "xhigh", "max"]),
+  "diligent.service_tier": new Set(["auto", "default", "flex", "priority", "scale"]),
+};
 
 /** Returns only explicitly allowed metadata for the same authorized consent generation. */
 export function projectObservation(
   observation: ObservationMetadata,
   policy: ObservationPolicySnapshot,
-): Record<string, string | number> | null {
+): Record<string, string | number | boolean> | null {
   if (
     !policy.granted ||
     !policy.userId ||
@@ -45,7 +63,7 @@ export function projectObservation(
   ) {
     return null;
   }
-  const projected: Record<string, string | number> = {};
+  const projected: Record<string, string | number | boolean> = {};
   for (const [key, value] of Object.entries(observation.attributes)) {
     if (
       key === "error.type" &&
@@ -73,8 +91,12 @@ export function projectObservation(
       projected[key] = value;
     } else if (numericAttributes.has(key) && typeof value === "number" && Number.isSafeInteger(value) && value >= 0) {
       projected[key] = value;
-    } else if (key === "diligent.first_text_ms" && typeof value === "number" && Number.isFinite(value) && value >= 0) {
+    } else if (durationAttributes.has(key) && typeof value === "number" && Number.isFinite(value) && value >= 0) {
       projected[key] = value;
+    } else if (booleanAttributes.has(key) && typeof value === "boolean") {
+      projected[key] = value;
+    } else if (enumAttributes[key]?.has(value)) {
+      projected[key] = value as string;
     } else if (
       (key === "llm.model_name" || key === "tool.name" || key === "diligent.model_call.id") &&
       typeof value === "string" &&

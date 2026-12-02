@@ -83,6 +83,7 @@ function updateOutputState(current: AttemptOutputState, event: ProviderEvent): A
     case "tool_call_start":
     case "tool_call_delta":
       return "discardable_draft";
+    case "exchange":
     case "start":
     case "usage":
     case "retry":
@@ -99,9 +100,8 @@ function updateOutputState(current: AttemptOutputState, event: ProviderEvent): A
 }
 
 function toProviderError(err: unknown): ProviderError {
-  return err instanceof ProviderError
-    ? err
-    : new ProviderError(err instanceof Error ? err.message : String(err), ProviderErrorType.Unknown, false);
+  if (err instanceof ProviderError) return err;
+  return new ProviderError(err instanceof Error ? err.message : String(err), ProviderErrorType.Unknown, false);
 }
 
 function errorFields(error: ProviderError): Record<string, unknown> {
@@ -276,6 +276,7 @@ export function withRetry(
       },
     );
     const work = (async () => {
+      let retryDelayMs = 0;
       for (let attempt = 1; attempt <= retryConfig.maxAttempts; attempt++) {
         if (signal?.aborted) {
           logRetry(retryLogger, "retry_aborted", { attempt, maxAttempts: retryConfig.maxAttempts });
@@ -286,11 +287,13 @@ export function withRetry(
           return;
         }
 
+        const attemptStartedAt = Date.now();
         let observation: ModelAttemptObservation | undefined;
         safelyObserve(() => {
           observation = observeAttempt?.(attempt, callId);
         });
         let work: Promise<AttemptResult> | undefined;
+        // biome-ignore lint/plugin/no-tiny-function: memoized thunk shared by the observer and the direct call so both reuse one attempt
         const run = () => (work ??= runAttempt(streamFn, model, context, options, stream, observation));
         if (observation)
           safelyObserve(() => {
@@ -310,6 +313,11 @@ export function withRetry(
         if (result.type === "success") {
           if (attempt > 1) {
             logRetry(retryLogger, "retry_recovered", { attempt, maxAttempts: retryConfig.maxAttempts });
+            stream.push({
+              ...result.event,
+              retry: { attempts: attempt, delayMs: retryDelayMs, finalAttemptStartedAt: attemptStartedAt },
+            });
+            return;
           }
           stream.push(result.event);
           return;
@@ -352,6 +360,7 @@ export function withRetry(
           });
         }
 
+        retryDelayMs += decision.delayMs;
         await waitForRetryDelay(decision.delayMs, signal);
       }
     })().catch((err) => {

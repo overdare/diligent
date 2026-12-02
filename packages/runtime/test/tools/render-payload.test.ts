@@ -6,7 +6,7 @@ import {
   createGrepRenderPayload,
   createPatchDiffRenderPayload,
   createPlanRenderPayload,
-  createUpdateKnowledgeRenderPayload,
+  createUpdateMemoryRenderPayload,
 } from "../../src/tools/render-payload";
 import { createToolEndRenderPayloadFromInput, createToolStartRenderPayload } from "../../src/tools/render-strategies";
 
@@ -76,33 +76,38 @@ describe("search render payload builders", () => {
   });
 });
 
-describe("update knowledge render payload builder", () => {
-  test("renders key value + tags badges + output summary", () => {
-    const payload = createUpdateKnowledgeRenderPayload(
+describe("update memory render payload builder", () => {
+  test("renders key value + output summary", () => {
+    const payload = createUpdateMemoryRenderPayload(
       {
         action: "upsert",
         id: "k1",
-        type: "pattern",
+        type: "feedback",
+        name: "Batched reads",
+        description: "Batch independent reads",
         content: "Prefer batched tool calls for independent reads",
-        tags: ["workflow", "perf"],
       },
-      "Knowledge saved: [pattern] Prefer batched tool calls",
+      "Memory saved: k1 [feedback] Batch independent reads",
       false,
     );
 
     expect(payload).toBeDefined();
-    expect(payload?.inputSummary).toBe("pattern: Prefer batched tool calls for independent reads");
-    expect(payload?.outputSummary).toBe("1 knowledge entry updated");
-    expect(payload?.blocks[0]).toEqual({
-      type: "key_value",
-      items: [
-        { key: "action", value: "upsert" },
-        { key: "id", value: "k1" },
-        { key: "type", value: "pattern" },
-        { key: "content", value: "Prefer batched tool calls for independent reads" },
-        { key: "tags", value: "workflow, perf" },
-      ],
-    });
+    expect(payload?.inputSummary).toBe("feedback: Prefer batched tool calls for independent reads");
+    expect(payload?.outputSummary).toBe("1 memory entry updated");
+    expect(payload?.blocks).toEqual([
+      {
+        type: "key_value",
+        items: [
+          { key: "action", value: "upsert" },
+          { key: "id", value: "k1" },
+          { key: "type", value: "feedback" },
+          { key: "name", value: "Batched reads" },
+          { key: "description", value: "Batch independent reads" },
+          { key: "content", value: "Prefer batched tool calls for independent reads" },
+        ],
+      },
+      { type: "summary", text: "Memory saved: k1 [feedback] Batch independent reads", tone: "success" },
+    ]);
   });
 });
 
@@ -122,7 +127,7 @@ describe("patch render payload builder", () => {
     const payload = createPatchDiffRenderPayload(patch, "Success. Updated the following files:\nM src/a.ts");
     expect(payload?.inputSummary).toBe("src/a.ts");
     const diffBlock = payload?.blocks[0];
-    if (!diffBlock || diffBlock.type !== "diff") throw new Error("Expected diff block");
+    if (diffBlock?.type !== "diff") throw new Error("Expected diff block");
     expect(diffBlock.files[0]?.filePath).toBe("src/a.ts");
   });
 
@@ -286,8 +291,8 @@ describe("tool start render payload builder", () => {
     expect(payload?.inputSummary).toBe("src/a.ts");
   });
 
-  test("uses typed summary for update_knowledge request", () => {
-    const payload = createToolStartRenderPayload("update_knowledge", {
+  test("uses typed summary for update_memory request", () => {
+    const payload = createToolStartRenderPayload("update_memory", {
       action: "upsert",
       type: "pattern",
       content: "Prefer concise answers",

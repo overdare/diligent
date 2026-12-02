@@ -1,5 +1,7 @@
 // @summary Code mode guest bootstrap: runs in a Bun Worker and evaluates one exec script in a node:vm context
 
+import type * as NodePath from "node:path";
+import type * as NodeUrl from "node:url";
 import type * as NodeVm from "node:vm";
 
 /**
@@ -9,6 +11,7 @@ export type CodeModeHostMessage =
   | {
       type: "start";
       code: string;
+      cwd: string;
       tools: Array<{ globalName: string; name: string; description: string }>;
       store: Record<string, string>;
     }
@@ -17,7 +20,7 @@ export type CodeModeHostMessage =
 
 /** Messages the worker sends to the host. */
 export type CodeModeWorkerMessage =
-  | { type: "tool_call"; id: number; name: string; input: unknown }
+  | { type: "tool_call"; id: number; name: string; input: unknown; moduleSource?: true }
   | { type: "text"; text: string }
   | { type: "image"; imageUrl: string }
   | { type: "store"; key: string; value: string }
@@ -31,10 +34,12 @@ export type CodeModeWorkerMessage =
  */
 export function codeModeWorkerMain(): void {
   const vm = process.getBuiltinModule("node:vm") as typeof NodeVm;
-  const send = (message: CodeModeWorkerMessage) => postMessage(message);
+  const path = process.getBuiltinModule("node:path") as typeof NodePath;
+  const { pathToFileURL } = process.getBuiltinModule("node:url") as typeof NodeUrl;
   const pending = new Map<number, { resolve: (value: string) => void; reject: (error: unknown) => void }>();
   const exitSignal = Symbol("exit");
   let finished = false;
+  let inModuleEvaluation = false;
   let nextCallId = 0;
 
   const stringify = (value: unknown): string => {
@@ -51,20 +56,25 @@ export function codeModeWorkerMain(): void {
   const describeError = (error: unknown): string => {
     if (error && typeof error === "object") {
       const { name, message, stack } = error as { name?: unknown; message?: unknown; stack?: unknown };
-      const header =
-        typeof message === "string" ? `${typeof name === "string" ? name : "Error"}: ${message}` : undefined;
-      const frames =
-        typeof stack === "string"
-          ? stack
-              .split("\n")
-              .filter((line) => line.includes("exec.js"))
-              .map((line) => line.trim())
-          : [];
+      let header: string | undefined;
+      if (typeof message === "string") {
+        header = `${typeof name === "string" ? name : "Error"}: ${message}`;
+      }
+      let frames: string[];
+      if (typeof stack === "string") {
+        frames = stack
+          .split("\n")
+          .filter((line) => line.includes("exec.js") || line.includes("file://"))
+          .map((line) => line.trim());
+      } else {
+        frames = [];
+      }
       if (header) return [header, ...frames.map((frame) => `    ${frame}`)].join("\n");
     }
     return stringify(error);
   };
 
+  // biome-ignore lint/plugin/no-tiny-function: eight readers share this guarded property read
   const field = (value: unknown, key: string): unknown =>
     value !== null && typeof value === "object" ? Reflect.get(value, key) : undefined;
 
@@ -100,6 +110,7 @@ export function codeModeWorkerMain(): void {
       const at = `exec.js:${location.line}${location.column ? `:${location.column}` : ""}`;
       out.push(`    at ${at}${location.detail ? ` (${location.detail})` : ""}`);
       const width = String(location.line).length;
+      // biome-ignore lint/plugin/no-tiny-function: names the message clipping rule used by two messages
       const clip = (text: string) => (text.length > 160 ? `${text.slice(0, 157)}...` : text);
       if (location.line > 1) {
         out.push(`  ${String(location.line - 1).padStart(width)} | ${clip(lines[location.line - 2])}`);
@@ -120,7 +131,11 @@ export function codeModeWorkerMain(): void {
   const finish = (error?: string) => {
     if (finished) return;
     finished = true;
-    send(error === undefined ? { type: "done" } : { type: "done", error });
+    const message = error === undefined ? { type: "done" } : { type: "done", error };
+    // The host terminates the worker on "done". An exit() from a module initializer must
+    // unwind Bun's synchronous native evaluation frame before termination is safe.
+    if (inModuleEvaluation) queueMicrotask(() => postMessage(message));
+    else postMessage(message);
   };
 
   const run = (start: Extract<CodeModeHostMessage, { type: "start" }>) => {
@@ -132,26 +147,26 @@ export function codeModeWorkerMain(): void {
     const timers = new Map<number, Timer>();
     let nextTimerId = 0;
 
+    const requestTool = (name: string, input: unknown, moduleSource?: true): Promise<string> => {
+      if (finished) return GuestPromise.reject(new GuestError("exec cell has finished"));
+      // Promises and errors are guest-realm objects, including when a nested call fails.
+      const { promise, resolve, reject } = GuestPromise.withResolvers<string>();
+      const id = nextCallId++;
+      pending.set(id, { resolve, reject: (message) => reject(new GuestError(String(message))) });
+      postMessage({ type: "tool_call", id, name, input, moduleSource });
+      return promise;
+    };
     const createToolFunction =
       (tool: (typeof start.tools)[number]) =>
       (input?: unknown): Promise<string> => {
-        // Guest-realm promise and errors so `instanceof Promise/Error` behave inside the script.
-        const { promise, resolve, reject } = GuestPromise.withResolvers<string>();
-        if (finished) {
-          reject(new GuestError("exec cell has finished"));
-          return promise;
-        }
-        let wireInput: unknown;
         try {
-          wireInput = input === undefined ? {} : JSON.parse(JSON.stringify(input));
+          const wireInput = input === undefined ? {} : JSON.parse(JSON.stringify(input));
+          return requestTool(tool.name, wireInput);
         } catch (error) {
-          reject(new GuestError(`tools.${tool.globalName}: input must be JSON-serializable (${String(error)})`));
-          return promise;
+          return GuestPromise.reject(
+            new GuestError(`tools.${tool.globalName}: input must be JSON-serializable (${String(error)})`),
+          );
         }
-        const id = nextCallId++;
-        pending.set(id, { resolve, reject: (message) => reject(new GuestError(String(message))) });
-        send({ type: "tool_call", id, name: tool.name, input: wireInput });
-        return promise;
       };
     // Built from entries rather than `tools[name] = fn`, which CodeQL reports as a write keyed by message data
     // (js/remote-property-injection). The names come from the host; the object keeps a null prototype.
@@ -160,23 +175,86 @@ export function codeModeWorkerMain(): void {
       null,
     );
 
+    // Each explicit load gets its own graph. Intern records before linking so shared and cyclic imports
+    // resolve to the same module, without racing another concurrent load or retaining stale source.
+    const importModule = async (specifier: string) => {
+      const records = new Map<string, Promise<NodeVm.SourceTextModule>>();
+      const resolvePath = (name: string, base: string) => {
+        if (typeof name !== "string" || (!path.isAbsolute(name) && (!/^\.{1,2}\//.test(name) || name.includes("\\")))) {
+          throw new GuestError(
+            `Expected an absolute path or a relative path using ./ or ../ and forward slashes: ${String(name)}`,
+          );
+        }
+        return path.resolve(base, name);
+      };
+      const readModule = async (filename: string) => {
+        try {
+          const source = await requestTool("read", { file_path: filename }, true);
+          // Bun needs sourceURL for evaluation stack frames and parses lazily at dependencySpecifiers.
+          const url = pathToFileURL(filename).href;
+          const mod = new vm.SourceTextModule(`${source}\n//# sourceURL=${url}`, {
+            context,
+            identifier: filename,
+            initializeImportMeta(meta) {
+              meta.url = url;
+            },
+          });
+          void mod.dependencySpecifiers;
+          return mod;
+        } catch (error) {
+          throw new GuestError(`${filename}: ${describeError(error)}`);
+        }
+      };
+      const getModule = (filename: string) => {
+        let record = records.get(filename);
+        if (!record) {
+          record = readModule(filename);
+          records.set(filename, record);
+        }
+        return record;
+      };
+      const filename = resolvePath(specifier, start.cwd);
+      const entry = await getModule(filename);
+      try {
+        await entry.link((name, parent) => getModule(resolvePath(name, path.dirname(parent.identifier))));
+        let evaluation: Promise<void>;
+        inModuleEvaluation = true;
+        try {
+          evaluation = entry.evaluate();
+        } finally {
+          inModuleEvaluation = false;
+        }
+        await evaluation;
+        return entry.namespace;
+      } catch (error) {
+        throw new GuestError(`${filename}: ${describeError(error)}`);
+      }
+    };
+
     Object.assign(context, {
       tools: Object.freeze(tools),
+      importModule: (specifier: string) => GuestPromise.resolve(importModule(specifier)),
       ALL_TOOLS: guestJson.parse(
         JSON.stringify(start.tools.map(({ globalName, description }) => ({ name: globalName, description }))),
       ),
       text: (value: unknown) => {
-        if (!finished) send({ type: "text", text: stringify(value) });
+        if (!finished) postMessage({ type: "text", text: stringify(value) });
       },
       image: (value: unknown) => {
-        const imageUrl =
-          typeof value === "string"
-            ? value
-            : value && typeof value === "object" && typeof (value as { image_url?: unknown }).image_url === "string"
-              ? (value as { image_url: string }).image_url
-              : undefined;
+        let imageUrl: string | undefined;
+        if (typeof value === "string") {
+          imageUrl = value;
+        } else if (
+          value &&
+          typeof value === "object" &&
+          typeof (value as { image_url?: unknown }).image_url === "string"
+        ) {
+          imageUrl = (value as { image_url: string }).image_url;
+        } else {
+          imageUrl = undefined;
+        }
         if (imageUrl === undefined) throw new GuestError("image() expects a data: URL string or { image_url }");
-        if (!finished) send({ type: "image", imageUrl });
+        if (!finished) postMessage({ type: "image", imageUrl });
       },
       exit: () => {
         finish();
@@ -187,14 +265,14 @@ export function codeModeWorkerMain(): void {
         const json = JSON.stringify(value);
         if (json === undefined) throw new GuestError("store() value must be JSON-serializable");
         store.set(key, json);
-        send({ type: "store", key, value: json });
+        postMessage({ type: "store", key, value: json });
       },
       load: (key: unknown) => {
         const json = typeof key === "string" ? store.get(key) : undefined;
         return json === undefined ? undefined : guestJson.parse(json);
       },
       yield_control: () => {
-        if (!finished) send({ type: "yield" });
+        if (!finished) postMessage({ type: "yield" });
       },
       setTimeout: (callback: unknown, delayMs?: unknown) => {
         if (typeof callback !== "function") throw new GuestError("setTimeout() callback must be a function");
@@ -236,7 +314,7 @@ export function codeModeWorkerMain(): void {
     }
     Promise.resolve(completion).then(
       (value) => {
-        if (value !== undefined && !finished) send({ type: "text", text: stringify(value) });
+        if (value !== undefined && !finished) postMessage({ type: "text", text: stringify(value) });
         finish();
       },
       (error) => finish(error === exitSignal ? undefined : describeError(error)),

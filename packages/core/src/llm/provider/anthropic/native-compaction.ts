@@ -2,7 +2,7 @@
 import type { NativeCompactFn } from "../native-compaction";
 import { ANTHROPIC_FILES_BETA, getAnthropicImageFiles, isFileSourceRejection } from "./image-files";
 import { convertMessages, ensureAnthropicCompactionConversationEndsWithUser } from "./messages";
-import { toAnthropicBlocks } from "./request";
+import { ANTHROPIC_API_VERSION, toAnthropicBlocks } from "./request";
 
 function resolveAnthropicBaseUrl(baseUrl?: string): string {
   const resolved = (baseUrl ?? "https://api.anthropic.com").replace(/\/+$/, "");
@@ -32,9 +32,8 @@ export function createAnthropicNativeCompaction(apiKey: string, baseUrl?: string
   return async (input) => {
     const rawMessages = await convertMessages(input.messages, input.compactionSummary, input.localImageLoader);
     const normalizedMessages = ensureAnthropicCompactionConversationEndsWithUser(rawMessages);
-    const referenced = imageFiles
-      ? await imageFiles.reference(normalizedMessages)
-      : { messages: normalizedMessages, usesFiles: false };
+    let referenced = { messages: normalizedMessages, usesFiles: false };
+    if (imageFiles) referenced = await imageFiles.reference(normalizedMessages);
     const send = (messages: unknown[], usesFiles: boolean): Promise<Response> => {
       const body: Record<string, unknown> = {
         model: input.model.modelId,
@@ -56,7 +55,7 @@ export function createAnthropicNativeCompaction(apiKey: string, baseUrl?: string
         headers: {
           "Content-Type": "application/json",
           "x-api-key": apiKey,
-          "anthropic-version": "2023-06-01",
+          "anthropic-version": ANTHROPIC_API_VERSION,
           "anthropic-beta": usesFiles ? `compact-2026-01-12,${ANTHROPIC_FILES_BETA}` : "compact-2026-01-12",
         },
         body: JSON.stringify(body),
@@ -80,11 +79,13 @@ export function createAnthropicNativeCompaction(apiKey: string, baseUrl?: string
           reason: errorDetails ? `status_${response.status} ${errorDetails}` : `status_${response.status}`,
         };
       }
-      throw new Error(
-        errorDetails
-          ? `Anthropic native compaction failed (${response.status}) ${errorDetails}`
-          : `Anthropic native compaction failed (${response.status})`,
-      );
+      let message: string;
+      if (errorDetails) {
+        message = `Anthropic native compaction failed (${response.status}) ${errorDetails}`;
+      } else {
+        message = `Anthropic native compaction failed (${response.status})`;
+      }
+      throw new Error(message);
     }
 
     const payload = (await response.json()) as Record<string, unknown>;

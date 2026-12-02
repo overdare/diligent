@@ -9,7 +9,7 @@ This document describes the architecture that exists in the repository today. It
 The architecture is organized around four product goals:
 
 - **Continuity without hidden state** — long-running work should survive compaction, resume, and multi-turn collaboration.
-- **Project-local transparency** — sessions, knowledge, config, and instructions live with the project in `.diligent/`.
+- **Project-local transparency** — sessions, memory, config, and instructions live with the project in `.diligent/`.
 - **One runtime, multiple clients** — the CLI/TUI in this repository and external product hosts share the same backend behavior.
 - **Debuggable layers** — provider calls, tool execution, session persistence, and protocol traffic should be inspectable and testable.
 
@@ -26,7 +26,7 @@ The architecture is organized around four product goals:
 | Path | Responsibility |
 |---|---|
 | `packages/core` | Reusable agent engine: providers, model registry, agent loop, tool interfaces, shared LLM-facing types |
-| `packages/runtime` | Diligent runtime assembly: app server, sessions, tools, approval, knowledge, skills, config, collaboration |
+| `packages/runtime` | Diligent runtime assembly: app server, sessions, tools, approval, memory, skills, config, collaboration |
 | `packages/protocol` | Shared JSON-RPC method constants and schema-only frontend/backend contract |
 | `packages/plugin-sdk` | Public SDK types and contracts for external JavaScript tool plugins |
 | `packages/cli` | Bun CLI entrypoint, stdio app-server transport, TUI client |
@@ -40,7 +40,7 @@ The architecture is organized around four product goals:
 At a high level, Diligent is split into four layers:
 
 1. **Core engine** — model/provider abstraction, agent loop, tool contract
-2. **Runtime assembly** — session orchestration, prompt building, built-in tools, approvals, knowledge, collaboration
+2. **Runtime assembly** — session orchestration, prompt building, built-in tools, approvals, memory, collaboration
 3. **Protocol contract** — typed JSON-RPC requests, notifications, and shared data models
 4. **Thin clients** — CLI/TUI here; external product hosts
 
@@ -164,7 +164,7 @@ hosts and thin-client rendering remain outside its boundary and belong in siblin
 - built-in tools and plugin loading
 - config loading and system prompt construction
 - approval engine and user-input bridging
-- knowledge store and prompt injection
+- memory store and prompt injection
 - skill discovery and rendering
 - collaboration/sub-agent orchestration
 - Agent-scoped hook policy assembly and internal-context persistence/visibility
@@ -222,7 +222,7 @@ That loader is responsible for:
 - reading merged config sources
 - discovering `AGENTS.md` instructions
 - building the system prompt
-- loading knowledge for prompt injection
+- loading memory for prompt injection
 - discovering skills
 - constructing the `ProviderManager`
 - loading provider auth state
@@ -336,7 +336,7 @@ The effective prompt is assembled from:
 - environment variables such as current date, cwd, and platform
 - discovered `AGENTS.md` instructions
 - optional config-level custom instructions
-- ranked knowledge injection
+- project memory index injection
 - discovered skills section
 - mode-specific suffixes (`default`, `plan`, `execute`)
 
@@ -394,8 +394,8 @@ Runtime assembles the default tool set, including:
 - `plan`
 - `skill`
 - `request_user_input`
-- `search_knowledge`
-- `update_knowledge` (when knowledge storage is available)
+- `search_memory`
+- `update_memory` (when memory storage is available)
 - collaboration tools such as `spawn_agent`, `wait`, `send_input`, `close_agent`
 
 Tool availability is mode-sensitive and config-sensitive.
@@ -475,26 +475,27 @@ Built-in tools read `RuntimeToolHost.approveWithOutcome`. `RuntimeToolHost.appro
 
 `request_user_input` is a general clarification tool, not an approval substitute. It pauses execution and asks the connected frontend to collect structured answers from the user.
 
-## Knowledge and Skills
+## Memory and Skills
 
-### Knowledge
+### Memory
 
-Knowledge is persisted separately from sessions and injected back into the system prompt.
+Memory is persisted separately from sessions and injected back into the system prompt. It records what a later session in the same project would otherwise rediscover: decisions and their reasons, remaining work, where references live, and durable user preferences and corrections.
 
-- storage: project-local JSONL
-- API surface: `knowledge/list` and `knowledge/update`
-- runtime tools: `search_knowledge` and `update_knowledge`
+- storage: the project memory directory `.<namespace>/memory/`, in the Claude Code auto memory format: one `<id>.md` file per memory with `name`, `description`, and `metadata.type` (`user`, `feedback`, `project`, `reference`) frontmatter above a Markdown body, and a `MEMORY.md` index of `- [title](<id>.md) — description` lines. Claude Code rewrites `name` into a lowercase ASCII slug and drops other characters, so Diligent writes the id there and reads an entry's title from its index link text, falling back to a non-empty `name`, then the id
+- API surface: `memory/list` and `memory/update`
+- runtime tools: `search_memory` and `update_memory`; agents read a memory file's full text with the ordinary `read` tool
+- legacy stores: `ensureDiligentDir` moves a pre-rename `knowledge/knowledge.jsonl` to `memory/memory.jsonl` unless a JSONL or converted store already exists, then converts `memory/memory.jsonl` into memory files (superseded and unreadable entries are skipped, existing memory files are never overwritten, and the original is kept as `memory/.memory.jsonl.migrated`) and rewrites the generated `knowledge/` ignore rule; the config loader reads a `knowledge` config key as `memory` without rewriting the file; session reads map `search_knowledge` / `update_knowledge` tool calls to the memory tool names
 - write actions: `upsert` and `delete`
 
-Knowledge ranking and injection are runtime concerns, not frontend concerns.
+Because the format is shared, another agent harness pointed at the same directory (for Claude Code, `autoMemoryDirectory`) reads and writes the same memory. Diligent keeps frontmatter fields and index lines it did not write.
 
-`packages/runtime/src/knowledge/repository.ts` owns every mutation and lookup. The `update_knowledge` / `search_knowledge` tools and the `knowledge/update` RPC call it, so agent and client writes follow the same rules: an explicit id updates or creates that entry, and restating an active entry with the same type and content without an id refreshes it instead of adding a duplicate.
+Memory injection is a runtime concern, not a frontend concern.
 
-The store (`knowledge/store.ts`) serializes read-modify-write mutations per file within the process and replaces the file atomically. Lines that are not valid entries are skipped on read and preserved on rewrite, so one corrupt line never blocks agent creation or discards other entries. Separate processes writing the same project store are not coordinated.
+`packages/runtime/src/memory/repository.ts` owns every mutation and lookup. The `update_memory` / `search_memory` tools and the `memory/update` RPC call it, so agent and client writes follow the same rules: an explicit id updates or creates that file, restating an existing memory with the same type and content without an id refreshes it instead of adding a duplicate, and every write updates the memory's `MEMORY.md` line in place. Ids are file stems; anything that is not a plain file name is rejected.
 
-Startup and per-agent injection share `loadKnowledgeSection`.
+The store (`memory/store.ts`) serializes mutations per directory within the process and replaces each file atomically. Files without valid frontmatter are skipped on read and left on disk. Separate processes writing the same directory are not coordinated.
 
-Both automatic injection and `search_knowledge` exclude superseded entries. Injection ranks by confidence, then newest timestamp, and skips entries that exceed the remaining estimated token budget. The item limit counts entries actually included; if none fit, no knowledge section is injected.
+Startup and per-agent injection share `loadMemorySection`. It injects the memory directory path and the leading `MEMORY.md` lines that fit `memory.maxItems` (default 200 lines) and `memory.injectionBudget`, noting how many lines were cut; memory files themselves are read on demand. An empty or missing index injects no memory section.
 
 Search supports exact IDs, ID prefixes, and case-insensitive Unicode keyword matching, including Korean. A supplied query with no searchable characters returns no matches rather than listing all entries.
 
@@ -510,7 +511,7 @@ The shared protocol is JSON-RPC based and currently includes requests such as:
 - threads: `thread/start`, `thread/resume`, `thread/list`, `thread/read`, `thread/delete`, `thread/compact/start`
 - turns: `turn/start`, `turn/interrupt`, `turn/steer`
 - thread state: `mode/set`, `effort/set`
-- knowledge: `knowledge/list`, `knowledge/update`
+- memory: `memory/list`, `memory/update`
 - tools: `tools/list`, `tools/set`
 - auth/config: `config/set`, `auth/list`, `auth/set`, `auth/remove`, `auth/oauth/start`
 - subscriptions: `thread/subscribe`, `thread/unsubscribe`
@@ -524,7 +525,7 @@ Server-driven protocol messages include:
 - item start/delta/completion notifications
 - turn completion/interruption notifications
 - approval and user-input server requests
-- usage, error, knowledge, steering, and collaboration notifications
+- usage, error, memory, steering, and collaboration notifications
 
 The protocol layer is shared by the TUI and product hosts, even if each client renders the data differently.
 
@@ -539,7 +540,7 @@ The pattern for extending the protocol with a new request/response pair has four
 3. **Implement the handler** — add a `handleXxx(ctx, params)` function to the appropriate handler file in `packages/runtime/src/app-server/`:
    - `thread-handlers.ts` — thread lifecycle (start, resume, list, delete, read, compact)
    - `config-handlers.ts` — config, auth, and image upload
-   - `knowledge-handlers.ts` — knowledge list and update
+   - `memory-handlers.ts` — memory list and update
    - Create a new `*-handlers.ts` file when the new area is distinct enough to warrant its own module.
 
 4. **Register the handler** — add a `case` branch in `packages/runtime/src/app-server/request-dispatcher.ts` that calls the handler and returns its result.
@@ -555,7 +556,7 @@ Project-local data is a first-class architectural decision.
 `.diligent/` is used for runtime data such as:
 
 - sessions
-- knowledge
+- memory
 - project config
 - generated ignore rules
 - persisted images and related runtime artifacts

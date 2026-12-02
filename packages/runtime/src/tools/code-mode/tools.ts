@@ -3,16 +3,16 @@
 import type { ToolGate } from "@diligent/core/agent";
 import type { Tool, ToolOutputFileStore, ToolResult } from "@diligent/core/tool-contract";
 import { z } from "zod";
-import { hasBuiltinBashWait, isYieldingBash, restrictBash } from "../bash";
+import { hasBuiltinBashWait, isYieldingBash, restrictBash, supportsPrivateBash } from "../bash";
 import { createToolEndRenderPayloadFromInput } from "../render-strategies";
 import { TOOL_CAPABILITIES } from "../tool-metadata";
 import {
   buildExecDescription,
   DEFAULT_MAX_OUTPUT_TOKENS,
-  DEFAULT_YIELD_TIME_MS,
   EXEC_TOOL_NAME,
   EXEC_WAIT_DESCRIPTION,
   EXEC_WAIT_TOOL_NAME,
+  MIN_YIELD_TIME_MS,
   toCodeModeIdentifier,
 } from "./description";
 import type { CodeModeCellSnapshot, CodeModeSession, CodeModeToolBinding } from "./session";
@@ -29,7 +29,7 @@ const ExecParams = z.object({
     .int()
     .nonnegative()
     .optional()
-    .describe(`Return early while the script keeps running after this many ms. Defaults to ${DEFAULT_YIELD_TIME_MS}.`),
+    .describe(`Wait interval in ms. Defaults to the session floor (${MIN_YIELD_TIME_MS} ms by default).`),
   max_output_tokens: z
     .number()
     .int()
@@ -45,7 +45,7 @@ const ExecWaitParams = z.object({
     .int()
     .nonnegative()
     .optional()
-    .describe(`Wait before yielding more output. Defaults to ${DEFAULT_YIELD_TIME_MS} ms.`),
+    .describe("Omit to wait for the result. Set a shorter wait in ms only to do other work before waiting again."),
   max_tokens: z
     .number()
     .int()
@@ -83,6 +83,7 @@ export function applyCodeMode(tools: Tool[], options: CodeModeAssemblyOptions): 
     if (canYieldBash || !tools.some(isYieldingBash)) return tools;
     return tools.map((tool) => (isYieldingBash(tool) ? restrictBash(tool, "foreground") : tool));
   }
+  // biome-ignore lint/plugin/no-tiny-function: several filters must agree on which tools are nested
   const isNested = (tool: Tool) => !tool.modelExposure && !TOOL_CAPABILITIES[tool.name]?.codeModeDirect;
   const nestedTools = tools
     .filter(isNested)
@@ -96,12 +97,15 @@ export function applyCodeMode(tools: Tool[], options: CodeModeAssemblyOptions): 
       (tool) =>
         tool.name !== EXEC_TOOL_NAME &&
         tool.name !== EXEC_WAIT_TOOL_NAME &&
-        (options.codeMode === "on" || !isNested(tool) || (canYieldBash && isYieldingBash(tool))),
+        (options.codeMode === "on" ||
+          !isNested(tool) ||
+          supportsPrivateBash(tool) ||
+          (canYieldBash && isYieldingBash(tool))),
     )
     .map((tool) => {
       if (isYieldingBash(tool)) {
-        if (!canYieldBash) tool = restrictBash(tool, "foreground");
-        else if (options.codeMode === "only") tool = restrictBash(tool, "background");
+        if (options.codeMode === "only") tool = restrictBash(tool, canYieldBash ? "background-or-private" : "private");
+        else if (!canYieldBash) tool = restrictBash(tool, "foreground");
       }
       return isNested(tool) ? gateDirectTool(tool, options.session.gate) : tool;
     });
@@ -118,7 +122,7 @@ export function applyCodeMode(tools: Tool[], options: CodeModeAssemblyOptions): 
         args.code,
         bindings,
         { ctx, registry, outputStore: options.outputStore },
-        args.yield_time_ms ?? DEFAULT_YIELD_TIME_MS,
+        args.yield_time_ms,
       );
       return toToolResult(snapshot, args.max_output_tokens ?? DEFAULT_MAX_OUTPUT_TOKENS, EXEC_TOOL_NAME, args);
     },
@@ -131,7 +135,7 @@ export function applyCodeMode(tools: Tool[], options: CodeModeAssemblyOptions): 
     async execute(args, ctx) {
       const driver = { ctx, registry, outputStore: options.outputStore };
       const snapshot = await options.session.wait(args.cell_id, driver, {
-        yieldTimeMs: args.yield_time_ms ?? DEFAULT_YIELD_TIME_MS,
+        yieldTimeMs: args.yield_time_ms,
         terminate: args.terminate === true,
       });
       if (!snapshot) {

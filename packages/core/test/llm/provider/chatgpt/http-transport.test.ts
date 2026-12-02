@@ -62,6 +62,18 @@ describe("ChatGPT HTTP transport", () => {
         sessionId: "session_1",
       }),
     );
+    const exchanges = events.filter((event) => event.type === "exchange");
+    // The first SSE event is already output, so first event and first token coincide.
+    expect(exchanges).toHaveLength(1);
+    const exchange = exchanges[0]?.type === "exchange" ? exchanges[0].exchange : undefined;
+    expect(exchange).toMatchObject({
+      transport: "http_sse",
+      requestBytes: Buffer.byteLength(JSON.stringify(requests[0]?.body)),
+      inputItems: (requests[0]!.body.input as unknown[]).length,
+    });
+    expect(exchange?.connectionReused).toBeUndefined();
+    expect(exchange?.firstEventAt).toBeGreaterThanOrEqual(exchange?.requestStartedAt ?? Number.POSITIVE_INFINITY);
+    expect(exchange?.firstTokenAt).toBe(exchange?.firstEventAt);
     expect(events.some((event) => event.type === "done")).toBe(true);
 
     expect(webSocketCalled).toBe(false);
@@ -194,7 +206,7 @@ describe("ChatGPT HTTP transport", () => {
       ),
     );
 
-    expect(events.map((event) => event.type)).toEqual(["start", "usage", "error"]);
+    expect(events.map((event) => event.type)).toEqual(["start", "exchange", "usage", "error"]);
     expect(events.at(-1)).toMatchObject({ type: "error", error: { isRetryable: false } });
   });
 
@@ -282,8 +294,8 @@ describe("ChatGPT HTTP transport", () => {
 
     const error = events.find((event): event is Extract<ProviderEvent, { type: "error" }> => event.type === "error");
     expect(error?.error.message).toBe("ChatGPT HTTP response header timeout after 5ms");
-    expect((error?.error as { errorType?: string }).errorType).toBe("network");
-    expect((error?.error as { isRetryable?: boolean }).isRetryable).toBe(true);
+    expect((error?.error as { errorType?: string })?.errorType).toBe("network");
+    expect((error?.error as { isRetryable?: boolean })?.isRetryable).toBe(true);
   });
 
   test("clears the ChatGPT HTTP header timeout before streaming the SSE body", async () => {

@@ -1,13 +1,13 @@
 // @summary App-server session e2e tests for persistence, resume, lookup, and list preview
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ProviderError, ProviderErrorType } from "@diligent/core/provider-contract";
 import { DILIGENT_SERVER_NOTIFICATION_METHODS, type ThreadReadResponse } from "@diligent/protocol";
 import type { StreamFunction } from "@diligent/runtime";
 import { ensureDiligentDir } from "@diligent/runtime";
-import { createSimpleStream } from "./helpers/fake-stream";
+import { createSimpleStream, createSlowStream } from "./helpers/fake-stream";
 import { createProtocolClient, type ProtocolTestClient } from "./helpers/protocol-client";
 import { createTestServer } from "./helpers/server-factory";
 
@@ -148,6 +148,82 @@ describe("session-resume", () => {
     expect(result.threadId).toBe(threadId2);
   });
 
+  test("thread/resume mostRecent while that thread runs keeps the running runtime", async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), "diligent-e2e-resume-busy-"));
+    const server = createTestServer({ cwd: tmpDir, streamFunction: createSlowStream("slow reply", 20) });
+    const owner = createProtocolClient(server);
+    client = createProtocolClient(server);
+
+    const threadId = await owner.initAndStartThread(tmpDir);
+    await owner.request("turn/start", { threadId, message: "long running request" });
+    await client.request("initialize", { clientName: "second", clientVersion: "0.0.1", protocolVersion: 1 });
+
+    const resumed = (await client.request("thread/resume", { mostRecent: true })) as { threadId?: string };
+    expect(resumed.threadId).toBe(threadId);
+    await expect(client.request("turn/start", { threadId, message: "second loop" })).rejects.toThrow(
+      "A turn is already running for this thread",
+    );
+
+    await owner.waitForNotification(DILIGENT_SERVER_NOTIFICATION_METHODS.TURN_COMPLETED);
+    owner.close();
+    const read = (await client.request("thread/read", { threadId })) as ThreadReadResponse;
+    expect(read.items.filter((item) => item.type === "userMessage")).toHaveLength(1);
+    expect(read.items.filter((item) => item.type === "agentMessage")).toHaveLength(1);
+  });
+
+  test("concurrent turn/start on a thread not yet loaded admits one turn", async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), "diligent-e2e-resume-cold-"));
+    const first = createProtocolClient(createTestServer({ cwd: tmpDir, streamFunction: createSimpleStream("ok") }));
+    const threadId = await first.initAndStartThread(tmpDir);
+    await first.sendTurnAndWait(threadId, "saved conversation");
+    first.close();
+
+    const server = createTestServer({ cwd: tmpDir, streamFunction: createSlowStream("slow reply", 20) });
+    const a = createProtocolClient(server);
+    client = createProtocolClient(server);
+    for (const peer of [a, client]) {
+      await peer.request("initialize", { clientName: "peer", clientVersion: "0.0.1", protocolVersion: 1 });
+    }
+
+    const outcomes = await Promise.allSettled([
+      a.request("turn/start", { threadId, message: "from a" }),
+      client.request("turn/start", { threadId, message: "from b" }),
+    ]);
+    expect(outcomes.filter((outcome) => outcome.status === "fulfilled")).toHaveLength(1);
+    expect(outcomes.filter((outcome) => outcome.status === "rejected")).toHaveLength(1);
+
+    await client.waitForNotification(DILIGENT_SERVER_NOTIFICATION_METHODS.TURN_COMPLETED);
+    a.close();
+    const read = (await client.request("thread/read", { threadId })) as ThreadReadResponse;
+    expect(read.items.filter((item) => item.type === "userMessage")).toHaveLength(2);
+  });
+
+  test("thread/resume recovers an entry preceded by NUL padding", async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), "diligent-e2e-resume-nul-"));
+    const first = createProtocolClient(createTestServer({ cwd: tmpDir, streamFunction: createSimpleStream("ok") }));
+    const threadId = await first.initAndStartThread(tmpDir);
+    await first.sendTurnAndWait(threadId, "before padding");
+    await first.sendTurnAndWait(threadId, "after padding");
+    first.close();
+
+    const paths = await ensureDiligentDir(tmpDir);
+    const sessionPath = join(paths.sessions, `${threadId}.jsonl`);
+    const lines = (await readFile(sessionPath, "utf8")).trimEnd().split("\n");
+    const paddedIndex = lines.findIndex((line) => line.includes("after padding"));
+    lines[paddedIndex] = `${"\u0000".repeat(64)}${lines[paddedIndex]}`;
+    await writeFile(sessionPath, `${lines.join("\n")}\n`);
+
+    client = createProtocolClient(createTestServer({ cwd: tmpDir, streamFunction: createSimpleStream("ok") }));
+    await client.request("initialize", { clientName: "test", clientVersion: "0.0.1", protocolVersion: 1 });
+    const result = (await client.request("thread/resume", { threadId })) as { found: boolean };
+    expect(result.found).toBe(true);
+    const read = (await client.request("thread/read", { threadId })) as ThreadReadResponse;
+    expect(read.items.flatMap((item) => (item.type === "userMessage" ? [item.message.content] : []))).toEqual([
+      "before padding",
+      "after padding",
+    ]);
+  });
+
   test("thread/resume non-existent threadId returns found:false", async () => {
     tmpDir = await mkdtemp(join(tmpdir(), "diligent-e2e-resume-404-"));
 
@@ -207,12 +283,15 @@ describe("session-resume", () => {
     await client1.sendTurnAndWait(threadId, "second request");
     client1.close();
 
-    const liveError = failedTurn.flatMap((notification) =>
-      notification.method === DILIGENT_SERVER_NOTIFICATION_METHODS.AGENT_EVENT &&
-      notification.params.event.type === "error"
-        ? [notification.params.event.error]
-        : [],
-    );
+    const liveError = failedTurn.flatMap((notification) => {
+      if (
+        notification.method === DILIGENT_SERVER_NOTIFICATION_METHODS.AGENT_EVENT &&
+        notification.params.event.type === "error"
+      ) {
+        return [notification.params.event.error];
+      }
+      return [];
+    });
     expect(liveError).toHaveLength(1);
     expect(liveError[0]?.presentation?.recovery).toEqual({ kind: "retry" });
 

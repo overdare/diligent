@@ -4,7 +4,7 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import type { StreamOptions } from "@diligent/core/provider-contract";
 import { createContextKey, context as otelContext, ROOT_CONTEXT, SpanStatusCode, trace } from "@opentelemetry/api";
 import { AsyncLocalStorageContextManager } from "@opentelemetry/context-async-hooks";
-import { NodeTracerProvider } from "@opentelemetry/sdk-trace-node";
+import { TracerProvider } from "@opentelemetry/sdk-trace";
 import { maskTurnText, type ObservationPolicySnapshot } from "./content-policy";
 import { projectModelMessages, sanitizeDetailedValue } from "./detailed-content";
 import { attachModelInstrumentation } from "./model-instrumentation";
@@ -24,6 +24,7 @@ interface ObservationRuntimeOptions {
 
 export function createObservationRuntime(options: ObservationRuntimeOptions) {
   const marker = createContextKey("diligent.context.check");
+  // biome-ignore lint/plugin/no-tiny-function: the same probe runs before and after installing the context manager
   const supportsContext = () =>
     otelContext.with(ROOT_CONTEXT.setValue(marker, true), () => otelContext.active().getValue(marker) === true);
   if (!supportsContext()) {
@@ -65,21 +66,24 @@ export function createObservationRuntime(options: ObservationRuntimeOptions) {
       }
     },
   });
-  const provider = new NodeTracerProvider({ spanProcessors: [processor] });
+  const provider = new TracerProvider({ spanProcessors: [processor] });
   const instrumentation = attachModelInstrumentation(provider, {
     captureContent: options.captureModelContent === true,
   });
   function contentMask() {
     const active = contexts.getStore();
     const current = options.getPolicy();
-    return active?.granted &&
+    if (
+      active?.granted &&
       current.granted &&
       active.contentMode === "full" &&
       current.contentMode === "full" &&
       active.userId === current.userId &&
       active.generation === current.generation
-      ? options.maskText
-      : undefined;
+    ) {
+      return options.maskText;
+    }
+    return undefined;
   }
   function captureReason(span: object, reason: unknown) {
     try {
@@ -103,6 +107,8 @@ export function createObservationRuntime(options: ObservationRuntimeOptions) {
         "llm.system": "openai",
         "llm.model_name": model.modelId,
         "diligent.auth_mode": "chatgpt_login",
+        ...(input.reasoningEffort !== undefined && { "diligent.reasoning_effort": input.reasoningEffort }),
+        ...(input.serviceTier !== undefined && { "diligent.service_tier": input.serviceTier }),
       },
     });
     const started = performance.now();
@@ -118,13 +124,31 @@ export function createObservationRuntime(options: ObservationRuntimeOptions) {
     }
     return {
       firstText: () => exchange.setAttribute("diligent.first_text_ms", performance.now() - started),
-      usage: ({ prompt, completion, total, cacheRead, cacheWrite }) => {
+      firstOutput: () => exchange.setAttribute("diligent.first_output_ms", performance.now() - started),
+      exchange: (snapshot) => {
+        // Same epoch timestamps as the persisted assistant message timing.
+        const { requestStartedAt, firstEventAt, firstTokenAt } = snapshot;
+        if (firstEventAt !== undefined)
+          exchange.setAttribute("diligent.first_event_ms", firstEventAt - requestStartedAt);
+        if (firstTokenAt !== undefined)
+          exchange.setAttribute("diligent.first_token_ms", firstTokenAt - requestStartedAt);
+        const facts = {
+          "diligent.transport": snapshot.transport,
+          "diligent.connection_reused": snapshot.connectionReused,
+          "diligent.chained": snapshot.chained,
+          "diligent.request_bytes": snapshot.requestBytes,
+          "diligent.input_items": snapshot.inputItems,
+        };
+        for (const [key, value] of Object.entries(facts)) if (value !== undefined) exchange.setAttribute(key, value);
+      },
+      usage: ({ prompt, completion, total, cacheRead, cacheWrite, reasoning }) => {
         const counts = {
           prompt,
           completion,
           total,
           "prompt_details.cache_read": cacheRead,
           "prompt_details.cache_write": cacheWrite,
+          "completion_details.reasoning": reasoning,
         };
         for (const [key, value] of Object.entries(counts))
           if (value !== undefined) exchange.setAttribute(`llm.token_count.${key}`, value);

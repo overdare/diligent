@@ -65,6 +65,9 @@ const IMAGE_EXTENSIONS = new Set([".png", ".jpg", ".jpeg", ".gif", ".webp"]);
 
 const DEFAULT_LIMIT = 2000;
 
+/** Host-only: request complete unnumbered text with this byte cap; only a complete text result carries the marker. */
+export const RAW_TEXT_READ = Symbol("rawTextRead");
+
 function extensionOf(filePath: string): string | null {
   const dotIdx = filePath.lastIndexOf(".");
   if (dotIdx === -1) return null;
@@ -95,8 +98,18 @@ function formatLineNumber(lineNum: number, maxLineNum: number): string {
   return `${String(lineNum).padStart(width)}\t`;
 }
 
-function buildReadSummary(lineCount: number): string {
-  return `${lineCount} line${lineCount === 1 ? "" : "s"} read`;
+function binaryReadResult(filePath: string, size: number, rawTextRequested: boolean): ToolResult {
+  const suffix = isImageExtension(filePath) ? " Use the read_image tool to view this image." : "";
+  const output = `Binary file (${size} bytes). Cannot display contents.${suffix}`;
+  return {
+    output,
+    ...(rawTextRequested ? { metadata: { error: true } } : {}),
+    render: {
+      inputSummary: summarizeRenderText(filePath),
+      outputSummary: summarizeRenderText(output),
+      blocks: [{ type: "text", title: filePath, text: output }],
+    },
+  };
 }
 
 export function createReadTool(): Tool<typeof ReadParams> {
@@ -105,7 +118,7 @@ export function createReadTool(): Tool<typeof ReadParams> {
     description: "Read a file from the filesystem. Returns file contents with line numbers.",
     parameters: ReadParams,
     supportParallel: true,
-    async execute(args): Promise<ToolResult> {
+    async execute(args, ctx): Promise<ToolResult & { [RAW_TEXT_READ]?: true }> {
       const file_path = stripExtendedLengthPrefix(args.file_path);
       const { offset, limit } = args;
       if (!isAbsolute(file_path)) {
@@ -119,38 +132,18 @@ export function createReadTool(): Tool<typeof ReadParams> {
         const output = `Error: File not found: ${file_path}`;
         return { output, render: createTextRenderPayload(undefined, output, true), metadata: { error: true } };
       }
+      const rawLimit = RAW_TEXT_READ in ctx ? ctx[RAW_TEXT_READ] : undefined;
+      if (typeof rawLimit === "number" && file.size > rawLimit) {
+        return { output: `File exceeds the ${rawLimit} byte limit: ${file_path}`, metadata: { error: true } };
+      }
 
       // 2. Binary detection by extension
-      if (isBinaryByExtension(file_path)) {
-        const size = file.size;
-        const suffix = isImageExtension(file_path) ? " Use the read_image tool to view this image." : "";
-        const output = `Binary file (${size} bytes). Cannot display contents.${suffix}`;
-        return {
-          output,
-          render: {
-            inputSummary: summarizeRenderText(file_path),
-            outputSummary: summarizeRenderText(output),
-            blocks: [{ type: "text", title: file_path, text: output }],
-          },
-        };
-      }
+      if (isBinaryByExtension(file_path)) return binaryReadResult(file_path, file.size, typeof rawLimit === "number");
 
       // 3. Binary detection by content sampling
       try {
         const sample = new Uint8Array(await file.slice(0, 4096).arrayBuffer());
-        if (isBinaryByContent(sample)) {
-          const size = file.size;
-          // Reached this branch means the extension was NOT a known binary one — so it's not a known image either.
-          const output = `Binary file (${size} bytes). Cannot display contents.`;
-          return {
-            output,
-            render: {
-              inputSummary: summarizeRenderText(file_path),
-              outputSummary: summarizeRenderText(output),
-              blocks: [{ type: "text", title: file_path, text: output }],
-            },
-          };
-        }
+        if (isBinaryByContent(sample)) return binaryReadResult(file_path, file.size, typeof rawLimit === "number");
       } catch {
         // If content check fails, continue as text
       }
@@ -166,6 +159,9 @@ export function createReadTool(): Tool<typeof ReadParams> {
           render: createTextRenderPayload(undefined, output, true),
           metadata: { error: true },
         };
+      }
+      if (typeof rawLimit === "number" && offset === undefined && limit === undefined) {
+        return { output: content, [RAW_TEXT_READ]: true };
       }
 
       // 5. Apply offset/limit
@@ -190,7 +186,7 @@ export function createReadTool(): Tool<typeof ReadParams> {
         output,
         render: {
           inputSummary: summarizeRenderText(file_path),
-          outputSummary: buildReadSummary(selectedLines.length),
+          outputSummary: `${selectedLines.length} line${(selectedLines.length) === 1 ? "" : "s"} read`,
           blocks: [
             {
               type: "file",

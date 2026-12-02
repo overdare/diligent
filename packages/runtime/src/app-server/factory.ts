@@ -1,11 +1,12 @@
 // @summary Factory that builds a DiligentAppServerConfig from a RuntimeConfig, eliminating Web/CLI duplication
 import { dirname, join } from "node:path";
+import type { AgentLoopHook } from "@diligent/core/agent";
 import { getModelInfoList, resolveModel } from "@diligent/core/model-registry";
 import type { ProviderName, SystemSection } from "@diligent/core/provider-contract";
 import { resolveMaxTokens } from "@diligent/core/provider-contract";
 import type { Tool, ToolOutputFileStore } from "@diligent/core/tool-contract";
 import { createLogger } from "@diligent/logging";
-import { createKnowledgeNudge } from "../agent/knowledge-nudge";
+import { createMemoryNudge } from "../agent/memory-nudge";
 import {
   EXECUTE_MODE_DISALLOWED_TOOLS,
   MODE_SYSTEM_PROMPT_SUFFIXES,
@@ -21,9 +22,9 @@ import { loadRuntimeConfig, type RuntimeConfig } from "../config/runtime";
 import { getGlobalConfigPath, saveGlobalModel } from "../config/writer";
 import { createGoalContextHook } from "../goals/tools";
 import { createLocalImageLoader, type DiligentPaths, ensureDiligentDir, toolOutputStore } from "../infrastructure";
-import { loadKnowledgeSection } from "../knowledge";
+import { loadMemorySection } from "../memory";
 import { withToolInstructions } from "../prompt/tool-instructions";
-import { discoverSkills } from "../skills";
+import { type ActiveSkills, loadActiveSkills, renderSkillsSection, type SkillMetadata } from "../skills";
 import {
   type BundledToolProvider,
   createBundledAgentLoopHooks,
@@ -41,23 +42,28 @@ import type { CreateAgentArgs, DiligentAppServerConfig } from "./server";
 
 const logger = createLogger({ scope: "runtime.app-server.config" });
 
-function withSkillGuardrail(runtimeConfig: RuntimeConfig) {
-  const hasSkillSection = runtimeConfig.systemPrompt.some((section) => section.label === "skills");
-  if (hasSkillSection || runtimeConfig.skills.length === 0) {
-    return runtimeConfig.systemPrompt;
-  }
+const SKILL_SECTION_SUCCESSORS = new Set(["agents", "instructions", "additional"]);
 
-  return [
-    ...runtimeConfig.systemPrompt,
-    {
-      label: "skill_usage_guardrail",
-      content: [
-        "Skills must be loaded through the skill tool.",
-        "Do not use read to open SKILL.md directly.",
-        "When the user names an available skill or the task matches its cataloged workflow, call skill first. Related keywords alone are not a match.",
-      ].join("\n"),
-    },
-  ];
+const SKILL_USAGE_GUARDRAIL: SystemSection = {
+  label: "skill_usage_guardrail",
+  content: [
+    "Skills must be loaded through the skill tool.",
+    "Do not use read to open SKILL.md directly.",
+    "When the user names an available skill or the task matches its cataloged workflow, call skill first. Related keywords alone are not a match.",
+  ].join("\n"),
+};
+
+/** Replace any earlier skill catalog in the prompt with the skills discovered for this agent. */
+function withSkills(systemPrompt: SystemSection[], skills: SkillMetadata[]): SystemSection[] {
+  const withoutGuardrail = systemPrompt.filter((section) => section.label !== SKILL_USAGE_GUARDRAIL.label);
+  const previousIndex = withoutGuardrail.findIndex((section) => section.label === "skills");
+  const sections = withoutGuardrail.filter((section) => section.label !== "skills");
+  const content = renderSkillsSection(skills);
+  if (!content) return skills.length === 0 ? sections : [...sections, SKILL_USAGE_GUARDRAIL];
+
+  const successorIndex = sections.findIndex((section) => SKILL_SECTION_SUCCESSORS.has(section.label));
+  const insertAt = [previousIndex, successorIndex].find((index) => index >= 0) ?? sections.length;
+  return sections.toSpliced(insertAt, 0, { label: "skills", content });
 }
 
 function applyModeToPrompt(mode: Mode, systemPrompt: RuntimeConfig["systemPrompt"]) {
@@ -68,27 +74,27 @@ function applyModeToPrompt(mode: Mode, systemPrompt: RuntimeConfig["systemPrompt
 }
 
 /**
- * Read the persistent knowledge store at agent creation time, so every newly started session
- * receives knowledge saved after the app server itself started.
+ * Read the persistent memory store at agent creation time, so every newly started session
+ * receives memory saved after the app server itself started.
  */
-async function withLatestKnowledge(
+async function withLatestMemory(
   systemPrompt: SystemSection[],
   paths: DiligentPaths,
-  knowledgeConfig: RuntimeConfig["diligent"]["knowledge"],
+  memoryConfig: RuntimeConfig["diligent"]["memory"],
 ): Promise<SystemSection[]> {
-  const withoutKnowledge = systemPrompt.filter((section) => section.label !== "knowledge");
-  const content = await loadKnowledgeSection(paths.knowledge, knowledgeConfig);
-  if (!content) return withoutKnowledge;
+  const withoutMemory = systemPrompt.filter((section) => section.label !== "memory");
+  const content = await loadMemorySection(paths.memory, memoryConfig);
+  if (!content) return withoutMemory;
 
-  const knowledgeSection: SystemSection = {
-    tag: "knowledge",
-    label: "knowledge",
+  const memorySection: SystemSection = {
+    tag: "memory",
+    label: "memory",
     content,
     cacheControl: "ephemeral",
   };
-  const baseIndex = withoutKnowledge.findIndex((section) => section.label === "base");
+  const baseIndex = withoutMemory.findIndex((section) => section.label === "base");
   const insertAt = baseIndex < 0 ? 0 : baseIndex + 1;
-  return [...withoutKnowledge.slice(0, insertAt), knowledgeSection, ...withoutKnowledge.slice(insertAt)];
+  return [...withoutMemory.slice(0, insertAt), memorySection, ...withoutMemory.slice(insertAt)];
 }
 
 export function filterToolsByMode(mode: Mode, tools: Awaited<ReturnType<typeof buildDefaultTools>>["tools"]) {
@@ -121,17 +127,23 @@ interface AgentAssemblyOptions {
   request: CreateAgentArgs;
   runtimeConfig: RuntimeConfig;
   getPaths: () => Promise<DiligentPaths>;
+  loadSkills: (cwd: string) => Promise<ActiveSkills>;
   bundledToolProviders?: BundledToolProvider[];
   pluginDiscovery: PluginDiscoveryMode;
   transformTools?: CreateAppServerConfigOptions["transformTools"];
   toolOutputStore?: ToolOutputFileStore;
 }
 
-async function buildRuntimeAgentTools(args: AgentAssemblyOptions, parentSystemPrompt: SystemSection[]) {
+async function buildRuntimeAgentTools(
+  args: AgentAssemblyOptions,
+  parentSystemPrompt: SystemSection[],
+  activeSkills: ActiveSkills,
+) {
   const {
     request,
     runtimeConfig,
     getPaths,
+    loadSkills,
     bundledToolProviders,
     pluginDiscovery,
     transformTools,
@@ -211,7 +223,7 @@ async function buildRuntimeAgentTools(args: AgentAssemblyOptions, parentSystemPr
       codeMode,
     },
     toolsConfig: runtimeConfig.diligent.tools,
-    skills: runtimeConfig.skills,
+    skills: { skills: activeSkills.skills, errors: activeSkills.errors, reload: () => loadSkills(cwd) },
     enableCollabTools: true,
     existingRegistry: existingAgent?.registry,
     host: createRuntimeToolHost(approve, ask),
@@ -236,9 +248,14 @@ async function buildRuntimeAgentTools(args: AgentAssemblyOptions, parentSystemPr
 
   const activeMode = (mode ?? "default") as Mode;
   const modeFilteredTools = filterToolsByMode(activeMode, toolsResult.tools);
-  const filteredTools = transformTools
-    ? transformTools(modeFilteredTools, { cwd, mode: activeMode, provider: model.provider as ProviderName })
-    : modeFilteredTools;
+  let filteredTools = modeFilteredTools;
+  if (transformTools) {
+    filteredTools = transformTools(modeFilteredTools, {
+      cwd,
+      mode: activeMode,
+      provider: model.provider as ProviderName,
+    });
+  }
   if (toolsResult.registry) {
     toolsResult.registry.updateDeps({
       parentSystemPrompt,
@@ -264,7 +281,7 @@ async function buildRuntimeAgentTools(args: AgentAssemblyOptions, parentSystemPr
     });
   }
   // `filteredTools` stays the direct list: children inherit it and apply code mode to their own copy.
-  const codeModeSession = existingAgent?.codeModeSession ?? new CodeModeSession();
+  const codeModeSession = existingAgent?.codeModeSession ?? new CodeModeSession({ cwd });
   const tools = applyCodeMode(filteredTools, {
     codeMode,
     session: codeModeSession,
@@ -278,27 +295,37 @@ async function createRuntimeAgent(args: AgentAssemblyOptions): Promise<RuntimeAg
   const { cwd, mode, effort, fastMode, model: modelRef } = request;
   const model = resolveModel(modelRef);
   const activeMode = (mode ?? "default") as Mode;
-  const systemPrompt = await withLatestKnowledge(
-    withSkillGuardrail(runtimeConfig),
+  const activeSkills = await args.loadSkills(cwd);
+  const systemPrompt = await withLatestMemory(
+    withSkills(runtimeConfig.systemPrompt, activeSkills.skills),
     await getPaths(),
-    runtimeConfig.diligent.knowledge,
+    runtimeConfig.diligent.memory,
   );
-  const { tools, registry, codeModeSession, availableTools } = await buildRuntimeAgentTools(args, systemPrompt);
+  const { tools, registry, codeModeSession, availableTools } = await buildRuntimeAgentTools(
+    args,
+    systemPrompt,
+    activeSkills,
+  );
   // Tool assembly syncs MCP auth first; read that same cached status for the prompt note.
   const promptSections = await appendMcpNeedsAuthNote(systemPrompt, runtimeConfig.diligent.mcpServers);
   const llmCompactionFn = runtimeConfig.providerManager.createNativeCompactionForProvider(
     model.provider as ProviderName,
   );
   const loopHookLogger = logger.child({ scope: "runtime.agent.loop-hooks" });
-  const { planIntervalTurns, knowledgeIntervalTurns } = runtimeConfig.reminders;
-  const loopHooks = [
-    ...(request.goalHost ? [createGoalContextHook(request.goalHost)] : []),
-    ...(planIntervalTurns > 0
-      ? [createReminderHook({ intervalTurns: planIntervalTurns, policy: createPlanReminder(loopHookLogger) })]
-      : []),
-    ...(knowledgeIntervalTurns > 0
-      ? [createReminderHook({ intervalTurns: knowledgeIntervalTurns, policy: createKnowledgeNudge(loopHookLogger) })]
-      : []),
+  const { planIntervalTurns, memoryIntervalTurns } = runtimeConfig.reminders;
+  const loopHooks: AgentLoopHook[] = [];
+  if (request.goalHost) loopHooks.push(createGoalContextHook(request.goalHost));
+  if (planIntervalTurns > 0) {
+    loopHooks.push(
+      createReminderHook({ intervalTurns: planIntervalTurns, policy: createPlanReminder(loopHookLogger) }),
+    );
+  }
+  if (memoryIntervalTurns > 0) {
+    loopHooks.push(
+      createReminderHook({ intervalTurns: memoryIntervalTurns, policy: createMemoryNudge(loopHookLogger) }),
+    );
+  }
+  loopHooks.push(
     ...createBundledAgentLoopHooks(bundledToolProviders, {
       cwd,
       agentKind: "main",
@@ -307,7 +334,7 @@ async function createRuntimeAgent(args: AgentAssemblyOptions): Promise<RuntimeAg
       sessionId: request.getSessionId?.(),
       logger: loopHookLogger,
     }),
-  ];
+  );
   return new RuntimeAgent(
     model,
     applyModeToPrompt(activeMode, withToolInstructions(promptSections, availableTools)),
@@ -341,6 +368,7 @@ export interface CreateAppServerConfigOptions {
   transformTools?: (tools: Tool[], context: { cwd: string; mode: Mode; provider: ProviderName }) => Tool[];
   /** Optional assembly-owned store for full tool outputs; defaults to the production runtime store. */
   toolOutputStore?: ToolOutputFileStore;
+  terminalSpawner?: DiligentAppServerConfig["terminalSpawner"];
   overrides?: Partial<
     Pick<
       DiligentAppServerConfig,
@@ -394,9 +422,28 @@ export function createAppServerConfig(opts: CreateAppServerConfigOptions): Dilig
     pathsPromise ??= ensureDiligentDir(cwd);
     return pathsPromise;
   };
+  const resolveSkillConfig = async (requestCwd: string) => {
+    if (requestCwd === cwd) {
+      return { config: runtimeConfig.diligent.skills, layers: runtimeConfig.configLayers ?? {} };
+    }
+    const loaded = await loadDiligentConfig(requestCwd);
+    return { config: loaded.config.skills, layers: loaded.layers };
+  };
+  // Skills are rediscovered per request cwd so threads see skills installed after startup and in their own project.
+  const loadSkills = async (requestCwd: string) => {
+    const { config, layers } = await resolveSkillConfig(requestCwd);
+    const active = await loadActiveSkills({
+      cwd: requestCwd,
+      config,
+      layers,
+      disabledSkillNames: runtimeConfig.disabledSkillNames,
+    });
+    return { config, layers, ...active };
+  };
   const assemblyOptions = {
     runtimeConfig,
     getPaths,
+    loadSkills,
     bundledToolProviders,
     pluginDiscovery,
     transformTools,
@@ -406,6 +453,7 @@ export function createAppServerConfig(opts: CreateAppServerConfigOptions): Dilig
   const config: DiligentAppServerConfig = {
     cwd,
     pluginDiscovery,
+    terminalSpawner: opts.terminalSpawner,
     defaultEffort: initialEffort,
     getInitializeResult: async () => {
       return {
@@ -421,15 +469,18 @@ export function createAppServerConfig(opts: CreateAppServerConfigOptions): Dilig
     createAgent: (args: CreateAgentArgs): Promise<RuntimeAgent> =>
       createRuntimeAgent({ ...assemblyOptions, request: args }),
     refreshAgentTools: async (agent, request) => {
+      const activeSkills = await loadSkills(request.cwd);
+      const systemPrompt = withSkills(agent.systemPrompt, activeSkills.skills);
       const { tools, availableTools } = await buildRuntimeAgentTools(
         {
           ...assemblyOptions,
           request: { ...request, existingAgent: agent },
         },
-        agent.systemPrompt,
+        systemPrompt,
+        activeSkills,
       );
       agent.tools = tools;
-      agent.systemPrompt = withToolInstructions(agent.systemPrompt, availableTools);
+      agent.systemPrompt = withToolInstructions(systemPrompt, availableTools);
     },
     getGoalsConfig: () => runtimeConfig.diligent.goals,
     streamFunction: runtimeConfig.streamFunction,
@@ -450,24 +501,12 @@ export function createAppServerConfig(opts: CreateAppServerConfigOptions): Dilig
     },
     skillConfig: {
       resolve: async (requestCwd) => {
-        if (requestCwd === cwd) {
-          return {
-            cwd,
-            config: runtimeConfig.diligent.skills,
-            layers: runtimeConfig.configLayers ?? {},
-            discoveredSkills: (runtimeConfig.discoveredSkills ?? []).filter(
-              (skill) => !experimentManagedSkillNames.has(skill.name),
-            ),
-          };
-        }
-
-        const loaded = await loadDiligentConfig(requestCwd);
-        const discovered = await discoverSkills({ cwd: requestCwd, additionalPaths: loaded.config.skills?.paths });
+        const { config, layers, discovered } = await loadSkills(requestCwd);
         return {
           cwd: requestCwd,
-          config: loaded.config.skills,
-          layers: loaded.layers,
-          discoveredSkills: discovered.skills.filter((skill) => !experimentManagedSkillNames.has(skill.name)),
+          config,
+          layers,
+          discoveredSkills: discovered.filter((skill) => !experimentManagedSkillNames.has(skill.name)),
         };
       },
     },
@@ -510,7 +549,7 @@ export function createAppServerConfig(opts: CreateAppServerConfigOptions): Dilig
     authStore: runtimeConfig.authStore,
     permissionEngine: runtimeConfig.permissionEngine,
     denialBreakerThreshold: runtimeConfig.diligent.approvals?.denialBreakerThreshold,
-    skillNames: runtimeConfig.skills.map((skill) => skill.name),
+    getSkillNames: async (requestCwd) => (await loadSkills(requestCwd)).skills.map((skill) => skill.name),
     hooks: runtimeConfig.diligent.hooks,
     bundledToolProviders,
     mcpServers: runtimeConfig.diligent.mcpServers,
@@ -519,8 +558,7 @@ export function createAppServerConfig(opts: CreateAppServerConfigOptions): Dilig
   };
 
   // Assigned after `config` exists so it can refresh the frozen snapshots (`mcpServers`,
-  // `skillNames`, `hooks`) alongside the mutable `runtimeConfig` fields that `createAgent`
-  // reads live on every call.
+  // `hooks`) alongside the mutable `runtimeConfig` fields that `createAgent` reads live on every call.
   config.reloadConfig = async (): Promise<ConfigReloadResult> => {
     const paths = await getPaths();
     const fresh = await loadRuntimeConfig(cwd, paths, {
@@ -542,7 +580,6 @@ export function createAppServerConfig(opts: CreateAppServerConfigOptions): Dilig
     runtimeConfig.disabledSkillNames = fresh.disabledSkillNames;
     runtimeConfig.disabledAgentNames = fresh.disabledAgentNames;
     config.mcpServers = fresh.diligent.mcpServers;
-    config.skillNames = fresh.skills.map((skill) => skill.name);
     config.hooks = fresh.diligent.hooks;
     return { skills: fresh.skills.map((skill) => ({ name: skill.name, description: skill.description })) };
   };

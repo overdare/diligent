@@ -1,4 +1,4 @@
-import { expect, spyOn, test } from "bun:test";
+import { expect, setSystemTime, spyOn, test } from "bun:test";
 import { resolveModel } from "@diligent/core/model-registry";
 import { withRetry } from "@diligent/core/provider-contract";
 import { createChatGPTStream } from "@diligent/core/providers/chatgpt";
@@ -156,6 +156,108 @@ test("login HTTP sends the request before projecting input and measures first te
     expect(attr(model, "gen_ai.input.messages")?.stringValue).toContain("question");
   } finally {
     now.mockRestore();
+    globalThis.fetch = previous;
+    await runtime.shutdown();
+  }
+});
+
+test("login HTTP mirrors first event, first token, request controls, and reasoning tokens on the exchange", async () => {
+  const T0 = Date.UTC(2026, 0, 1);
+  const { runtime, spans } = recorder();
+  const previous = globalThis.fetch;
+  const frames: Array<[offsetMs: number, event: Record<string, unknown>]> = [
+    [120, { type: "response.created", response: { id: "resp_1", status: "in_progress" } }],
+    [450, { type: "response.output_item.added", output_index: 0, item: { id: "rs_1", type: "reasoning" } }],
+    [
+      900,
+      {
+        type: "response.output_item.done",
+        output_index: 0,
+        item: { id: "rs_1", type: "reasoning", summary: [], encrypted_content: "opaque" },
+      },
+    ],
+    [
+      900,
+      {
+        type: "response.output_item.added",
+        output_index: 1,
+        item: { id: "fc_1", type: "function_call", call_id: "call_1", name: "read" },
+      },
+    ],
+    [
+      950,
+      {
+        type: "response.output_item.done",
+        output_index: 1,
+        item: { id: "fc_1", type: "function_call", call_id: "call_1", name: "read", arguments: "{}" },
+      },
+    ],
+    [
+      1000,
+      {
+        type: "response.completed",
+        response: {
+          status: "completed",
+          usage: { input_tokens: 40, output_tokens: 30, output_tokens_details: { reasoning_tokens: 25 } },
+        },
+      },
+    ],
+  ];
+  let sentBytes = 0;
+  try {
+    setSystemTime(new Date(T0));
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      sentBytes = Buffer.byteLength(String(init?.body));
+      const encoder = new TextEncoder();
+      // Each frame is produced only when the reader asks for it, at its own clock offset.
+      const body = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            const next = frames.shift();
+            if (!next) {
+              controller.close();
+              return;
+            }
+            setSystemTime(new Date(T0 + next[0]));
+            controller.enqueue(encoder.encode(`data: ${JSON.stringify(next[1])}\n\n`));
+          },
+        },
+        { highWaterMark: 0 },
+      );
+      return new Response(body);
+    }) as typeof fetch;
+    const stream = withRetry(
+      createChatGPTStream(
+        () => ({ access_token: "credential", refresh_token: "unused", expires_at: T0 + 60000, id_token: "test" }),
+        { useWebSocket: false },
+      ),
+      { maxAttempts: 1, baseDelayMs: 1, maxDelayMs: 1 },
+      undefined,
+      undefined,
+      runtime.observeModelAttempt,
+    );
+    await runtime.run(() =>
+      stream(
+        resolveModel({ provider: "chatgpt", modelId: "gpt-6-luna" }),
+        { messages: [{ role: "user", content: "question", timestamp: 1 }], tools: [], systemPrompt: [] },
+        { effort: "high", fastMode: true },
+      ).result(),
+    );
+    await runtime.flush();
+    const model = spans.find((span) => span.name === "diligent.llm")!;
+    const number = (key: string) => attr(model, key)?.intValue ?? attr(model, key)?.doubleValue;
+    expect(number("diligent.first_event_ms")).toBe(120);
+    expect(number("diligent.first_token_ms")).toBe(450);
+    expect(number("diligent.first_output_ms")).toBeGreaterThanOrEqual(0);
+    expect(attr(model, "diligent.first_text_ms")).toBeUndefined();
+    expect(attr(model, "diligent.transport")?.stringValue).toBe("http_sse");
+    expect(number("diligent.request_bytes")).toBe(sentBytes);
+    expect(number("diligent.input_items")).toBe(2);
+    expect(attr(model, "diligent.reasoning_effort")?.stringValue).toBe("high");
+    expect(attr(model, "diligent.service_tier")?.stringValue).toBe("priority");
+    expect(number("llm.token_count.completion_details.reasoning")).toBe(25);
+  } finally {
+    setSystemTime();
     globalThis.fetch = previous;
     await runtime.shutdown();
   }
