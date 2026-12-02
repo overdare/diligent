@@ -5,8 +5,8 @@ import { toToolInputSchema } from "@diligent/core/tool-contract";
 
 export const EXEC_TOOL_NAME = "exec";
 export const EXEC_WAIT_TOOL_NAME = "exec_wait";
-/** `exec`/`exec_wait` wait at least this long before reporting a running script (see CodeModeSessionOptions). */
-export const MIN_YIELD_TIME_MS = 10_000;
+/** Default floor for timed yields; completion, steering and `yield_control()` can return sooner. */
+export const MIN_YIELD_TIME_MS = 30_000;
 export const DEFAULT_MAX_WAIT_TIME_MS = 120_000;
 export const DEFAULT_MAX_OUTPUT_TOKENS = 10_000;
 
@@ -22,7 +22,7 @@ const EXEC_DESCRIPTION = `Run JavaScript code to orchestrate/compose tool calls.
 - Nested tools run with the same approvals and permissions as direct tool calls. Independent calls may run concurrently with \`Promise.all\`; tools that are not parallel-safe still run one at a time.
 - Runs plain JavaScript only: no Node or Bun APIs, require, native import() in the script, direct file system, network, or console. Use \`tools\` for I/O.
 - \`code\` is raw JavaScript source, not JSON, quoted strings, or markdown code fences. Write multi-line text (shell heredocs, file contents, patches, reports) as template literals (\`\` \`...\` \`\`); a raw line break inside "..." or '...' is a SyntaxError.
-- \`exec\` waits until the script finishes, calls \`yield_control()\`, steering arrives, or \`yield_time_ms\` elapses (default ${MIN_YIELD_TIME_MS} ms; longer waits are capped at ${DEFAULT_MAX_WAIT_TIME_MS} ms by default). Finished results come back in this call, so do not shorten the wait to poll. A running script keeps making its nested tool calls in the background until the current turn ends; calls requested after that wait for the next \`${EXEC_WAIT_TOOL_NAME}\`. Before ending your turn, wait on a cell whose remaining steps (cleanup, stop, capture) must happen on time.
+- \`exec\` waits until the script finishes, calls \`yield_control()\`, steering arrives, or \`yield_time_ms\` elapses. The interval defaults to the session floor (${MIN_YIELD_TIME_MS} ms by default); shorter requests are raised to the floor and longer ones are capped at the session maximum (${DEFAULT_MAX_WAIT_TIME_MS} ms by default). Finished results come back in this call, so do not shorten the wait to poll. A running script keeps making its nested tool calls in the background until the current turn ends; calls requested after that wait for the next \`${EXEC_WAIT_TOOL_NAME}\`. Before ending your turn, wait on a cell whose remaining steps (cleanup, stop, capture) must happen on time.
 - Your direct calls of tools that are not parallel-safe wait for the script's in-progress non-parallel nested call, and vice versa.
 - \`max_output_tokens\` sets the token budget for the returned output. Defaults to ${DEFAULT_MAX_OUTPUT_TOKENS} tokens.
 - When the script finishes, its context ends and unawaited promises and pending nested calls are discarded.

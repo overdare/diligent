@@ -29,7 +29,7 @@ const ExecParams = z.object({
     .int()
     .nonnegative()
     .optional()
-    .describe(`Longest wait in ms before returning while the script keeps running; at least ${MIN_YIELD_TIME_MS}.`),
+    .describe(`Wait interval in ms. Defaults to the session floor (${MIN_YIELD_TIME_MS} ms by default).`),
   max_output_tokens: z
     .number()
     .int()
