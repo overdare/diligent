@@ -1,6 +1,9 @@
 // @summary Tests for bash commands in a pseudo-terminal: terminal detection, input, plain output, and process-group cleanup
 
-import { afterEach, describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import {
   executeTool,
   type Tool,
@@ -79,6 +82,68 @@ async function withEnv<T>(values: Record<string, string | undefined>, run: () =>
     apply(saved);
   }
 }
+
+describe.if(posix)("bash ripgrep lookup", () => {
+  let root: string;
+  let userBin: string;
+  const command = "command -v rg && rg --version";
+  beforeEach(() => {
+    root = mkdtempSync(join(tmpdir(), "bash-rg-test-"));
+    userBin = join(root, "user-bin");
+    mkdirSync(userBin);
+  });
+  afterEach(() => rmSync(root, { recursive: true, force: true }));
+
+  test("foreground, background and terminal commands share a pinned binary with a nonstandard name", async () => {
+    const pinned = join(root, "rg-platform-arch");
+    writeFileSync(pinned, "#!/bin/sh\necho pinned-ripgrep", { mode: 0o700 });
+    const { bash } = setup();
+    await withEnv({ PATH: userBin, SHELL: "/bin/sh", DILIGENT_RG_PATH: pinned }, async () => {
+      const [foreground, background, terminal] = await Promise.all([
+        bash.execute({ command }, makeCtx()),
+        bash.execute({ command, yield_time_ms: 2_000 }, makeCtx()),
+        bash.execute({ command, tty: true }, makeCtx()),
+      ]);
+      expect(foreground.metadata?.exitCode).toBe(0);
+      expect(foreground.output).toMatch(/\/rg\npinned-ripgrep\n$/);
+      expect(background.metadata?.exitCode).toBe(0);
+      expect(background.output).toEndWith(foreground.output);
+      expect(terminal.output).toBe(foreground.output);
+      expect(process.env.PATH).toBe(userBin);
+    });
+  });
+
+  test("an executable on the user's PATH wins over the pinned binary", async () => {
+    const pinned = join(root, "rg");
+    const installed = join(userBin, "rg");
+    writeFileSync(pinned, "#!/bin/sh\necho pinned-ripgrep", { mode: 0o700 });
+    writeFileSync(installed, "#!/bin/sh\necho installed-ripgrep", { mode: 0o700 });
+    const { bash } = setup();
+    await withEnv({ PATH: userBin, SHELL: "/bin/sh", DILIGENT_RG_PATH: pinned }, async () => {
+      const result = await bash.execute({ command }, makeCtx());
+      expect(result.output).toBe(`${installed}\ninstalled-ripgrep\n`);
+    });
+  });
+
+  test("without an override, PATH changes only when the bundled executable exists", async () => {
+    const saved = process.execPath;
+    process.execPath = join(root, "runtime");
+    try {
+      const { bash } = setup();
+      await withEnv({ PATH: userBin, SHELL: "/bin/sh", DILIGENT_RG_PATH: undefined }, async () => {
+        const plain = await bash.execute({ command: 'printf %s "$PATH"' }, makeCtx());
+        expect(plain.output).toBe(userBin);
+        const bundled = join(root, "assets", "bin", "rg");
+        mkdirSync(join(root, "assets", "bin"), { recursive: true });
+        writeFileSync(bundled, "#!/bin/sh\necho bundled-ripgrep", { mode: 0o700 });
+        const result = await bash.execute({ command }, makeCtx());
+        expect(result.output).toBe(`${bundled}\nbundled-ripgrep\n`);
+      });
+    } finally {
+      process.execPath = saved;
+    }
+  });
+});
 
 describe.if(posix)("bash tty", () => {
   test("gives the command a terminal on stdin and stdout, unlike the default pipes", async () => {
