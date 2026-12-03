@@ -27,4 +27,5 @@ export const CUSTOM_RENDER_TOOLS = new Set([
   "update_memory",
   "exec",
   "exec_wait",
+  "lsp",
 ]);

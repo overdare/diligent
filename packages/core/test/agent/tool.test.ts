@@ -258,5 +258,76 @@ describe("runToolCalls", () => {
       expect(starts.sort()).toEqual(["r1", "r2", "w"]);
       expect(ends.sort()).toEqual(["r1", "r2", "w"]);
     });
+
+    test("exclusiveWhen narrows parallel-safe calls but never widens a sequential tool", async () => {
+      const started: string[] = [];
+      const waiting = new Map<string, () => void>();
+      const execute = async (args: { id: string }) => {
+        started.push(args.id);
+        const { promise, resolve } = Promise.withResolvers<void>();
+        waiting.set(args.id, resolve);
+        await promise;
+        return { output: `done ${args.id}` };
+      };
+      const parameters = z.object({ id: z.string(), write: z.boolean().optional() });
+      const mixed: Tool = {
+        name: "mixed",
+        description: "mixed",
+        parameters,
+        supportParallel: true,
+        exclusiveWhen: (args) => {
+          const input = args as { id: string; write?: boolean };
+          if (input.id === "boom") throw new Error("resolver failed");
+          return input.write === true;
+        },
+        execute,
+      };
+      // Without supportParallel the resolver cannot make a call shared.
+      const sequential: Tool = {
+        name: "sequential",
+        description: "sequential",
+        parameters,
+        exclusiveWhen: () => false,
+        execute,
+      };
+      const calls = [
+        { name: "mixed", id: "r1" },
+        { name: "mixed", id: "r2" },
+        { name: "mixed", id: "w", write: true },
+        { name: "mixed", id: "boom" },
+        { name: "mixed", id: "r3" },
+        { name: "sequential", id: "s" },
+      ];
+      let itemId = 0;
+      const run = runToolCalls(
+        calls.map(({ name, ...input }) => ({ type: "tool_call" as const, id: input.id, name, input })),
+        new AbortController().signal,
+        new Map([
+          ["mixed", mixed],
+          ["sequential", sequential],
+        ]),
+        new AgentStream(),
+        () => `item-${++itemId}`,
+        () => {},
+      );
+      const finish = async (id: string) => {
+        waiting.get(id)?.();
+        await flush();
+      };
+
+      await flush();
+      expect(started).toEqual(["r1", "r2"]);
+      await finish("r1");
+      await finish("r2");
+      expect(started).toEqual(["r1", "r2", "w"]);
+      await finish("w");
+      expect(started).toEqual(["r1", "r2", "w", "boom"]);
+      await finish("boom");
+      expect(started).toEqual(["r1", "r2", "w", "boom", "r3"]);
+      await finish("r3");
+      expect(started).toEqual(["r1", "r2", "w", "boom", "r3", "s"]);
+      await finish("s");
+      await run;
+    });
   });
 });

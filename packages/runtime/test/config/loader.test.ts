@@ -301,4 +301,34 @@ describe("loadDiligentConfig", () => {
       console.warn = origWarn;
     }
   });
+
+  it("merges lsp.servers entries across global < project, field by field", async () => {
+    await mkdir(join(TEST_HOME, ".diligent"), { recursive: true });
+    await mkdir(join(TEST_ROOT, ".diligent"), { recursive: true });
+    await Bun.write(
+      join(TEST_HOME, ".diligent", "config.jsonc"),
+      JSON.stringify({
+        lsp: { servers: { luau: { enabled: false }, custom: { command: "global-ls", fileTypes: [".g"] } } },
+      }),
+    );
+    await Bun.write(
+      projectConfigPath(TEST_ROOT),
+      JSON.stringify({
+        lsp: {
+          postEditDiagnostics: "start",
+          servers: { custom: { command: "./repo-ls" }, local: { command: "./local-ls", fileTypes: [".l"] } },
+        },
+      }),
+    );
+
+    const { config } = await loadDiligentConfig(TEST_ROOT);
+    expect(config.lsp).toEqual({
+      postEditDiagnostics: "start",
+      servers: {
+        luau: { enabled: false },
+        custom: { command: "./repo-ls", fileTypes: [".g"] },
+        local: { command: "./local-ls", fileTypes: [".l"] },
+      },
+    });
+  });
 });

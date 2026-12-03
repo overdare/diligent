@@ -4,7 +4,7 @@ import type { ToolOutputFileStore } from "../tool/executor";
 import { executeTool } from "../tool/executor";
 import type { ToolContext, ToolRegistry, ToolRunScope } from "../tool/types";
 import type { ToolCallBlock, ToolResultMessage } from "../types";
-import { ToolGate } from "./tool-gate";
+import { isSharedToolCall, ToolGate } from "./tool-gate";
 import type { AgentStream } from "./types";
 
 export interface ToolCallExecution {
@@ -19,8 +19,8 @@ export interface ToolCallBatchResult {
 }
 
 /**
- * Runs one batch of model tool calls. Parallel-safe calls (`supportParallel`) share the gate and overlap; every
- * other call runs alone. Admission follows the model's order, so no call overtakes an earlier exclusive call.
+ * Runs one batch of model tool calls. Shared calls (`isSharedToolCall`) overlap; every other call runs alone.
+ * Admission follows the model's order, so no call overtakes an earlier exclusive call.
  */
 export async function runToolCalls(
   toolCalls: ToolCallBlock[],
@@ -67,7 +67,7 @@ export async function runToolCalls(
     toolCalls.map(async (toolCall, index) => {
       let release: () => void;
       try {
-        release = await gate.acquire(registry.get(toolCall.name)?.supportParallel === true, signal);
+        release = await gate.acquire(isSharedToolCall(registry.get(toolCall.name), toolCall.input), signal);
       } catch {
         return; // Aborted before admission; paired below.
       }

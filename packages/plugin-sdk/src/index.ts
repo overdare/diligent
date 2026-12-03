@@ -78,6 +78,8 @@ export interface Tool<TParams extends z.ZodType = any> {
   parameters: TParams;
   execute: (args: z.infer<TParams>, ctx: ToolContext) => Promise<ToolResult>;
   supportParallel?: boolean;
+  /** Narrows `supportParallel` per call: returning true (or throwing) runs this call alone. */
+  exclusiveWhen?: (args: unknown) => boolean;
   /** Custom arg parser. When provided, executor uses this instead of parameters.safeParse(). */
   parseArgs?: (raw: unknown) => z.infer<TParams>;
 }

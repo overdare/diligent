@@ -1,14 +1,33 @@
 // @summary FIFO reader/writer gate: shared tool calls overlap, exclusive tool calls run alone
 
+import type { Tool } from "../tool/types";
+
 interface Waiter {
   shared: boolean;
   admit: () => void;
 }
 
 /**
- * Tools marked `supportParallel` acquire shared access and may overlap; every other tool acquires exclusive
- * access and runs alone. Waiters are admitted in arrival order, so a waiting exclusive call is not starved by
- * later shared ones and calls never overtake an earlier exclusive call.
+ * Whether a call takes shared gate access. `supportParallel` is the ceiling: only parallel-safe tools share, and
+ * `exclusiveWhen(args)` can only narrow a call to exclusive (a throw also runs the call alone), never widen it.
+ */
+export function isSharedToolCall(
+  tool: Pick<Tool, "supportParallel" | "exclusiveWhen"> | undefined,
+  args: unknown,
+): boolean {
+  if (tool?.supportParallel !== true) return false;
+  if (!tool.exclusiveWhen) return true;
+  try {
+    return !tool.exclusiveWhen(args);
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Shared calls (see `isSharedToolCall`) may overlap; exclusive calls run alone. Waiters are admitted in
+ * arrival order, so a waiting exclusive call is not starved by later shared ones and calls never overtake an
+ * earlier exclusive call.
  *
  * The agent loop uses one gate per tool batch to schedule the model's calls. Code mode keeps one gate per agent
  * so a yielded cell's nested calls and the model's direct calls of nestable tools never overlap unsafely.

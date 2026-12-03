@@ -1,6 +1,6 @@
 // @summary Code mode tools (exec, exec_wait) and the model-facing tool assembly for tools.codeMode
 
-import type { ToolGate } from "@diligent/core/agent";
+import { isSharedToolCall, type ToolGate } from "@diligent/core/agent";
 import type { Tool, ToolOutputFileStore, ToolResult } from "@diligent/core/tool-contract";
 import { z } from "zod";
 import { hasBuiltinBashWait, isYieldingBash, restrictBash, supportsPrivateBash } from "../bash";
@@ -152,7 +152,7 @@ function gateDirectTool(tool: Tool, gate: ToolGate): Tool {
   return {
     ...tool,
     async execute(args, ctx) {
-      const release = await gate.acquire(tool.supportParallel === true, ctx.signal);
+      const release = await gate.acquire(isSharedToolCall(tool, args), ctx.signal);
       try {
         return await tool.execute(args, ctx);
       } finally {

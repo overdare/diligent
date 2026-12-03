@@ -108,6 +108,14 @@ turn, or disconnecting that client closes the PTY. This mode requires a supporti
 It works in `tools.codeMode: "only"` through a direct `bash` call, not through `exec` or a background call.
 `tty: true` without `interactive: true` is not private. Never send a credential via `bash_wait` or a chat question.
 
+### Language servers
+
+The `lsp` built-in queries language servers for definitions, references, hover, symbols, diagnostics, and renames, and
+`edit`, `multi_edit`, `write`, and `apply_patch` append errors a language server reports on the lines they changed.
+Disable the tool alone with `"tools": { "builtin": { "lsp": false } }`, or the whole integration (tool and post-edit
+diagnostics) with `"lsp": { "enabled": false }`. Language servers are configured under `lsp`, not `tools`; see
+`docs/guide/lsp.md`.
+
 ## Bundled product tools
 
 Product variants can register first-party bundled tool providers in-process.
