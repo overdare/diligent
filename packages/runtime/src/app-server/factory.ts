@@ -283,7 +283,10 @@ async function buildRuntimeAgentTools(
     });
   }
   // `filteredTools` stays the direct list: children inherit it and apply code mode to their own copy.
-  const toolSearchMode = runtimeConfig.diligent.tools?.toolSearch ?? "off";
+  let toolSearchMode = runtimeConfig.diligent.tools?.toolSearch;
+  if (!toolSearchMode) {
+    toolSearchMode = args.toolSearchPolicy ? "client" : "off";
+  }
   let searchReadyTools = filteredTools;
   if (
     toolSearchMode === "client" &&

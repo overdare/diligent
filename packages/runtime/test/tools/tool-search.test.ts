@@ -149,6 +149,51 @@ describe("BM25 and client tool search", () => {
     expect(withCodeMode.some((t) => t.name === CLIENT_TOOL_SEARCH_NAME)).toBe(true);
   });
 
+  test("applyCodeMode with codeMode 'on' keeps tool_search eager/direct and isolates deferred tools", () => {
+    const coreTool = makeTool("read", "Read local file");
+    const vfxTool = makeTool("studiorpc_vfx_recipe_upsert", "Create or update VFXRecipe particle effects", [
+      "parentGuid",
+      "BaseLayer",
+    ]);
+    const playTool = makeTool("studiorpc_game_play", "Start PIE playtest simulation");
+    const assembled = applyToolSearch([coreTool, vfxTool, playTool], {
+      mode: "client",
+      coreTools: new Set(["read"]),
+      groups: [
+        {
+          id: "playtest",
+          label: "Playtest",
+          description: "Run PIE",
+          tools: ["studiorpc_game_play"],
+        },
+        {
+          id: "vfx",
+          label: "VFX",
+          description: "VFXRecipe effects",
+          tools: ["studiorpc_vfx_recipe_upsert"],
+        },
+      ],
+    });
+
+    const withCodeModeOn = applyCodeMode(assembled, {
+      codeMode: "on",
+      session: new CodeModeSession(),
+    });
+    const execTool = withCodeModeOn.find((t) => t.name === "exec");
+    const searchTool = withCodeModeOn.find((t) => t.name === CLIENT_TOOL_SEARCH_NAME);
+    const deferredVfx = withCodeModeOn.find((t) => t.name === "studiorpc_vfx_recipe_upsert");
+    const deferredPlay = withCodeModeOn.find((t) => t.name === "studiorpc_game_play");
+
+    expect(execTool).toBeDefined();
+    expect(execTool?.description).not.toContain("studiorpc_vfx_recipe_upsert");
+    expect(execTool?.description).not.toContain("studiorpc_game_play");
+    expect(searchTool).toBeDefined();
+    expect(searchTool?.exposure).not.toBe("deferred");
+    expect(searchTool?.modelExposure?.kind).toBe("client_tool_search");
+    expect(deferredVfx?.exposure).toBe("deferred");
+    expect(deferredPlay?.exposure).toBe("deferred");
+  });
+
   test("supportsClientToolSearch identifies OpenAI/ChatGPT providers only", () => {
     expect(supportsClientToolSearch("chatgpt")).toBe(true);
     expect(supportsClientToolSearch("openai")).toBe(true);

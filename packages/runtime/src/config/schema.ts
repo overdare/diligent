@@ -268,7 +268,8 @@ export const DiligentConfigSchema = z
         // Code mode: `on` adds the JavaScript `exec`/`exec_wait` tools beside direct tools; `only` hides
         // nested-callable tools behind `exec` (see docs/guide/code-mode.md). Default `on`.
         codeMode: z.enum(["off", "on", "only"]).optional(),
-        // Tool search: `client` defers non-core tools behind OpenAI/ChatGPT client-executed `tool_search`. Default `off`.
+        // Tool search: `client` defers non-core tools behind OpenAI/ChatGPT client-executed `tool_search`.
+        // Defaults to `client` when a toolSearchPolicy is configured, `off` otherwise.
         toolSearch: z.enum(["off", "client"]).optional(),
       })
       .optional(),
