@@ -150,6 +150,7 @@ function toToolCallExecution(
     toolName: toolCall.name,
     output: result.output,
     outputImages: result.outputImages,
+    ...(result.loadedTools !== undefined ? { loadedTools: result.loadedTools } : {}),
     isError: !!result.metadata?.error,
     timestamp: Date.now(),
     render: result.render,

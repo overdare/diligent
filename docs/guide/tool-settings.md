@@ -124,6 +124,25 @@ External user-installed plugins are still supported. Supersession only applies t
 
 Provider-native model exposure is intentionally unavailable to external plugin SDK v1 tools. External plugins always advertise locally executable function tools, even if a JavaScript object includes an unknown `modelExposure` property. Adding third-party provider-native capabilities requires a versioned plugin API with validation and user-consent semantics.
 
+## Client-side tool search
+
+`tools.toolSearch` controls whether specialized non-core tools are omitted from initial model schemas and loaded on demand through a single client-executed `tool_search` tool for OpenAI and ChatGPT Responses providers:
+
+- `"client"`: sends only core tools plus `tool_search` upfront, and keeps matching deferred tool schemas ready to load via BM25 or exact group lookups when `tool_search` is called
+- `"off"`: advertises all enabled tools eagerly on turn 1
+
+When a host configures `toolSearchPolicy` on `createAppServerConfig`, `tools.toolSearch` defaults to `"client"`; otherwise it defaults to `"off"`. Users can explicitly opt out in `.diligent/config.jsonc`:
+
+```jsonc
+{
+  "tools": {
+    "toolSearch": "off"
+  }
+}
+```
+
+When combined with `tools.codeMode`, deferred tools stay excluded from the `exec` nested tool catalog until loaded, while `tool_search` remains directly callable by the model.
+
 ## Plugin packages
 
 Assume Diligent itself is already a built binary that you run inside your project.

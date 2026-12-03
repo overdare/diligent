@@ -16,6 +16,7 @@ export {
 export type {
   Tool,
   ToolContext,
+  ToolExposure,
   ToolRegistry,
   ToolResult,
   ToolRunScope,

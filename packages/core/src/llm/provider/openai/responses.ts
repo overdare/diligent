@@ -2,11 +2,13 @@
 import type { ResponseInputItem, ResponseInputMessageContentList } from "openai/resources/responses/responses";
 import type { Message, StopReason, Usage } from "../../../types";
 import { type LocalImageLoader, materializeUserContentBlocks } from "../../image-io";
-import type {
-  FunctionToolDefinition,
-  ProviderBuiltinToolDefinition,
-  ThinkingEffort,
-  ToolDefinition,
+import {
+  CLIENT_TOOL_SEARCH_NAME,
+  type ClientToolSearchDefinition,
+  type FunctionToolDefinition,
+  type ProviderBuiltinToolDefinition,
+  type ThinkingEffort,
+  type ToolDefinition,
 } from "../../types";
 import { openAICompactionStateToInputItems } from "./compaction-state";
 import { normalizeResponsesToolSchema } from "./tool-schema";
@@ -21,7 +23,7 @@ export async function convertMessages(
   provider?: "openai" | "chatgpt",
 ): Promise<ResponseInputItem[]> {
   const result: ResponseInputItem[] = [];
-  const pendingCalls = new Map<string, number>();
+  const pendingCalls = new Map<string, { idx: number; kind: "function" | "tool_search" }>();
 
   for (const msg of messages) {
     if (msg.role === "user") {
@@ -45,16 +47,35 @@ export async function convertMessages(
       }
     } else if (msg.role === "assistant") {
       for (const item of assistantMessageToResponseItems(msg, provider)) {
-        if (item.type === "function_call") pendingCalls.set(item.call_id, result.length);
+        const itemRecord = item as unknown as { type?: unknown; call_id?: unknown };
+        if (
+          (itemRecord.type === "function_call" || itemRecord.type === "tool_search_call") &&
+          typeof itemRecord.call_id === "string"
+        ) {
+          pendingCalls.set(itemRecord.call_id, {
+            idx: result.length,
+            kind: itemRecord.type === "tool_search_call" ? "tool_search" : "function",
+          });
+        }
         result.push(item);
       }
     } else if (msg.role === "tool_result") {
       pendingCalls.delete(msg.toolCallId);
-      result.push({
-        type: "function_call_output",
-        call_id: msg.toolCallId,
-        output: msg.output,
-      });
+      if (msg.loadedTools !== undefined || msg.toolName === CLIENT_TOOL_SEARCH_NAME) {
+        result.push({
+          type: "tool_search_output",
+          call_id: msg.toolCallId,
+          status: msg.isError ? "failed" : "completed",
+          execution: "client",
+          tools: (msg.loadedTools ?? []).map((t) => buildFunctionTool(t)),
+        } as unknown as ResponseInputItem);
+      } else {
+        result.push({
+          type: "function_call_output",
+          call_id: msg.toolCallId,
+          output: msg.output,
+        });
+      }
       // OpenAI's function_call_output is text-only; attach any image content
       // as a follow-up user message so the model can actually see it.
       if (msg.outputImages && msg.outputImages.length > 0) {
@@ -70,10 +91,25 @@ export async function convertMessages(
 
   if (pendingCalls.size > 0) {
     const injections = Array.from(pendingCalls.entries())
-      .map(([callId, idx]) => ({
-        idx: idx + 1,
-        item: { type: "function_call_output" as const, call_id: callId, output: "(interrupted)" },
-      }))
+      .map(([callId, entry]) => {
+        let item: ResponseInputItem;
+        if (entry.kind === "tool_search") {
+          item = {
+            type: "tool_search_output",
+            call_id: callId,
+            status: "failed",
+            execution: "client",
+            tools: [],
+          } as unknown as ResponseInputItem;
+        } else {
+          item = {
+            type: "function_call_output" as const,
+            call_id: callId,
+            output: "(interrupted)",
+          } as ResponseInputItem;
+        }
+        return { idx: entry.idx + 1, item };
+      })
       .sort((a, b) => b.idx - a.idx);
     for (const { idx, item } of injections) {
       result.splice(idx, 0, item);
@@ -103,12 +139,21 @@ export function assistantMessageToResponseItems(
     } else if (block.type === "text") {
       items.push({ role: "assistant", content: block.text });
     } else if (block.type === "tool_call") {
-      items.push({
-        type: "function_call",
-        call_id: block.id,
-        name: block.name,
-        arguments: JSON.stringify(block.input),
-      });
+      if (block.name === CLIENT_TOOL_SEARCH_NAME) {
+        items.push({
+          type: "tool_search_call",
+          call_id: block.id,
+          execution: "client",
+          arguments: block.input,
+        } as unknown as ResponseInputItem);
+      } else {
+        items.push({
+          type: "function_call",
+          call_id: block.id,
+          name: block.name,
+          arguments: JSON.stringify(block.input),
+        });
+      }
     }
   }
   return items;
@@ -220,7 +265,14 @@ type OpenAIWebSearchTool = {
   };
 };
 
-export type OpenAIResponsesTool = OpenAIFunctionTool | OpenAIWebSearchTool;
+type OpenAIClientToolSearchTool = {
+  type: "tool_search";
+  execution: "client";
+  description: string;
+  parameters: Record<string, unknown>;
+};
+
+export type OpenAIResponsesTool = OpenAIFunctionTool | OpenAIWebSearchTool | OpenAIClientToolSearchTool;
 
 function mapContextSize(maxContentTokens?: number): OpenAIWebSearchTool["search_context_size"] {
   if (maxContentTokens === undefined) return undefined;
@@ -260,26 +312,39 @@ function mergeWebSearchTools(tools: ProviderBuiltinToolDefinition[]): OpenAIWebS
   };
 }
 
+function buildFunctionTool(t: FunctionToolDefinition, strict?: boolean): OpenAIFunctionTool {
+  return {
+    type: "function",
+    name: t.name,
+    description: t.description,
+    parameters: normalizeResponsesToolSchema(t.inputSchema),
+    ...(strict !== undefined && { strict }),
+  };
+}
+
+function buildClientToolSearchTool(tool: ClientToolSearchDefinition): OpenAIClientToolSearchTool {
+  return {
+    type: "tool_search",
+    execution: "client",
+    description: tool.description,
+    parameters: normalizeResponsesToolSchema(tool.parameters),
+  };
+}
+
 export function buildTools(tools: ToolDefinition[], strict?: boolean): OpenAIResponsesTool[] {
-  const functionTools: OpenAIFunctionTool[] = tools.flatMap((tool) => {
-    if (tool.kind !== "function") return [];
-    const t: FunctionToolDefinition = tool;
-    return [
-      {
-        type: "function" as const,
-        name: t.name,
-        description: t.description,
-        parameters: normalizeResponsesToolSchema(t.inputSchema),
-        ...(strict !== undefined && { strict }),
-      },
-    ];
-  });
+  const functionTools: OpenAIFunctionTool[] = tools.flatMap((tool) =>
+    tool.kind === "function" ? [buildFunctionTool(tool, strict)] : [],
+  );
+
+  const clientToolSearchTools: OpenAIClientToolSearchTool[] = tools.flatMap((tool) =>
+    tool.kind === "client_tool_search" ? [buildClientToolSearchTool(tool)] : [],
+  );
 
   const webTool = mergeWebSearchTools(
     tools.filter((tool): tool is ProviderBuiltinToolDefinition => tool.kind === "provider_builtin"),
   );
 
-  return webTool ? [...functionTools, webTool] : functionTools;
+  return [...functionTools, ...clientToolSearchTools, ...(webTool ? [webTool] : [])];
 }
 
 export async function buildResponsesRequestBody(input: {
