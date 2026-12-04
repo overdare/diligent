@@ -57,8 +57,9 @@ describe("BM25 and client tool search", () => {
       },
     ]);
 
-    const alertMatches = index.search("monitoring AlertRule threshold", 5);
-    expect(alertMatches[0]?.id).toBe("metric_alert_upsert");
+    for (const query of ["monitoring AlertRule threshold", "alert rule", "alertRule"]) {
+      expect(index.search(query, 5)[0]?.id).toBe("metric_alert_upsert");
+    }
 
     const exact = index.search("firewall_rule_update", 5);
     expect(exact[0]?.id).toBe("firewall_rule_update");
