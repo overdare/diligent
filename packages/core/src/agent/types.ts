@@ -101,6 +101,7 @@ export type CoreAgentEvent =
       tokensAfter: number;
       summary: string;
       compactionSummary?: Record<string, unknown>;
+      preservedToolSearchCallId?: string;
     };
 
 export type AgentListener = (event: CoreAgentEvent) => void;

@@ -30,7 +30,7 @@ export {
 
 export const DEFAULT_TOOL_SEARCH_LIMIT = 5;
 export const MAX_TOOL_SEARCH_LIMIT = 12;
-const MAX_SEARCH_RESULT_BYTES = 32 * 1024;
+const TARGET_PAGE_BYTES = 32 * 1024;
 const DEFAULT_MAX_DIRECTORY_BYTES = 8_192;
 
 const ToolSearchParams = z.object({
@@ -238,22 +238,17 @@ export function applyToolSearch(
         return { output, loadedTools: [] };
       }
 
-      const candidates = matches.slice(0, clampedLimit).map((entry) => toFunctionToolDefinition(entry.tool));
-      const count = countFittingToolSearchResults(candidates, {
-        callId: ctx.toolCallId,
-        offset,
-        provider,
-        hasMore: matches.length > candidates.length,
-        maxBytes: MAX_SEARCH_RESULT_BYTES,
-      });
-      if (count === 0) {
-        return {
-          output: `Cannot load "${displaySearchTerm(candidates[0]!.name)}" within the ${MAX_SEARCH_RESULT_BYTES}-byte search result budget on this page.`,
-          loadedTools: [],
-          metadata: { reason: "result_too_large", ...(matches.length > 1 && { nextOffset: offset + 1 }) },
-        };
+      const loadedTools = matches.slice(0, clampedLimit).map((entry) => toFunctionToolDefinition(entry.tool));
+      if (loadedTools.length > 1) {
+        const fitting = countFittingToolSearchResults(loadedTools, {
+          callId: ctx.toolCallId,
+          offset,
+          provider,
+          hasMore: matches.length > loadedTools.length,
+          maxBytes: TARGET_PAGE_BYTES,
+        });
+        loadedTools.splice(Math.max(1, fitting));
       }
-      const loadedTools = candidates.slice(0, count);
       return {
         output: `Loaded ${loadedTools.length} tool(s): ${loadedTools.map((t) => t.name).join(", ")}`,
         loadedTools,

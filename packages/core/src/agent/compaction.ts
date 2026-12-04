@@ -149,14 +149,40 @@ function estimateEffectiveContextTokens(
   return estimateTokens(messages, provider) + estimateCompactionSummaryTokens(compactionSummary);
 }
 
+function findUnconsumedDiscovery(
+  messages: Message[],
+  provider: ProviderName,
+): { index: number; toolCallId: string } | undefined {
+  if (provider !== "openai" && provider !== "chatgpt") return undefined;
+  for (let index = messages.length - 1; index >= 0; index--) {
+    const message = messages[index];
+    if (message.role !== "assistant") continue;
+    const calls = new Set(message.content.flatMap((block) => (block.type === "tool_call" ? [block.id] : [])));
+    const discovery = messages
+      .slice(index + 1)
+      .find(
+        (result) =>
+          result.role === "tool_result" &&
+          calls.has(result.toolCallId) &&
+          !result.isError &&
+          result.loadedTools?.length,
+      );
+    if (discovery?.role === "tool_result") return { index, toolCallId: discovery.toolCallId };
+    return undefined;
+  }
+  return undefined;
+}
+
 /**
  * Run compaction unconditionally: selects messages, calls LLM compact, applies summary prefix,
  * and emits compaction_start/end events. Returns the compacted message array — does not mutate in-place.
  */
 export async function runCompaction(input: RunCompactionInput): Promise<RunCompactionResult> {
-  const messagesToSummarize = stripOutputImagesForSummarization(input.messages);
-  const preservedMessages = input.preservedMessages ?? [];
-  const originalMessages = [...input.messages, ...preservedMessages];
+  const discovery = findUnconsumedDiscovery(input.messages, input.model.provider);
+  const originalMessages = [...input.messages, ...(input.preservedMessages ?? [])];
+  const compactableMessages = discovery ? input.messages.slice(0, discovery.index) : input.messages;
+  const messagesToSummarize = stripOutputImagesForSummarization(compactableMessages);
+  const preservedMessages = originalMessages.slice(compactableMessages.length);
   const candidateEstimate =
     estimateTokens(messagesToSummarize, input.model.provider) +
     (input.llmCompactionFn ? estimateCompactionSummaryTokens(input.compactionSummary) : 0);
@@ -166,7 +192,7 @@ export async function runCompaction(input: RunCompactionInput): Promise<RunCompa
   // ChatGPT. Gating solely on the estimate lets a context-full session fall below
   // COMPACTION_MIN_INPUT_TOKENS and silently no-op even though the usage-based trigger already fired
   // (QA-10459: a 115%-full ChatGPT session never compacted).
-  const candidateUsageTokens = getLastAssistantContextWindowUsage(input.messages, input.model.provider);
+  const candidateUsageTokens = getLastAssistantContextWindowUsage(compactableMessages, input.model.provider);
   const candidateTokens =
     candidateUsageTokens !== undefined ? Math.max(candidateUsageTokens, candidateEstimate) : candidateEstimate;
   // tokensBefore must be usage-aware for the same reason: the shrink gate below compares the
@@ -192,6 +218,16 @@ export async function runCompaction(input: RunCompactionInput): Promise<RunCompa
       tokensBefore,
       tokensAfter: tokensBefore,
       rejectionReason: "below_minimum",
+    };
+  }
+  if (compactableMessages.length === 0 && input.compactionSummary === undefined) {
+    return {
+      compacted: false,
+      summary: "",
+      messages: originalMessages,
+      tokensBefore,
+      tokensAfter: tokensBefore,
+      rejectionReason: "not_shrinking",
     };
   }
 
@@ -245,6 +281,7 @@ export async function runCompaction(input: RunCompactionInput): Promise<RunCompa
     tokensAfter: tokensAfterCandidate,
     summary,
     compactionSummary: result.compactionSummary,
+    ...(discovery ? { preservedToolSearchCallId: discovery.toolCallId } : {}),
   });
   return {
     compacted: true,
