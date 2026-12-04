@@ -25,9 +25,9 @@ function resolveLocalReference(schema: ObjectJsonSchema, reference: unknown): un
   return target;
 }
 
-export function extractNestedParameterNames(schema: ObjectJsonSchema, rootParameterNames: readonly string[]): string[] {
-  const rootNames = new Set(rootParameterNames);
+export function extractSearchableSchemaText(schema: ObjectJsonSchema) {
   const names = new Set<string>();
+  const descriptions: string[] = [];
   const visited = new Set<object>();
   const pending: unknown[] = [schema];
 
@@ -35,6 +35,7 @@ export function extractNestedParameterNames(schema: ObjectJsonSchema, rootParame
     const node = pending.pop();
     if (!isSchema(node) || visited.has(node)) continue;
     visited.add(node);
+    if (typeof node.description === "string") descriptions.push(node.description);
     pending.push(resolveLocalReference(schema, node.$ref));
 
     for (const key of ["allOf", "anyOf", "oneOf"]) {
@@ -48,7 +49,7 @@ export function extractNestedParameterNames(schema: ObjectJsonSchema, rootParame
     if (types === undefined || types === "object" || (Array.isArray(types) && types.includes("object"))) {
       if (isSchema(node.properties)) {
         for (const [name, child] of Object.entries(node.properties)) {
-          if (!rootNames.has(name)) names.add(name);
+          names.add(name);
           pending.push(child);
         }
       }
@@ -69,5 +70,5 @@ export function extractNestedParameterNames(schema: ObjectJsonSchema, rootParame
       pending.push(node.additionalItems, node.contains, node.unevaluatedItems);
     }
   }
-  return [...names];
+  return { names: [...names], descriptions };
 }

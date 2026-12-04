@@ -17,7 +17,6 @@ export interface ToolSearchPolicy {
   mode: ToolSearchMode;
   /** Tools always advertised upfront (`eager`). Provider-builtin tools stay eager automatically. */
   coreTools: ReadonlySet<string>;
-  /** Semantic domain groups used in the `tool_search` directory and exact-group lookups. */
   groups: readonly ToolSearchGroup[];
   /** Optional description byte cap for the compact deferred directory advertised in `tool_search`. */
   maxDirectoryBytes?: number;
