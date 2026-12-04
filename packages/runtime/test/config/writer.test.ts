@@ -3,6 +3,7 @@
 import { afterEach, describe, expect, it } from "bun:test";
 import { mkdtemp, rm } from "node:fs/promises";
 import { join } from "node:path";
+import { parse as parseJsonc } from "jsonc-parser";
 
 import {
   applyToolConfigPatch,
@@ -181,6 +182,7 @@ describe("writeProjectToolsConfig", () => {
     }
   },
   "tools": {
+    "toolSearch": "off",
     "builtin": {
       "bash": false
     }
@@ -198,6 +200,7 @@ describe("writeProjectToolsConfig", () => {
 
     const text = await Bun.file(configPath).text();
     expect(text).toContain("// keep provider comment");
+    expect(parseJsonc(text).tools.toolSearch).toBe("off");
     expect(text).toContain('"provider"');
     expect(text).toContain('"apiKey": "secret"');
     expect(text).toContain('"web_action": false');
@@ -286,6 +289,7 @@ describe("writeGlobalToolsConfig", () => {
     process.env.HOME = cwd;
 
     try {
+      await Bun.write(getGlobalConfigPath(), JSON.stringify({ tools: { toolSearch: "client" } }));
       const result = await writeGlobalToolsConfig({
         web_action: false,
         plugins: [{ package: "@acme/diligent-tools", tools: { jira_comment: false } }],
@@ -293,6 +297,7 @@ describe("writeGlobalToolsConfig", () => {
 
       const configPath = getGlobalConfigPath();
       const text = await Bun.file(configPath).text();
+      expect(parseJsonc(text).tools.toolSearch).toBe("client");
       expect(result.configPath).toBe(configPath);
       expect(text).toContain('"tools"');
       expect(text).toContain('"web_action": false');
