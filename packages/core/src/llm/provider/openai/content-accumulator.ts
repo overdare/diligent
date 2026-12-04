@@ -1,5 +1,5 @@
 // @summary Shared OpenAI-family content buffering and exactly-once assistant-message finalization
-import type { AssistantMessage, ContentBlock, StopReason, ThinkingBlock, Usage } from "../../../types";
+import type { AssistantMessage, ContentBlock, StopReason, ThinkingBlock, ToolCallBlock, Usage } from "../../../types";
 import type { ModelRef, ProviderEvent } from "../../types";
 
 type ToolBuffer = {
@@ -20,6 +20,7 @@ export interface CompleteToolCallOptions {
   id?: string;
   name?: string;
   arguments?: string;
+  responsesItemType?: ToolCallBlock["responsesItemType"];
   parseArguments: (argumentsText: string) => Record<string, unknown>;
 }
 
@@ -143,7 +144,13 @@ export class OpenAIContentAccumulator {
     const argumentsText = options.arguments ?? buffer?.arguments ?? "";
     const input = options.parseArguments(argumentsText);
     this.toolBuffers.delete(key);
-    this.contentBlocks.push({ type: "tool_call", id, name, input });
+    this.contentBlocks.push({
+      type: "tool_call",
+      id,
+      name,
+      input,
+      ...(options.responsesItemType && { responsesItemType: options.responsesItemType }),
+    });
     return [{ type: "tool_call_end", id, name, input }];
   }
 

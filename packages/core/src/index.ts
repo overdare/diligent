@@ -39,6 +39,7 @@ export {
 export type { OpenAIOAuthTokens } from "./auth/index";
 export { EventStream } from "./event-stream";
 export type {
+  ClientToolSearchDefinition,
   FunctionToolDefinition,
   Model,
   ModelCard,
@@ -66,6 +67,7 @@ export type {
 } from "./llm/index";
 export {
   AmbiguousModelError,
+  CLIENT_TOOL_SEARCH_NAME,
   classifyGeminiError,
   classifyVertexError,
   createAnthropicNativeCompaction,
@@ -111,6 +113,7 @@ export {
 export type {
   Tool,
   ToolContext,
+  ToolExposure,
   ToolRegistry,
   ToolResult,
 } from "./tool/index";

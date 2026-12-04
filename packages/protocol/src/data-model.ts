@@ -1,6 +1,6 @@
 // @summary Zod schemas for Diligent protocol domain models and event payloads
 import { z } from "zod";
-import { ContentBlockSchema, ImageBlockSchema, LocalImageBlockSchema } from "./content-blocks";
+import { ContentBlockSchema, ImageBlockSchema, LocalImageBlockSchema, ResponsesCallTypeSchema } from "./content-blocks";
 import { ToolRenderPayloadSchema } from "./tool-render";
 
 // Re-export content block and tool render types from focused sub-files.
@@ -142,6 +142,7 @@ export const ToolResultMessageSchema = z.object({
   role: z.literal("tool_result"),
   toolCallId: z.string(),
   toolName: z.string(),
+  responsesItemType: ResponsesCallTypeSchema.optional(),
   output: z.string(),
   outputImages: z.array(ImageBlockSchema).optional(),
   isError: z.boolean(),

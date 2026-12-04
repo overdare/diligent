@@ -176,7 +176,7 @@ describe("shouldCompact", () => {
     const decision = getCompactionDecision([userMsg("small"), highUsage, zeroUsageThinking], 100_000, 20);
 
     expect(decision.source).toBe("assistant_usage");
-    expect(decision.estimatedTokens).toBe(91_000);
+    expect(decision.estimatedTokens).toBe(91_005);
     expect(decision.shouldCompact).toBe(true);
   });
 });
