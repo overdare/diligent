@@ -1,6 +1,8 @@
 // @summary Token estimation utility — chars/4 heuristic (D038, matches pi-agent)
 
 import type { Message } from "../types";
+import { estimateToolSearchResultChars } from "./tool-search-output";
+import { CLIENT_TOOL_SEARCH_NAME, type ProviderName } from "./types";
 
 const CHARS_PER_TOKEN = 4;
 
@@ -15,7 +17,7 @@ const IMAGE_TOKEN_ESTIMATE = 1500;
  * Estimate token count from message content.
  * Text uses the chars/4 heuristic (D038 — matches pi-agent); images use a bounded per-image estimate.
  */
-export function estimateTokens(messages: Message[]): number {
+export function estimateTokens(messages: Message[], provider?: ProviderName): number {
   let chars = 0;
   let imageTokens = 0;
   for (const msg of messages) {
@@ -37,7 +39,14 @@ export function estimateTokens(messages: Message[]): number {
         else if (block.type === "tool_call") chars += JSON.stringify(block.input).length + block.name.length;
       }
     } else if (msg.role === "tool_result") {
-      chars += msg.output.length;
+      if (
+        (provider === undefined || provider === "openai" || provider === "chatgpt") &&
+        (msg.toolName === CLIENT_TOOL_SEARCH_NAME || msg.loadedTools !== undefined)
+      ) {
+        chars += estimateToolSearchResultChars(msg, provider);
+      } else {
+        chars += msg.output.length;
+      }
       imageTokens += (msg.outputImages?.length ?? 0) * IMAGE_TOKEN_ESTIMATE;
     }
   }

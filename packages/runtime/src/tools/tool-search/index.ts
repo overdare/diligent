@@ -1,6 +1,10 @@
 // @summary Deep module facade applying client-executed tool_search with lazy BM25 discovery
 
-import { CLIENT_TOOL_SEARCH_NAME, type FunctionToolDefinition } from "@diligent/core/provider-contract";
+import {
+  CLIENT_TOOL_SEARCH_NAME,
+  countFittingToolSearchResults,
+  type FunctionToolDefinition,
+} from "@diligent/core/provider-contract";
 import { type ObjectJsonSchema, type Tool, type ToolResult, toToolInputSchema } from "@diligent/core/tool-contract";
 import { z } from "zod";
 import { type Bm25Document, type Bm25Index, createBm25Index } from "./bm25";
@@ -26,6 +30,7 @@ export {
 
 export const DEFAULT_TOOL_SEARCH_LIMIT = 5;
 export const MAX_TOOL_SEARCH_LIMIT = 12;
+const MAX_SEARCH_RESULT_BYTES = 32 * 1024;
 const DEFAULT_MAX_DIRECTORY_BYTES = 8_192;
 
 const ToolSearchParams = z.object({
@@ -50,6 +55,11 @@ function toFunctionToolDefinition(tool: Tool): FunctionToolDefinition {
     description: tool.description,
     inputSchema: toToolInputSchema(tool),
   };
+}
+
+function displaySearchTerm(term: string): string {
+  if (term.length <= 128) return term;
+  return `${term.slice(0, 128)}…`;
 }
 
 function extractParameterNames(schema: ObjectJsonSchema): string[] {
@@ -168,7 +178,11 @@ function buildLazyBm25Searcher(deferred: readonly ClassifiedToolEntry[], groups:
  * and immutable clones of deferred tools tagged with `exposure: "deferred"` so the loop keeps them
  * executable in the local registry while omitting them from initial model advertisement.
  */
-export function applyToolSearch(tools: readonly Tool[], policy: ToolSearchPolicy): Tool[] {
+export function applyToolSearch(
+  tools: readonly Tool[],
+  policy: ToolSearchPolicy,
+  provider: "openai" | "chatgpt" = "openai",
+): Tool[] {
   if (policy.mode === "off") return [...tools];
   if (tools.some((tool) => tool.name === CLIENT_TOOL_SEARCH_NAME)) return [...tools];
 
@@ -196,7 +210,7 @@ export function applyToolSearch(tools: readonly Tool[], policy: ToolSearchPolicy
       description,
       parameters: parametersSchema,
     },
-    async execute(args): Promise<ToolResult> {
+    async execute(args, ctx): Promise<ToolResult> {
       const query = args.query?.trim() ?? "";
       const group = args.group?.trim();
       if (!query && !group) {
@@ -212,19 +226,34 @@ export function applyToolSearch(tools: readonly Tool[], policy: ToolSearchPolicy
       const matches = search(query, group, offset, clampedLimit + 1);
       if (!matches) {
         return {
-          output: `Unknown deferred group "${group}". Use a group id from the tool_search description.`,
+          output: `Unknown deferred group "${displaySearchTerm(group ?? "")}". Use a group id from the tool_search description.`,
           loadedTools: [],
           metadata: { error: true },
         };
       }
-      const loadedTools = matches.slice(0, clampedLimit).map((entry) => toFunctionToolDefinition(entry.tool));
 
-      if (loadedTools.length === 0) {
-        let output = `No deferred tools matched "${query}". Retry with keywords or a group id from the tool_search description.`;
+      if (matches.length === 0) {
+        let output = `No deferred tools matched "${displaySearchTerm(query)}". Retry with keywords or a group id from the tool_search description.`;
         if (offset > 0) output = `No tools on this page at offset ${offset}. Retry from offset 0.`;
         return { output, loadedTools: [] };
       }
 
+      const candidates = matches.slice(0, clampedLimit).map((entry) => toFunctionToolDefinition(entry.tool));
+      const count = countFittingToolSearchResults(candidates, {
+        callId: ctx.toolCallId,
+        offset,
+        provider,
+        hasMore: matches.length > candidates.length,
+        maxBytes: MAX_SEARCH_RESULT_BYTES,
+      });
+      if (count === 0) {
+        return {
+          output: `Cannot load "${displaySearchTerm(candidates[0]!.name)}" within the ${MAX_SEARCH_RESULT_BYTES}-byte search result budget on this page.`,
+          loadedTools: [],
+          metadata: { reason: "result_too_large", ...(matches.length > 1 && { nextOffset: offset + 1 }) },
+        };
+      }
+      const loadedTools = candidates.slice(0, count);
       return {
         output: `Loaded ${loadedTools.length} tool(s): ${loadedTools.map((t) => t.name).join(", ")}`,
         loadedTools,

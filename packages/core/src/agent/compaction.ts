@@ -3,7 +3,7 @@
 import { COMPACTION_MIN_INPUT_TOKENS, compact as llmCompact } from "../llm/compaction";
 import type { NativeCompactFn } from "../llm/provider/native-compaction";
 import { estimateTokens } from "../llm/tokens";
-import type { Model, StreamFunction, SystemSection } from "../llm/types";
+import type { Model, ProviderName, StreamFunction, SystemSection } from "../llm/types";
 import type { AssistantMessage, Message } from "../types";
 import type { AgentStream, CompactionConfig } from "./types";
 
@@ -40,12 +40,12 @@ function getAssistantContextWindowUsage(message: AssistantMessage | undefined): 
   return Number.isFinite(total) && total > 0 ? total : undefined;
 }
 
-function getLastAssistantContextWindowUsage(messages: Message[]): number | undefined {
+function getLastAssistantContextWindowUsage(messages: Message[], provider?: ProviderName): number | undefined {
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i];
     if (message?.role !== "assistant") continue;
     const usage = getAssistantContextWindowUsage(message);
-    if (usage !== undefined) return usage;
+    if (usage !== undefined) return usage + estimateTokens(messages.slice(i + 1), provider);
   }
   return undefined;
 }
@@ -54,9 +54,11 @@ export function getCompactionDecision(
   allMessages: Message[],
   contextWindow: number,
   reservePercent: number,
+  provider?: ProviderName,
 ): CompactionDecision {
-  const assistantUsageTokens = getLastAssistantContextWindowUsage(allMessages);
-  const messageEstimatedTokens = estimateTokens(allMessages);
+  const estimateProvider = provider ?? allMessages.findLast((message) => message.role === "assistant")?.model.provider;
+  const assistantUsageTokens = getLastAssistantContextWindowUsage(allMessages, estimateProvider);
+  const messageEstimatedTokens = estimateTokens(allMessages, estimateProvider);
   let estimatedTokens: number;
   if (assistantUsageTokens !== undefined) {
     estimatedTokens = Math.max(assistantUsageTokens, messageEstimatedTokens);
@@ -78,8 +80,13 @@ export function getCompactionDecision(
   };
 }
 
-export function shouldCompact(allMessages: Message[], contextWindow: number, reservePercent: number): boolean {
-  return getCompactionDecision(allMessages, contextWindow, reservePercent).shouldCompact;
+export function shouldCompact(
+  allMessages: Message[],
+  contextWindow: number,
+  reservePercent: number,
+  provider?: ProviderName,
+): boolean {
+  return getCompactionDecision(allMessages, contextWindow, reservePercent, provider).shouldCompact;
 }
 
 /**
@@ -134,8 +141,12 @@ function estimateCompactionSummaryTokens(compactionSummary?: Record<string, unkn
 }
 
 // biome-ignore lint/plugin/no-tiny-function: names the effective-context token formula shared by two callers
-function estimateEffectiveContextTokens(messages: Message[], compactionSummary?: Record<string, unknown>): number {
-  return estimateTokens(messages) + estimateCompactionSummaryTokens(compactionSummary);
+function estimateEffectiveContextTokens(
+  messages: Message[],
+  compactionSummary: Record<string, unknown> | undefined,
+  provider: ProviderName,
+): number {
+  return estimateTokens(messages, provider) + estimateCompactionSummaryTokens(compactionSummary);
 }
 
 /**
@@ -147,7 +158,7 @@ export async function runCompaction(input: RunCompactionInput): Promise<RunCompa
   const preservedMessages = input.preservedMessages ?? [];
   const originalMessages = [...input.messages, ...preservedMessages];
   const candidateEstimate =
-    estimateTokens(messagesToSummarize) +
+    estimateTokens(messagesToSummarize, input.model.provider) +
     (input.llmCompactionFn ? estimateCompactionSummaryTokens(input.compactionSummary) : 0);
   // Mirror the compaction trigger (getCompactionDecision): prefer the provider-reported context
   // usage over the chars/4 estimate. estimateTokens() counts message content only — it excludes the
@@ -155,16 +166,21 @@ export async function runCompaction(input: RunCompactionInput): Promise<RunCompa
   // ChatGPT. Gating solely on the estimate lets a context-full session fall below
   // COMPACTION_MIN_INPUT_TOKENS and silently no-op even though the usage-based trigger already fired
   // (QA-10459: a 115%-full ChatGPT session never compacted).
-  const assistantUsageTokens = getLastAssistantContextWindowUsage(originalMessages);
+  const candidateUsageTokens = getLastAssistantContextWindowUsage(input.messages, input.model.provider);
   const candidateTokens =
-    assistantUsageTokens !== undefined ? Math.max(assistantUsageTokens, candidateEstimate) : candidateEstimate;
+    candidateUsageTokens !== undefined ? Math.max(candidateUsageTokens, candidateEstimate) : candidateEstimate;
   // tokensBefore must be usage-aware for the same reason: the shrink gate below compares the
   // candidate result against it, and a native compactionSummary blob can estimate (JSON/4) near the
   // conversation's own chars/4 estimate while still being far smaller than the real context the
   // provider reported. Comparing blob-estimate against estimate-only tokensBefore then rejects every
   // attempt, permanently — the QA-10459 session triggered compaction for ~120 consecutive turns
   // with zero adoptions while real usage grew to 122% of the context window.
-  const estimatedTokensBefore = estimateEffectiveContextTokens(originalMessages, input.compactionSummary);
+  const assistantUsageTokens = getLastAssistantContextWindowUsage(originalMessages, input.model.provider);
+  const estimatedTokensBefore = estimateEffectiveContextTokens(
+    originalMessages,
+    input.compactionSummary,
+    input.model.provider,
+  );
   const tokensBefore =
     assistantUsageTokens !== undefined ? Math.max(assistantUsageTokens, estimatedTokensBefore) : estimatedTokensBefore;
   if (!input.bypassMinimum && candidateTokens < COMPACTION_MIN_INPUT_TOKENS) {
@@ -209,7 +225,7 @@ export async function runCompaction(input: RunCompactionInput): Promise<RunCompa
   } else {
     messages = [{ role: "user" as const, content: summary, timestamp: Date.now() }, ...preservedMessages];
   }
-  const tokensAfterCandidate = estimateEffectiveContextTokens(messages, result.compactionSummary);
+  const tokensAfterCandidate = estimateEffectiveContextTokens(messages, result.compactionSummary, input.model.provider);
   if (tokensAfterCandidate >= tokensBefore) {
     return {
       compacted: false,

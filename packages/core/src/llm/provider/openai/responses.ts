@@ -1,63 +1,20 @@
 // @summary Responses API message conversion, tool building, and request body construction for OpenAI-format providers
-import type {
-  ResponseInputItem,
-  ResponseInputMessageContentList,
-  ResponseToolSearchOutputItemParam,
-} from "openai/resources/responses/responses";
-import type { Message, StopReason, ToolResultMessage, Usage } from "../../../types";
+import type { ResponseInputItem, ResponseInputMessageContentList } from "openai/resources/responses/responses";
+import type { Message, StopReason, Usage } from "../../../types";
 import { type LocalImageLoader, materializeUserContentBlocks } from "../../image-io";
+import { toolSearchResultItems } from "../../tool-search-output";
 import {
   CLIENT_TOOL_SEARCH_NAME,
   type ClientToolSearchDefinition,
-  type FunctionToolDefinition,
   type ProviderBuiltinToolDefinition,
   type ThinkingEffort,
   type ToolDefinition,
 } from "../../types";
 import { openAICompactionStateToInputItems } from "./compaction-state";
-import { normalizeResponsesToolSchema } from "./tool-schema";
+import { buildFunctionTool, normalizeResponsesToolSchema, type OpenAIFunctionTool } from "./tool-schema";
 
 // OpenAI vision `detail`: "low" = fixed 512px (~85 tokens), "high" = tiled, "auto" = server picks by size.
 export type OpenAIImageDetail = "auto" | "low" | "high";
-
-function toolSearchResultItems(
-  callId: string,
-  message: ToolResultMessage | undefined,
-  provider: "openai" | "chatgpt" | undefined,
-): ResponseInputItem[] {
-  // An explicit empty list is a completed search with no matches. Aborts and older
-  // transcripts can have result text but no recoverable tool definitions.
-  const loadedTools = message?.isError ? undefined : message?.loadedTools;
-  const output: ResponseToolSearchOutputItemParam = {
-    type: "tool_search_output",
-    call_id: callId,
-    execution: "client",
-    status: loadedTools !== undefined ? "completed" : "incomplete",
-    tools: (loadedTools ?? []).map((tool) => ({
-      ...buildFunctionTool(tool),
-      strict: provider === "openai" ? false : null,
-    })),
-  };
-  let guidance = "The search results are unavailable. Retry the interrupted search if you still need these tools.";
-  if (output.tools.length) {
-    const nextOffset = message?.metadata?.nextOffset;
-    if (typeof nextOffset !== "number") return [output];
-    guidance = `More tools match. To load the next page, repeat the same search with offset=${nextOffset}.`;
-  } else if (message && (loadedTools !== undefined || message.isError)) {
-    guidance = message.output;
-  }
-
-  // Responses search outputs have no text field. As with tool result images,
-  // attach diagnostic text as input, without elevating it to developer instructions.
-  return [
-    output,
-    {
-      type: "message",
-      role: "user",
-      content: [{ type: "input_text", text: `Tool search feedback: ${guidance}` }],
-    },
-  ];
-}
 
 export async function convertMessages(
   messages: Message[],
@@ -262,14 +219,6 @@ export function toResponsesLiteRequestBody(body: Record<string, unknown>): Recor
   };
 }
 
-type OpenAIFunctionTool = {
-  type: "function";
-  name: string;
-  description: string;
-  parameters: Record<string, unknown>;
-  strict?: boolean;
-};
-
 type OpenAIWebSearchTool = {
   type: "web_search";
   filters?: { allowed_domains?: string[] };
@@ -327,16 +276,6 @@ function mergeWebSearchTools(tools: ProviderBuiltinToolDefinition[]): OpenAIWebS
     ...(allowedDomains.length > 0 ? { filters: { allowed_domains: allowedDomains } } : {}),
     ...contextSizeField,
     ...(userLocation ? { user_location: userLocation } : {}),
-  };
-}
-
-function buildFunctionTool(t: FunctionToolDefinition, strict?: boolean): OpenAIFunctionTool {
-  return {
-    type: "function",
-    name: t.name,
-    description: t.description,
-    parameters: normalizeResponsesToolSchema(t.inputSchema),
-    ...(strict !== undefined && { strict }),
   };
 }
 

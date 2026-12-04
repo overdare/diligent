@@ -288,12 +288,12 @@ async function buildRuntimeAgentTools(
     toolSearchMode = args.toolSearchPolicy ? "client" : "off";
   }
   let searchReadyTools = filteredTools;
-  if (
-    toolSearchMode === "client" &&
-    args.toolSearchPolicy &&
-    supportsClientToolSearch(model.provider as ProviderName)
-  ) {
-    searchReadyTools = applyToolSearch(filteredTools, { ...args.toolSearchPolicy, mode: toolSearchMode });
+  if (toolSearchMode === "client" && args.toolSearchPolicy && supportsClientToolSearch(model.provider)) {
+    searchReadyTools = applyToolSearch(
+      filteredTools,
+      { ...args.toolSearchPolicy, mode: toolSearchMode },
+      model.provider,
+    );
   }
   const codeModeSession = existingAgent?.codeModeSession ?? new CodeModeSession({ cwd });
   const tools = applyCodeMode(searchReadyTools, {

@@ -1,6 +1,5 @@
 // @summary Tool search mode, declarative core/group policy, and pure exposure classification
 
-import type { ProviderName } from "@diligent/core/provider-contract";
 import type { Tool } from "@diligent/core/tool-contract";
 
 /** Runtime strategy for tool advertisement: `off` sends all tools eagerly; `client` defers non-core tools. */
@@ -43,7 +42,7 @@ const DEFAULT_DEFERRED_GROUP_ID = "other";
 const DEFAULT_DEFERRED_GROUP_LABEL = "Additional tools";
 
 /** Only OpenAI / ChatGPT Responses providers currently understand `{ type: "tool_search", execution: "client" }`. */
-export function supportsClientToolSearch(provider: ProviderName): boolean {
+export function supportsClientToolSearch(provider: string): provider is "openai" | "chatgpt" {
   return provider === "chatgpt" || provider === "openai";
 }
 
