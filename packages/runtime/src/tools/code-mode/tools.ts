@@ -92,8 +92,6 @@ export function applyCodeMode(tools: Tool[], options: CodeModeAssemblyOptions): 
     .map((tool) => (isYieldingBash(tool) ? restrictBash(tool, "foreground") : tool));
   const registry = new Map(nestedTools.map((tool) => [tool.name, tool]));
   const bindings = bindNestedTools(nestedTools);
-  // A yielded cell keeps running nested calls while the model issues direct calls; direct calls of the
-  // same tools take the session gate so non-parallel tools never overlap across both paths.
   const direct = eagerTools
     .filter(
       (tool) =>
@@ -109,7 +107,7 @@ export function applyCodeMode(tools: Tool[], options: CodeModeAssemblyOptions): 
         if (options.codeMode === "only") tool = restrictBash(tool, canYieldBash ? "background-or-private" : "private");
         else if (!canYieldBash) tool = restrictBash(tool, "foreground");
       }
-      return isNested(tool) ? gateDirectTool(tool, options.session.gate) : tool;
+      return tool;
     });
   const exec: Tool<typeof ExecParams> = {
     name: EXEC_TOOL_NAME,
@@ -147,7 +145,9 @@ export function applyCodeMode(tools: Tool[], options: CodeModeAssemblyOptions): 
     },
   };
 
-  return [...direct, exec, execWait, ...deferredTools];
+  return [...direct, exec, execWait, ...deferredTools].map((tool) =>
+    isNested(tool) ? gateDirectTool(tool, options.session.gate) : tool,
+  );
 }
 
 function gateDirectTool(tool: Tool, gate: ToolGate): Tool {

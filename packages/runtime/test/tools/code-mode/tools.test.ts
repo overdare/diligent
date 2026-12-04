@@ -777,35 +777,57 @@ describe("background dispatch", () => {
     expect(waited.output).toBe("Script terminated");
   });
 
-  test("direct calls of a non-parallel tool wait for the script's background call", async () => {
-    const order: string[] = [];
-    const started = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
-    const edit = makeTool("edit", async (args) => {
-      order.push(`start:${args.value}`);
-      if (args.value === "script") {
-        started.resolve();
-        await release.promise;
+  test.each([
+    ["on", "eager", false, false],
+    ["on", "deferred", false, false],
+    ["only", "deferred", false, false],
+    ["on", "deferred", true, false],
+    ["only", "deferred", true, false],
+    ["on", "deferred", false, true],
+    ["only", "deferred", false, true],
+    ["on", "deferred", true, true],
+    ["only", "deferred", true, true],
+  ] as const)(
+    "%s: %s direct calls respect the background session gate (nested parallel=%p, direct parallel=%p)",
+    async (mode, exposure, nestedParallel, directParallel) => {
+      const order: string[] = [];
+      const started = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const edit = makeTool(
+        "edit",
+        async () => {
+          order.push("script start");
+          started.resolve();
+          await release.promise;
+          order.push("script end");
+          return { output: "ok" };
+        },
+        { supportParallel: nestedParallel },
+      );
+      const directEdit = makeTool(
+        "direct_edit",
+        async () => {
+          order.push("direct");
+          return { output: "ok" };
+        },
+        { exposure, supportParallel: directParallel },
+      );
+      const { exposed, exec } = setup([edit, directEdit], mode);
+      const run = makeRun();
+      await exec.execute({ code: `yield_control();\nawait tools.edit({});` }, makeRunCtx("call-1", run));
+      await started.promise;
+      const direct = exposed.find((tool) => tool.name === directEdit.name)!.execute({}, makeCtx("call-2"));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      release.resolve();
+      await direct;
+      await run.close();
+      if (nestedParallel && directParallel) {
+        expect(order).toEqual(["script start", "direct", "script end"]);
+      } else {
+        expect(order).toEqual(["script start", "script end", "direct"]);
       }
-      order.push(`end:${args.value}`);
-      return { output: "ok" };
-    });
-    const { exposed, exec } = setup([edit], "on");
-    const directEdit = exposed.find((tool) => tool.name === "edit")!;
-    const run = makeRun();
-
-    await exec.execute({ code: `yield_control();\nawait tools.edit({ value: "script" });` }, makeRunCtx("call-1", run));
-    await started.promise;
-    const direct = directEdit.execute({ value: "direct" }, makeCtx("call-2"));
-    // A direct call that bypassed the gate would have started by its first await.
-    await Promise.resolve();
-    expect(order).toEqual(["start:script"]);
-
-    release.resolve();
-    await direct;
-    await run.close();
-    expect(order).toEqual(["start:script", "end:script", "start:direct", "end:direct"]);
-  });
+    },
+  );
 
   test("an aborted direct call stops waiting without blocking later calls", async () => {
     const started = Promise.withResolvers<void>();
