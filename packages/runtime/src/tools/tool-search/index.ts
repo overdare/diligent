@@ -28,13 +28,18 @@ export const MAX_TOOL_SEARCH_LIMIT = 12;
 const DEFAULT_MAX_DIRECTORY_BYTES = 8_192;
 
 const ToolSearchParams = z.object({
-  query: z.string().describe("Search query (keywords, tool name, or deferred group id)."),
-  limit: z
+  query: z
+    .string()
+    .optional()
+    .describe("Keywords or a tool name. Omit to browse a group, or pass a group id here for a group listing."),
+  group: z.string().trim().min(1).optional().describe("Restrict the search to this deferred group id."),
+  offset: z
     .number()
     .int()
-    .positive()
+    .nonnegative()
     .optional()
-    .describe(`Maximum number of tools to load. Defaults to ${DEFAULT_TOOL_SEARCH_LIMIT}.`),
+    .describe("Skip this many matches in the same search. Defaults to 0."),
+  limit: z.number().int().positive().optional().describe("Maximum number of tools to load on this page."),
 });
 
 function toFunctionToolDefinition(tool: Tool): FunctionToolDefinition {
@@ -100,7 +105,7 @@ export function buildDeferredDirectoryDescription(
   const directory = truncateUtf8Bytes(lines.join("\n"), maxDirectoryBytes);
 
   return [
-    "Search deferred tools by keyword, tool name, or group id and load their full JSON schemas for direct calling.",
+    "Search deferred tools by keyword or tool name. Pass a group id to browse its tools or restrict a keyword search. Use the returned offset to continue the same search.",
     "Some specialized tools are omitted from the initial tool list to keep context compact; always call `tool_search` before attempting to use any tool listed below.",
     "",
     "Deferred tool groups:",
@@ -108,9 +113,7 @@ export function buildDeferredDirectoryDescription(
   ].join("\n");
 }
 
-function buildLazyBm25Searcher(deferred: readonly ClassifiedToolEntry[]): {
-  search(query: string, limit: number): ClassifiedToolEntry[];
-} {
+function buildLazyBm25Searcher(deferred: readonly ClassifiedToolEntry[]) {
   const byName = new Map(deferred.map((entry) => [entry.tool.name, entry]));
   const byExactGroup = new Map<string, ClassifiedToolEntry[]>();
   for (const entry of deferred) {
@@ -119,38 +122,35 @@ function buildLazyBm25Searcher(deferred: readonly ClassifiedToolEntry[]): {
     byExactGroup.set(entry.groupId.toLowerCase(), list);
   }
 
-  let index: Bm25Index | undefined;
-  const ensureIndex = (): Bm25Index => {
-    if (index) return index;
-    const docs: Bm25Document[] = deferred.map((entry) => {
-      const schema = toToolInputSchema(entry.tool);
-      return {
+  for (const entries of byExactGroup.values()) {
+    entries.sort((a, b) => a.tool.name.localeCompare(b.tool.name));
+  }
+
+  const indexes = new Map<readonly ClassifiedToolEntry[], Bm25Index>();
+  return function search(query: string, group: string | undefined, offset: number, limit: number) {
+    const groupEntries = byExactGroup.get((group ?? query).toLowerCase());
+    if (group !== undefined && !groupEntries) return undefined;
+    const end = offset + limit;
+    if (groupEntries && (!query || group === undefined)) return groupEntries.slice(offset, end);
+
+    const candidates = groupEntries ?? deferred;
+    let index = indexes.get(candidates);
+    if (!index) {
+      const docs: Bm25Document[] = candidates.map((entry) => ({
         id: entry.tool.name,
         name: entry.tool.name,
         group: `${entry.groupId} ${entry.groupLabel}`,
         description: entry.tool.description,
-        parameterNames: extractParameterNames(schema),
-      };
-    });
-    index = createBm25Index(docs);
-    return index;
-  };
+        parameterNames: extractParameterNames(toToolInputSchema(entry.tool)),
+      }));
+      index = createBm25Index(docs);
+      indexes.set(candidates, index);
+    }
 
-  return {
-    search(query: string, limit: number): ClassifiedToolEntry[] {
-      const trimmed = query.trim();
-      if (!trimmed) return [];
-
-      const exactGroup = byExactGroup.get(trimmed.toLowerCase());
-      if (exactGroup && exactGroup.length > 0) {
-        return exactGroup.slice(0, limit);
-      }
-
-      const matches = ensureIndex().search(trimmed, limit);
-      return matches
-        .map((match) => byName.get(match.id))
-        .filter((entry): entry is ClassifiedToolEntry => entry !== undefined);
-    },
+    return index
+      .search(query, end)
+      .slice(offset)
+      .map((match) => byName.get(match.id)!);
   };
 }
 
@@ -174,7 +174,7 @@ export function applyToolSearch(tools: readonly Tool[], policy: ToolSearchPolicy
     policy.groups,
     policy.maxDirectoryBytes ?? DEFAULT_MAX_DIRECTORY_BYTES,
   );
-  const searcher = buildLazyBm25Searcher(classified.deferred);
+  const search = buildLazyBm25Searcher(classified.deferred);
   const parametersSchema = toToolInputSchema({ parameters: ToolSearchParams });
 
   const searchTool: Tool<typeof ToolSearchParams> = {
@@ -189,29 +189,38 @@ export function applyToolSearch(tools: readonly Tool[], policy: ToolSearchPolicy
       parameters: parametersSchema,
     },
     async execute(args): Promise<ToolResult> {
-      const query = args.query.trim();
-      if (!query) {
+      const query = args.query?.trim() ?? "";
+      const group = args.group?.trim();
+      if (!query && !group) {
         return {
-          output: "Search query must not be empty.",
+          output: "Provide a search query or a deferred group id.",
           loadedTools: [],
           metadata: { error: true },
         };
       }
       const requestedLimit = args.limit ?? defaultLimit;
       const clampedLimit = Math.max(1, Math.min(requestedLimit, maxLimit));
-      const matched = searcher.search(query, clampedLimit);
-      const loadedTools = matched.map((entry) => toFunctionToolDefinition(entry.tool));
+      const offset = args.offset ?? 0;
+      const matches = search(query, group, offset, clampedLimit + 1);
+      if (!matches) {
+        return {
+          output: `Unknown deferred group "${group}". Use a group id from the tool_search description.`,
+          loadedTools: [],
+          metadata: { error: true },
+        };
+      }
+      const loadedTools = matches.slice(0, clampedLimit).map((entry) => toFunctionToolDefinition(entry.tool));
 
       if (loadedTools.length === 0) {
-        return {
-          output: `No deferred tools matched "${query}". Retry with keywords or a group id from the tool_search description.`,
-          loadedTools: [],
-        };
+        let output = `No deferred tools matched "${query}". Retry with keywords or a group id from the tool_search description.`;
+        if (offset > 0) output = `No tools on this page at offset ${offset}. Retry from offset 0.`;
+        return { output, loadedTools: [] };
       }
 
       return {
         output: `Loaded ${loadedTools.length} tool(s): ${loadedTools.map((t) => t.name).join(", ")}`,
         loadedTools,
+        ...(matches.length > loadedTools.length && { metadata: { nextOffset: offset + loadedTools.length } }),
       };
     },
   };

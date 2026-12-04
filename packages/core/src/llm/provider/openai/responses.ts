@@ -38,12 +38,17 @@ function toolSearchResultItems(
       strict: provider === "openai" ? false : null,
     })),
   };
-  if (output.tools.length) return [output];
+  let guidance = "The search results are unavailable. Retry the interrupted search if you still need these tools.";
+  if (output.tools.length) {
+    const nextOffset = message?.metadata?.nextOffset;
+    if (typeof nextOffset !== "number") return [output];
+    guidance = `More tools match. To load the next page, repeat the same search with offset=${nextOffset}.`;
+  } else if (message && (loadedTools !== undefined || message.isError)) {
+    guidance = message.output;
+  }
 
   // Responses search outputs have no text field. As with tool result images,
   // attach diagnostic text as input, without elevating it to developer instructions.
-  let guidance = "The search results are unavailable. Retry the interrupted search if you still need these tools.";
-  if (message && (loadedTools !== undefined || message.isError)) guidance = message.output;
   return [
     output,
     {
