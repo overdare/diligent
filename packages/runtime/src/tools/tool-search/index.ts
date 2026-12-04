@@ -5,6 +5,7 @@ import { type ObjectJsonSchema, type Tool, type ToolResult, toToolInputSchema } 
 import { z } from "zod";
 import { type Bm25Document, type Bm25Index, createBm25Index } from "./bm25";
 import { type ClassifiedToolEntry, classifyToolExposure, type ToolSearchGroup, type ToolSearchPolicy } from "./policy";
+import { extractNestedParameterNames } from "./schema-parameters";
 
 export {
   type Bm25Document,
@@ -113,8 +114,9 @@ export function buildDeferredDirectoryDescription(
   ].join("\n");
 }
 
-function buildLazyBm25Searcher(deferred: readonly ClassifiedToolEntry[]) {
+function buildLazyBm25Searcher(deferred: readonly ClassifiedToolEntry[], groups: readonly ToolSearchGroup[]) {
   const byName = new Map(deferred.map((entry) => [entry.tool.name, entry]));
+  const groupDescriptions = new Map(groups.map((group) => [group.id, group.description]));
   const byExactGroup = new Map<string, ClassifiedToolEntry[]>();
   for (const entry of deferred) {
     const list = byExactGroup.get(entry.groupId.toLowerCase()) ?? [];
@@ -136,13 +138,19 @@ function buildLazyBm25Searcher(deferred: readonly ClassifiedToolEntry[]) {
     const candidates = groupEntries ?? deferred;
     let index = indexes.get(candidates);
     if (!index) {
-      const docs: Bm25Document[] = candidates.map((entry) => ({
-        id: entry.tool.name,
-        name: entry.tool.name,
-        group: `${entry.groupId} ${entry.groupLabel}`,
-        description: entry.tool.description,
-        parameterNames: extractParameterNames(toToolInputSchema(entry.tool)),
-      }));
+      const docs: Bm25Document[] = candidates.map((entry) => {
+        const schema = toToolInputSchema(entry.tool);
+        const parameterNames = extractParameterNames(schema);
+        return {
+          id: entry.tool.name,
+          name: entry.tool.name,
+          group: `${entry.groupId} ${entry.groupLabel}`,
+          groupDescription: groupDescriptions.get(entry.groupId),
+          description: entry.tool.description,
+          parameterNames,
+          nestedParameterNames: extractNestedParameterNames(schema, parameterNames),
+        };
+      });
       index = createBm25Index(docs);
       indexes.set(candidates, index);
     }
@@ -174,7 +182,7 @@ export function applyToolSearch(tools: readonly Tool[], policy: ToolSearchPolicy
     policy.groups,
     policy.maxDirectoryBytes ?? DEFAULT_MAX_DIRECTORY_BYTES,
   );
-  const search = buildLazyBm25Searcher(classified.deferred);
+  const search = buildLazyBm25Searcher(classified.deferred, policy.groups);
   const parametersSchema = toToolInputSchema({ parameters: ToolSearchParams });
 
   const searchTool: Tool<typeof ToolSearchParams> = {

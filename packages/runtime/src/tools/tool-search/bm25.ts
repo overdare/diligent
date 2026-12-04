@@ -7,6 +7,8 @@ export interface Bm25Document {
   group: string;
   description: string;
   parameterNames: string[];
+  nestedParameterNames?: readonly string[];
+  groupDescription?: string;
 }
 
 export interface Bm25Match {
@@ -30,6 +32,7 @@ const FIELD_WEIGHTS = {
 
 const EXACT_NAME_BOOST = 20.0;
 const EXACT_GROUP_BOOST = 12.0;
+const QUALIFIED_PARAMETER_BOOST = 8.0;
 
 /**
  * Splits snake_case, kebab-case, camelCase, and punctuation-delimited identifiers
@@ -54,6 +57,8 @@ interface IndexedDocument {
   id: string;
   normalizedName: string;
   normalizedGroup: string;
+  nestedTerms: Set<string>;
+  additionalGroupTerms: Set<string>;
   tf: Map<string, number>;
   length: number;
 }
@@ -80,6 +85,13 @@ export function createBm25Index(documents: readonly Bm25Document[]): Bm25Index {
       df.set(term, (df.get(term) ?? 0) + 1);
     }
 
+    const nestedTerms = new Set<string>();
+    for (const name of doc.nestedParameterNames ?? []) {
+      const tokens = tokenizeIdentifierText(name);
+      for (const token of tokens) nestedTerms.add(token);
+      if (tokens.length > 1) nestedTerms.add(tokens.join(" "));
+    }
+
     totalLength += length;
     indexed.push({
       id: doc.id,
@@ -87,6 +99,10 @@ export function createBm25Index(documents: readonly Bm25Document[]): Bm25Index {
       normalizedGroup: doc.group.toLowerCase(),
       tf,
       length,
+      nestedTerms,
+      additionalGroupTerms: new Set(
+        tokenizeIdentifierText(doc.groupDescription ?? "").filter((term) => !tf.has(term) && !nestedTerms.has(term)),
+      ),
     });
   }
 
@@ -99,10 +115,12 @@ export function createBm25Index(documents: readonly Bm25Document[]): Bm25Index {
       const normalizedQuery = query.trim().toLowerCase();
       if (!normalizedQuery) return [];
 
-      const queryTerms = Array.from(new Set(tokenizeIdentifierText(normalizedQuery)));
-      if (queryTerms.length === 0) return [];
+      const queryTokens = tokenizeIdentifierText(query);
+      const queryTerms = Array.from(new Set(queryTokens));
+      const queryPhrase = queryTokens.join(" ");
 
       const matches: Bm25Match[] = [];
+      let exactNameMatch: Bm25Match | undefined;
       for (const doc of indexed) {
         let score = 0;
         for (const term of queryTerms) {
@@ -117,12 +135,24 @@ export function createBm25Index(documents: readonly Bm25Document[]): Bm25Index {
         if (doc.normalizedName === normalizedQuery) score += EXACT_NAME_BOOST;
         if (doc.normalizedGroup === normalizedQuery) score += EXACT_GROUP_BOOST;
 
-        if (score > 0) {
-          matches.push({ id: doc.id, score });
+        const hasNestedTerm = queryTerms.some((term) => doc.nestedTerms.has(term));
+        if (hasNestedTerm && queryTokens.length > 1) {
+          const domainMatch = queryTerms.some((term) => doc.additionalGroupTerms.has(term));
+          if (domainMatch || doc.nestedTerms.has(queryPhrase)) score += QUALIFIED_PARAMETER_BOOST;
+        }
+        if (score > 0 || hasNestedTerm) {
+          const match = { id: doc.id, score };
+          if (doc.normalizedName === normalizedQuery) exactNameMatch = match;
+          matches.push(match);
         }
       }
 
       matches.sort((a, b) => b.score - a.score || a.id.localeCompare(b.id));
+      if (exactNameMatch && matches[0] !== exactNameMatch) {
+        exactNameMatch.score = matches[0]!.score + EXACT_NAME_BOOST;
+        matches.splice(matches.indexOf(exactNameMatch), 1);
+        matches.unshift(exactNameMatch);
+      }
       return matches.slice(0, limit);
     },
   };
