@@ -52,6 +52,7 @@ export class TurnStager {
         role: "tool_result",
         toolCallId: event.toolCallId,
         toolName: event.toolName,
+        responsesItemType: event.responsesItemType,
         output: event.output,
         outputImages: event.outputImages,
         ...(event.loadedTools !== undefined ? { loadedTools: event.loadedTools } : {}),

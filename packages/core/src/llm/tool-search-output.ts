@@ -1,7 +1,7 @@
 import type { ResponseInputItem, ResponseToolSearchOutputItemParam } from "openai/resources/responses/responses";
 import type { ToolResultMessage } from "../types";
 import { buildFunctionTool } from "./provider/openai/tool-schema";
-import type { FunctionToolDefinition } from "./types";
+import { CLIENT_TOOL_SEARCH_NAME, type FunctionToolDefinition } from "./types";
 
 type SearchProvider = "openai" | "chatgpt";
 type WireTools = ResponseToolSearchOutputItemParam["tools"];
@@ -36,6 +36,22 @@ function resultItems(
   ];
 }
 
+export function isToolSearchResult(message: ToolResultMessage, hasNamedFunction = false): boolean {
+  if (message.responsesItemType) return message.responsesItemType === "tool_search_call";
+  if (message.loadedTools !== undefined) return true;
+  if (message.toolName !== CLIENT_TOOL_SEARCH_NAME || hasNamedFunction) return false;
+  const output = message.output;
+  return (
+    message.isError ||
+    /^Loaded \d+ tool\(s\): /.test(output) ||
+    output.startsWith("No deferred tools matched ") ||
+    output.startsWith("No tools on this page at offset ") ||
+    output === "Provide a search query." ||
+    output === "[Aborted by user]" ||
+    output === "[Cancelled]"
+  );
+}
+
 export function toolSearchResultItems(
   callId: string,
   message?: ToolResultMessage,
@@ -46,7 +62,10 @@ export function toolSearchResultItems(
   let guidance: string | undefined;
   if (!tools.length) {
     if (message && (loaded !== undefined || message.isError)) guidance = message.output;
-    else guidance = "The search results are unavailable. Retry the interrupted search if you still need these tools.";
+    else {
+      const retry = "The search results are unavailable. Retry the interrupted search if you still need these tools.";
+      guidance = message?.output ? `${message.output}\n${retry}` : retry;
+    }
   }
   const nextOffset = message?.metadata?.nextOffset;
   return resultItems(

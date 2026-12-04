@@ -63,12 +63,15 @@ export const ThinkingBlockSchema = z.object({
 });
 export type ThinkingBlock = z.infer<typeof ThinkingBlockSchema>;
 
+export const ResponsesCallTypeSchema = z.enum(["function_call", "tool_search_call"]);
+
 export const ToolCallBlockSchema = z.object({
   type: z.literal("tool_call"),
   id: z.string(),
   name: z.string(),
   input: z.record(z.string(), z.unknown()),
   providerMetadata: z.record(z.string(), z.unknown()).optional(),
+  responsesItemType: ResponsesCallTypeSchema.optional(),
 });
 export type ToolCallBlock = z.infer<typeof ToolCallBlockSchema>;
 

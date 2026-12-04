@@ -1,12 +1,13 @@
 // @summary Responses API message conversion, tool building, and request body construction for OpenAI-format providers
 import type { ResponseInputItem, ResponseInputMessageContentList } from "openai/resources/responses/responses";
-import type { Message, StopReason, Usage } from "../../../types";
+import type { Message, StopReason, ToolCallBlock, ToolResultMessage, Usage } from "../../../types";
 import { type LocalImageLoader, materializeUserContentBlocks } from "../../image-io";
-import { toolSearchResultItems } from "../../tool-search-output";
+import { isToolSearchResult, toolSearchResultItems } from "../../tool-search-output";
 import {
   CLIENT_TOOL_SEARCH_NAME,
   type ClientToolSearchDefinition,
   type ProviderBuiltinToolDefinition,
+  type ProviderName,
   type ThinkingEffort,
   type ToolDefinition,
 } from "../../types";
@@ -21,9 +22,15 @@ export async function convertMessages(
   imageDetail: OpenAIImageDetail = "auto",
   localImageLoader?: LocalImageLoader,
   provider?: "openai" | "chatgpt",
+  hasNamedFunction = false,
 ): Promise<ResponseInputItem[]> {
   const result: ResponseInputItem[] = [];
   const pendingCalls = new Map<string, { idx: number; kind: "function" | "tool_search" }>();
+
+  const searchResults = new Map<string, ToolResultMessage>();
+  for (const msg of messages) {
+    if (msg.role === "tool_result" && msg.toolName === CLIENT_TOOL_SEARCH_NAME) searchResults.set(msg.toolCallId, msg);
+  }
 
   for (const msg of messages) {
     if (msg.role === "user") {
@@ -46,7 +53,7 @@ export async function convertMessages(
         result.push({ type: "message", role: "user", content });
       }
     } else if (msg.role === "assistant") {
-      for (const item of assistantMessageToResponseItems(msg, provider)) {
+      for (const item of assistantMessageToResponseItems(msg, provider, searchResults, hasNamedFunction)) {
         if ((item.type === "function_call" || item.type === "tool_search_call") && typeof item.call_id === "string") {
           pendingCalls.set(item.call_id, {
             idx: result.length,
@@ -56,8 +63,9 @@ export async function convertMessages(
         result.push(item);
       }
     } else if (msg.role === "tool_result") {
+      const call = pendingCalls.get(msg.toolCallId);
       pendingCalls.delete(msg.toolCallId);
-      if (msg.loadedTools !== undefined || msg.toolName === CLIENT_TOOL_SEARCH_NAME) {
+      if (call ? call.kind === "tool_search" : isToolSearchResult(msg, hasNamedFunction)) {
         result.push(...toolSearchResultItems(msg.toolCallId, msg, provider));
       } else {
         result.push({
@@ -94,10 +102,25 @@ export async function convertMessages(
   return result;
 }
 
+function isSearchCall(
+  block: ToolCallBlock,
+  source: ProviderName,
+  result: ToolResultMessage | undefined,
+  hasNamedFunction: boolean,
+): boolean {
+  if (block.responsesItemType) return block.responsesItemType === "tool_search_call";
+  if (block.name !== CLIENT_TOOL_SEARCH_NAME) return false;
+  if (result?.responsesItemType || result?.loadedTools !== undefined) return isToolSearchResult(result);
+  if (source !== "openai" && source !== "chatgpt") return false;
+  return result ? isToolSearchResult(result, hasNamedFunction) : !hasNamedFunction;
+}
+
 /** Responses input items that replay one assistant message; `convertMessages` uses the same mapping. */
 export function assistantMessageToResponseItems(
   message: Extract<Message, { role: "assistant" }>,
   provider?: "openai" | "chatgpt",
+  searchResults?: ReadonlyMap<string, ToolResultMessage>,
+  hasNamedFunction = false,
 ): ResponseInputItem[] {
   const items: ResponseInputItem[] = [];
   for (const block of message.content) {
@@ -114,7 +137,7 @@ export function assistantMessageToResponseItems(
     } else if (block.type === "text") {
       items.push({ role: "assistant", content: block.text });
     } else if (block.type === "tool_call") {
-      if (block.name === CLIENT_TOOL_SEARCH_NAME) {
+      if (isSearchCall(block, message.model.provider, searchResults?.get(block.id), hasNamedFunction)) {
         items.push({
           type: "tool_search_call",
           call_id: block.id,
@@ -136,6 +159,7 @@ export function assistantMessageToResponseItems(
 
 export async function toResponseInputItems(input: {
   messages: Message[];
+  tools?: ToolDefinition[];
   compactionSummary?: Record<string, unknown>;
   imageDetail?: OpenAIImageDetail;
   localImageLoader?: LocalImageLoader;
@@ -146,6 +170,7 @@ export async function toResponseInputItems(input: {
     input.imageDetail,
     input.localImageLoader,
     input.provider,
+    input.tools?.some((tool) => tool.kind === "function" && tool.name === CLIENT_TOOL_SEARCH_NAME),
   );
   if (input.compactionSummary) {
     const compactedInput = openAICompactionStateToInputItems(input.compactionSummary) as unknown as ResponseInputItem[];
@@ -326,6 +351,7 @@ export async function buildResponsesRequestBody(input: {
   const isGpt62 = input.model === "gpt-6.2-astra" || input.model === "gpt-6.2-sol";
   const inputItems = await toResponseInputItems({
     messages: input.messages,
+    tools: input.tools,
     compactionSummary: input.compactionSummary,
     imageDetail: input.imageDetail,
     localImageLoader: input.localImageLoader,

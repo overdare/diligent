@@ -1,6 +1,7 @@
 // @summary Tests for OpenAI/ChatGPT client-executed tool_search wire serialization, SSE decoding, chaining, and agent loop
 
 import { describe, expect, test } from "bun:test";
+import { AssistantMessageSchema } from "@diligent/protocol";
 import { z } from "zod";
 import { Agent } from "../../../../src/agent";
 import { EventStream } from "../../../../src/event-stream";
@@ -115,6 +116,10 @@ describe("OpenAI / ChatGPT client-executed tool_search", () => {
         },
       };
       yield {
+        type: "response.output_item.done",
+        item: { type: "function_call", call_id: "plugin", name: CLIENT_TOOL_SEARCH_NAME, arguments: '{"query":"vfx"}' },
+      };
+      yield {
         type: "response.completed",
         response: { status: "completed", usage: { input_tokens: 100, output_tokens: 12 } },
       };
@@ -126,10 +131,32 @@ describe("OpenAI / ChatGPT client-executed tool_search", () => {
       {
         type: "tool_call",
         id: "call_cli",
+        responsesItemType: "tool_search_call",
         name: CLIENT_TOOL_SEARCH_NAME,
         input: { query: "vfx", limit: 3 },
       },
+      {
+        type: "tool_call",
+        responsesItemType: "function_call",
+        id: "plugin",
+        name: CLIENT_TOOL_SEARCH_NAME,
+        input: { query: "vfx" },
+      },
     ]);
+    const saved = AssistantMessageSchema.parse(JSON.parse(JSON.stringify(result.message)));
+    const output = "Loaded 1 tool(s): plugin text";
+    const replay = await convertMessages([
+      saved,
+      {
+        role: "tool_result",
+        toolCallId: "plugin",
+        toolName: CLIENT_TOOL_SEARCH_NAME,
+        output,
+        isError: false,
+        timestamp: 1,
+      },
+    ]);
+    expect(replay).toContainEqual({ type: "function_call_output", call_id: "plugin", output });
   });
 
   test("convertMessages, assistantMessageToResponseItems, and responses-chain round-trip tool_search_call and tool_search_output", async () => {

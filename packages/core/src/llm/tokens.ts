@@ -1,8 +1,8 @@
 // @summary Token estimation utility — chars/4 heuristic (D038, matches pi-agent)
 
 import type { Message } from "../types";
-import { estimateToolSearchResultChars } from "./tool-search-output";
-import { CLIENT_TOOL_SEARCH_NAME, type ProviderName } from "./types";
+import { estimateToolSearchResultChars, isToolSearchResult } from "./tool-search-output";
+import type { ProviderName } from "./types";
 
 const CHARS_PER_TOKEN = 4;
 
@@ -39,10 +39,7 @@ export function estimateTokens(messages: Message[], provider?: ProviderName): nu
         else if (block.type === "tool_call") chars += JSON.stringify(block.input).length + block.name.length;
       }
     } else if (msg.role === "tool_result") {
-      if (
-        (provider === undefined || provider === "openai" || provider === "chatgpt") &&
-        (msg.toolName === CLIENT_TOOL_SEARCH_NAME || msg.loadedTools !== undefined)
-      ) {
+      if ((provider === undefined || provider === "openai" || provider === "chatgpt") && isToolSearchResult(msg)) {
         chars += estimateToolSearchResultChars(msg, provider);
       } else {
         chars += msg.output.length;

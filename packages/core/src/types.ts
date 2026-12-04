@@ -1,4 +1,4 @@
-import type { AssistantMessage, UserMessage } from "@diligent/protocol";
+import type { AssistantMessage, ToolCallBlock, UserMessage } from "@diligent/protocol";
 import type { FunctionToolDefinition } from "./llm/types";
 
 // Re-exports from protocol (canonical source of truth per ARCHITECTURE.md)
@@ -28,6 +28,7 @@ export interface ToolResultMessage {
   role: "tool_result";
   toolCallId: string;
   toolName: string;
+  responsesItemType?: ToolCallBlock["responsesItemType"];
   output: string;
   outputImages?: import("@diligent/protocol").ImageBlock[];
   loadedTools?: FunctionToolDefinition[];

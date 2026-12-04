@@ -64,6 +64,7 @@ export type CoreAgentEvent =
       toolName: string;
       output: string;
       outputImages?: ImageBlock[];
+      responsesItemType?: ToolResultMessage["responsesItemType"];
       loadedTools?: ToolResultMessage["loadedTools"];
       isError: boolean;
       render?: ToolRenderPayloadLike;
