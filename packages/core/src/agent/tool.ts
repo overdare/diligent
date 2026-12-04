@@ -164,6 +164,7 @@ function toToolCallExecution(
     toolName: toolCall.name,
     output: result.output,
     outputImages: result.outputImages,
+    ...(result.loadedTools !== undefined ? { loadedTools: result.loadedTools } : {}),
     isError: toolResult.isError,
     render: result.render,
     metadata: result.metadata,

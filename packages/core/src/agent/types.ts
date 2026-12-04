@@ -64,6 +64,7 @@ export type CoreAgentEvent =
       toolName: string;
       output: string;
       outputImages?: ImageBlock[];
+      loadedTools?: ToolResultMessage["loadedTools"];
       isError: boolean;
       render?: ToolRenderPayloadLike;
       metadata?: Record<string, unknown>;

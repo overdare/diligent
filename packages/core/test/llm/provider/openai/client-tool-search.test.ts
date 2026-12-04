@@ -26,7 +26,7 @@ import {
 } from "../../../../src/llm/types";
 import { toToolInputSchema } from "../../../../src/tool/input-schema";
 import type { Tool } from "../../../../src/tool/types";
-import type { AssistantMessage, Message } from "../../../../src/types";
+import type { AssistantMessage, Message, ToolResultMessage } from "../../../../src/types";
 
 describe("OpenAI / ChatGPT client-executed tool_search", () => {
   test("buildTools and toResponsesLiteRequestBody preserve client-executed tool_search schema", () => {
@@ -189,6 +189,7 @@ describe("OpenAI / ChatGPT client-executed tool_search", () => {
             type: "function",
             name: "vfx_create",
             description: "Create VFX",
+            strict: null,
             parameters: { type: "object", properties: { name: { type: "string" } }, required: ["name"] },
           },
         ],
@@ -226,7 +227,53 @@ describe("OpenAI / ChatGPT client-executed tool_search", () => {
     expect((chained?.input[0] as Record<string, unknown> | undefined)?.type).toBe("tool_search_output");
   });
 
-  test("convertMessages injects failed tool_search_output when a pending tool_search_call was interrupted", async () => {
+  const emptyResults: (Pick<ToolResultMessage, "output" | "isError" | "loadedTools"> & { status: string })[] = [
+    { output: "Search query must not be empty.", isError: true, loadedTools: [], status: "incomplete" },
+    { output: "Invalid limit: expected a positive integer.", isError: true, status: "incomplete" },
+    { output: "No matches. Retry with another keyword.", isError: false, loadedTools: [], status: "completed" },
+    { output: "[Aborted by user]", isError: false, status: "incomplete" },
+    { output: "Loaded 1 tool(s): old_tool", isError: false, status: "incomplete" },
+  ];
+  test.each(emptyResults)(
+    "replays $output with a valid status and model-visible guidance",
+    async ({ status, ...result }) => {
+      const body = await buildResponsesRequestBody({
+        model: "gpt-6.1-sol",
+        systemInstructions: "",
+        messages: [
+          {
+            role: "assistant",
+            model: { provider: "openai", modelId: "gpt-6.1-sol" },
+            usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 },
+            stopReason: "tool_use",
+            timestamp: 0,
+            content: [{ type: "tool_call", id: "search", name: CLIENT_TOOL_SEARCH_NAME, input: { query: "tools" } }],
+          },
+          { role: "tool_result", toolName: CLIENT_TOOL_SEARCH_NAME, toolCallId: "search", timestamp: 1, ...result },
+          { role: "user", content: "Continue", timestamp: 2 },
+        ],
+      });
+      const items = body.input as unknown[];
+      expect(items).toHaveLength(4);
+      expect(items[0]).toMatchObject({ type: "tool_search_call", call_id: "search" });
+      expect(items[1]).toEqual({
+        type: "tool_search_output",
+        execution: "client",
+        call_id: "search",
+        tools: [],
+        status,
+      });
+      const guidance = result.isError || result.loadedTools ? result.output : "Retry";
+      expect(items[2]).toMatchObject({
+        type: "message",
+        role: "user",
+        content: [{ type: "input_text", text: expect.stringContaining(guidance) }],
+      });
+      expect(items[3]).toMatchObject({ role: "user", content: [{ type: "input_text", text: "Continue" }] });
+    },
+  );
+
+  test("repairs an interrupted search before the next user message", async () => {
     const interrupted: Message[] = [
       { role: "user", content: "Search", timestamp: 0 },
       {
@@ -243,10 +290,16 @@ describe("OpenAI / ChatGPT client-executed tool_search", () => {
     expect(items[2]).toEqual({
       type: "tool_search_output",
       call_id: "call_orphan_ts",
-      status: "failed",
+      status: "incomplete",
       execution: "client",
       tools: [],
-    } as unknown as (typeof items)[number]);
+    });
+    expect(items).toHaveLength(5);
+    expect(items[3]).toMatchObject({
+      type: "message",
+      content: [{ type: "input_text", text: expect.stringContaining("Retry") }],
+    });
+    expect(items[4]).toMatchObject({ role: "user", content: [{ type: "input_text", text: "Continue" }] });
   });
 
   test("Agent loop omits deferred tools upfront, executes tool_search, forwards loadedTools, and invokes deferred tool directly", async () => {

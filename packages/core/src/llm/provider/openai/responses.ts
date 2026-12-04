@@ -1,6 +1,10 @@
 // @summary Responses API message conversion, tool building, and request body construction for OpenAI-format providers
-import type { ResponseInputItem, ResponseInputMessageContentList } from "openai/resources/responses/responses";
-import type { Message, StopReason, Usage } from "../../../types";
+import type {
+  ResponseInputItem,
+  ResponseInputMessageContentList,
+  ResponseToolSearchOutputItemParam,
+} from "openai/resources/responses/responses";
+import type { Message, StopReason, ToolResultMessage, Usage } from "../../../types";
 import { type LocalImageLoader, materializeUserContentBlocks } from "../../image-io";
 import {
   CLIENT_TOOL_SEARCH_NAME,
@@ -15,6 +19,40 @@ import { normalizeResponsesToolSchema } from "./tool-schema";
 
 // OpenAI vision `detail`: "low" = fixed 512px (~85 tokens), "high" = tiled, "auto" = server picks by size.
 export type OpenAIImageDetail = "auto" | "low" | "high";
+
+function toolSearchResultItems(
+  callId: string,
+  message: ToolResultMessage | undefined,
+  provider: "openai" | "chatgpt" | undefined,
+): ResponseInputItem[] {
+  // An explicit empty list is a completed search with no matches. Aborts and older
+  // transcripts can have result text but no recoverable tool definitions.
+  const loadedTools = message?.isError ? undefined : message?.loadedTools;
+  const output: ResponseToolSearchOutputItemParam = {
+    type: "tool_search_output",
+    call_id: callId,
+    execution: "client",
+    status: loadedTools !== undefined ? "completed" : "incomplete",
+    tools: (loadedTools ?? []).map((tool) => ({
+      ...buildFunctionTool(tool),
+      strict: provider === "openai" ? false : null,
+    })),
+  };
+  if (output.tools.length) return [output];
+
+  // Responses search outputs have no text field. As with tool result images,
+  // attach diagnostic text as input, without elevating it to developer instructions.
+  let guidance = "The search results are unavailable. Retry the interrupted search if you still need these tools.";
+  if (message && (loadedTools !== undefined || message.isError)) guidance = message.output;
+  return [
+    output,
+    {
+      type: "message",
+      role: "user",
+      content: [{ type: "input_text", text: `Tool search feedback: ${guidance}` }],
+    },
+  ];
+}
 
 export async function convertMessages(
   messages: Message[],
@@ -47,14 +85,10 @@ export async function convertMessages(
       }
     } else if (msg.role === "assistant") {
       for (const item of assistantMessageToResponseItems(msg, provider)) {
-        const itemRecord = item as unknown as { type?: unknown; call_id?: unknown };
-        if (
-          (itemRecord.type === "function_call" || itemRecord.type === "tool_search_call") &&
-          typeof itemRecord.call_id === "string"
-        ) {
-          pendingCalls.set(itemRecord.call_id, {
+        if ((item.type === "function_call" || item.type === "tool_search_call") && typeof item.call_id === "string") {
+          pendingCalls.set(item.call_id, {
             idx: result.length,
-            kind: itemRecord.type === "tool_search_call" ? "tool_search" : "function",
+            kind: item.type === "tool_search_call" ? "tool_search" : "function",
           });
         }
         result.push(item);
@@ -62,13 +96,7 @@ export async function convertMessages(
     } else if (msg.role === "tool_result") {
       pendingCalls.delete(msg.toolCallId);
       if (msg.loadedTools !== undefined || msg.toolName === CLIENT_TOOL_SEARCH_NAME) {
-        result.push({
-          type: "tool_search_output",
-          call_id: msg.toolCallId,
-          status: msg.isError ? "failed" : "completed",
-          execution: "client",
-          tools: (msg.loadedTools ?? []).map((t) => buildFunctionTool(t)),
-        } as unknown as ResponseInputItem);
+        result.push(...toolSearchResultItems(msg.toolCallId, msg, provider));
       } else {
         result.push({
           type: "function_call_output",
@@ -90,29 +118,14 @@ export async function convertMessages(
   }
 
   if (pendingCalls.size > 0) {
-    const injections = Array.from(pendingCalls.entries())
-      .map(([callId, entry]) => {
-        let item: ResponseInputItem;
-        if (entry.kind === "tool_search") {
-          item = {
-            type: "tool_search_output",
-            call_id: callId,
-            status: "failed",
-            execution: "client",
-            tools: [],
-          } as unknown as ResponseInputItem;
-        } else {
-          item = {
-            type: "function_call_output" as const,
-            call_id: callId,
-            output: "(interrupted)",
-          } as ResponseInputItem;
-        }
-        return { idx: entry.idx + 1, item };
-      })
-      .sort((a, b) => b.idx - a.idx);
-    for (const { idx, item } of injections) {
-      result.splice(idx, 0, item);
+    // Insert from the end so replay repairs keep their original call positions.
+    const missing = [...pendingCalls.entries()].sort(([, a], [, b]) => b.idx - a.idx);
+    for (const [callId, entry] of missing) {
+      if (entry.kind === "tool_search") {
+        result.splice(entry.idx + 1, 0, ...toolSearchResultItems(callId, undefined, provider));
+      } else {
+        result.splice(entry.idx + 1, 0, { type: "function_call_output", call_id: callId, output: "(interrupted)" });
+      }
     }
   }
 
@@ -145,7 +158,7 @@ export function assistantMessageToResponseItems(
           call_id: block.id,
           execution: "client",
           arguments: block.input,
-        } as unknown as ResponseInputItem);
+        });
       } else {
         items.push({
           type: "function_call",

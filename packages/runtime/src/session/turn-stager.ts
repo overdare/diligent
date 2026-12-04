@@ -54,6 +54,7 @@ export class TurnStager {
         toolName: event.toolName,
         output: event.output,
         outputImages: event.outputImages,
+        ...(event.loadedTools !== undefined ? { loadedTools: event.loadedTools } : {}),
         isError: event.isError,
         timestamp: Date.now(),
         render: event.render,
