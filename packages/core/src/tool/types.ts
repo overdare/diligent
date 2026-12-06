@@ -20,6 +20,11 @@ export interface Tool<TParams extends z.ZodType = any> {
   modelExposure?: ProviderBuiltinToolDefinition;
   execute: (args: z.infer<TParams>, ctx: ToolContext) => Promise<ToolResult>;
   supportParallel?: boolean; // D015: When true, tool can run concurrently with other parallel tools
+  /**
+   * Narrows `supportParallel` per call: returning true runs this call alone. Ignored unless `supportParallel` is
+   * set. Receives the call's arguments as given (unvalidated); a throw also runs the call alone.
+   */
+  exclusiveWhen?: (args: unknown) => boolean;
   /** Custom arg parser. When provided, executor uses this instead of parameters.safeParse(). */
   parseArgs?: (raw: unknown) => z.infer<TParams>;
   /** Top-level arguments whose empty values carry meaning, such as whitespace written to stdin. */
