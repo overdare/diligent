@@ -79,20 +79,20 @@ export interface CodeModeAssemblyOptions {
  */
 export function applyCodeMode(tools: Tool[], options: CodeModeAssemblyOptions): Tool[] {
   const canYieldBash = hasBuiltinBashWait(tools);
+  const deferredTools = tools.filter((tool) => tool.exposure === "deferred");
+  const eagerTools = tools.filter((tool) => tool.exposure !== "deferred");
   if (options.codeMode === "off") {
     if (canYieldBash || !tools.some(isYieldingBash)) return tools;
     return tools.map((tool) => (isYieldingBash(tool) ? restrictBash(tool, "foreground") : tool));
   }
   // biome-ignore lint/plugin/no-tiny-function: several filters must agree on which tools are nested
   const isNested = (tool: Tool) => !tool.modelExposure && !TOOL_CAPABILITIES[tool.name]?.codeModeDirect;
-  const nestedTools = tools
+  const nestedTools = eagerTools
     .filter(isNested)
     .map((tool) => (isYieldingBash(tool) ? restrictBash(tool, "foreground") : tool));
   const registry = new Map(nestedTools.map((tool) => [tool.name, tool]));
   const bindings = bindNestedTools(nestedTools);
-  // A yielded cell keeps running nested calls while the model issues direct calls; direct calls of the
-  // same tools take the session gate so non-parallel tools never overlap across both paths.
-  const direct = tools
+  const direct = eagerTools
     .filter(
       (tool) =>
         tool.name !== EXEC_TOOL_NAME &&
@@ -107,14 +107,14 @@ export function applyCodeMode(tools: Tool[], options: CodeModeAssemblyOptions): 
         if (options.codeMode === "only") tool = restrictBash(tool, canYieldBash ? "background-or-private" : "private");
         else if (!canYieldBash) tool = restrictBash(tool, "foreground");
       }
-      return isNested(tool) ? gateDirectTool(tool, options.session.gate) : tool;
+      return tool;
     });
   const exec: Tool<typeof ExecParams> = {
     name: EXEC_TOOL_NAME,
     description: buildExecDescription(
       options.codeMode,
       nestedTools,
-      tools.filter((tool) => !isNested(tool)),
+      eagerTools.filter((tool) => !isNested(tool)),
     ),
     parameters: ExecParams,
     async execute(args, ctx) {
@@ -145,7 +145,9 @@ export function applyCodeMode(tools: Tool[], options: CodeModeAssemblyOptions): 
     },
   };
 
-  return [...direct, exec, execWait];
+  return [...direct, exec, execWait, ...deferredTools].map((tool) =>
+    isNested(tool) ? gateDirectTool(tool, options.session.gate) : tool,
+  );
 }
 
 function gateDirectTool(tool: Tool, gate: ToolGate): Tool {

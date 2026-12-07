@@ -298,7 +298,12 @@ async function compactIfNeeded(
     return false;
   }
 
-  const decision = getCompactionDecision(decisionMessages, request.config.model.contextWindow, config.reservePercent);
+  const decision = getCompactionDecision(
+    decisionMessages,
+    request.config.model.contextWindow,
+    config.reservePercent,
+    request.config.model.provider,
+  );
   if (!decision.shouldCompact || request.proactiveCompactionFailed) return false;
 
   request.logger.info("compaction_triggered", {

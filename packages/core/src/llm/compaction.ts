@@ -164,19 +164,19 @@ const nativeUnsupportedModels = new WeakMap<NativeCompactFn, Set<string>>();
  * remaining estimated tokens are gone. Tool results are dropped together with the tool call they
  * answer, and the newest message group is always kept. Returns undefined when nothing can be dropped.
  */
-function nextTrimStart(messages: Message[], start: number): number | undefined {
+function nextTrimStart(messages: Message[], start: number, provider: ProviderName): number | undefined {
   let newestGroupStart = messages.length - 1;
   while (newestGroupStart > start && messages[newestGroupStart].role === "tool_result") newestGroupStart--;
   if (newestGroupStart <= start) return undefined;
 
-  const target = estimateTokens(messages.slice(start)) * OVERFLOW_TRIM_RATIO;
+  const target = estimateTokens(messages.slice(start), provider) * OVERFLOW_TRIM_RATIO;
   let dropped = 0;
   let index = start;
   while (index < newestGroupStart && dropped < target) {
-    dropped += estimateTokens([messages[index]]);
+    dropped += estimateTokens([messages[index]], provider);
     index++;
     while (index < newestGroupStart && messages[index].role === "tool_result") {
-      dropped += estimateTokens([messages[index]]);
+      dropped += estimateTokens([messages[index]], provider);
       index++;
     }
   }
@@ -240,6 +240,21 @@ export async function compactMessages(
 ): Promise<string> {
   const prepared = messages.map((message) => {
     if (message.role !== "tool_result") return message;
+    if (!message.isError && message.loadedTools?.length) {
+      const names = message.loadedTools.map((tool) => tool.name).join(", ");
+      const { output } = truncateHeadTail(
+        `${message.output}\n[Tool schemas omitted: ${names}]`,
+        SUMMARY_TOOL_OUTPUT_MAX_BYTES,
+      );
+      const metadata = { ...message.metadata };
+      delete metadata.nextOffset;
+      return {
+        ...message,
+        output,
+        loadedTools: [],
+        metadata,
+      };
+    }
     const { output, truncated } = truncateHeadTail(message.output, SUMMARY_TOOL_OUTPUT_MAX_BYTES);
     return truncated ? { ...message, output } : message;
   });
@@ -268,7 +283,7 @@ export async function compactMessages(
       });
     } catch (error) {
       if (!(error instanceof ProviderError) || error.errorType !== ProviderErrorType.ContextOverflow) throw error;
-      const next = nextTrimStart(prepared, start);
+      const next = nextTrimStart(prepared, start, model.provider);
       if (next === undefined) throw error;
       compactionLogger.warn("local_summary_trimmed", {
         message: `[llm:compaction] local summarization overflowed the context window; retrying without the oldest ${next - pinned} of ${prepared.length - pinned} messages`,

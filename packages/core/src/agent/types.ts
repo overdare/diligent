@@ -64,6 +64,8 @@ export type CoreAgentEvent =
       toolName: string;
       output: string;
       outputImages?: ImageBlock[];
+      responsesItemType?: ToolResultMessage["responsesItemType"];
+      loadedTools?: ToolResultMessage["loadedTools"];
       isError: boolean;
       render?: ToolRenderPayloadLike;
       metadata?: Record<string, unknown>;
@@ -100,6 +102,7 @@ export type CoreAgentEvent =
       tokensAfter: number;
       summary: string;
       compactionSummary?: Record<string, unknown>;
+      preservedToolSearchCallId?: string;
     };
 
 export type AgentListener = (event: CoreAgentEvent) => void;

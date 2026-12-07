@@ -27,9 +27,11 @@ export {
 export { getDefaultModelRef, PROVIDER_MODEL_POLICIES } from "../llm/provider-model-policy";
 export type { RetryConfig } from "../llm/retry";
 export { withRetry } from "../llm/retry";
+export { countFittingToolSearchResults } from "../llm/tool-search-output";
 export type { StreamSessionScope, StreamTurnResource, StreamTurnScope } from "../llm/turn-scope";
 export { createStreamSessionScope, createStreamTurnScope } from "../llm/turn-scope";
 export type {
+  ClientToolSearchDefinition,
   FunctionToolDefinition,
   Model,
   ModelInfo,
@@ -48,6 +50,7 @@ export type {
   WebToolUserLocation,
 } from "../llm/types";
 export {
+  CLIENT_TOOL_SEARCH_NAME,
   CONTEXT_OVERFLOW_ERROR_MESSAGE,
   ProviderError,
   ProviderErrorReason,

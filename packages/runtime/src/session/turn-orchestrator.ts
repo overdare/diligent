@@ -221,13 +221,7 @@ export class TurnOrchestrator {
         this.ctx.emit(this.enrichEvent(event, agent));
       }
       if (event.type === "compaction_end") {
-        this.persistCompactionEntry({
-          summary: event.summary,
-          displaySummary: "Compacted",
-          compactionSummary: event.compactionSummary,
-          tokensBefore: event.tokensBefore,
-          tokensAfter: event.tokensAfter,
-        });
+        this.persistCompactionEntry(event);
       }
     });
 
@@ -493,13 +487,7 @@ export class TurnOrchestrator {
     unsubscribe();
   }
 
-  private persistCompactionEntry(event: {
-    summary: string;
-    displaySummary?: string;
-    compactionSummary?: Record<string, unknown>;
-    tokensBefore: number;
-    tokensAfter: number;
-  }): void {
+  private persistCompactionEntry(event: Extract<CoreAgentEvent, { type: "compaction_end" }>): void {
     const entry: CompactionEntry = {
       type: "compaction",
       id: generateEntryId(),
@@ -507,6 +495,7 @@ export class TurnOrchestrator {
       timestamp: new Date().toISOString(),
       summary: event.summary,
       displaySummary: "Compacted",
+      preservedToolSearchCallId: event.preservedToolSearchCallId,
       compactionSummary: event.compactionSummary,
       tokensBefore: event.tokensBefore,
       tokensAfter: event.tokensAfter,

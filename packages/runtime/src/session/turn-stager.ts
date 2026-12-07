@@ -52,8 +52,10 @@ export class TurnStager {
         role: "tool_result",
         toolCallId: event.toolCallId,
         toolName: event.toolName,
+        responsesItemType: event.responsesItemType,
         output: event.output,
         outputImages: event.outputImages,
+        ...(event.loadedTools !== undefined ? { loadedTools: event.loadedTools } : {}),
         isError: event.isError,
         timestamp: Date.now(),
         render: event.render,
@@ -82,13 +84,7 @@ export class TurnStager {
     }
 
     if (event.type === "compaction_end") {
-      this.stageCompactionBeforePending({
-        summary: event.summary,
-        displaySummary: "Compacted",
-        compactionSummary: event.compactionSummary,
-        tokensBefore: event.tokensBefore,
-        tokensAfter: event.tokensAfter,
-      });
+      this.stageCompactionBeforePending(event);
     }
     return {};
   }
@@ -134,20 +130,15 @@ export class TurnStager {
     return entryId;
   }
 
-  private stageCompaction(event: {
-    summary: string;
-    displaySummary?: string;
-    compactionSummary?: Record<string, unknown>;
-    tokensBefore: number;
-    tokensAfter: number;
-  }): void {
+  private stageCompaction(event: Extract<CoreAgentEvent, { type: "compaction_end" }>): void {
     const entry: CompactionEntry = {
       type: "compaction",
       id: generateEntryId(),
       parentId: this.currentLeafId,
       timestamp: new Date().toISOString(),
       summary: event.summary,
-      displaySummary: event.displaySummary,
+      displaySummary: "Compacted",
+      preservedToolSearchCallId: event.preservedToolSearchCallId,
       compactionSummary: event.compactionSummary,
       tokensBefore: event.tokensBefore,
       tokensAfter: event.tokensAfter,
@@ -155,13 +146,7 @@ export class TurnStager {
     this.stageEntry(entry);
   }
 
-  private stageCompactionBeforePending(event: {
-    summary: string;
-    displaySummary?: string;
-    compactionSummary?: Record<string, unknown>;
-    tokensBefore: number;
-    tokensAfter: number;
-  }): void {
+  private stageCompactionBeforePending(event: Extract<CoreAgentEvent, { type: "compaction_end" }>): void {
     if (this.pendingEntries.length === 0) {
       this.stageCompaction(event);
       return;

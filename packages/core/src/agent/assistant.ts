@@ -80,7 +80,9 @@ export async function streamAssistantMessage(
     localImageLoader: request.config.localImageLoader,
     systemPrompt: runtime.systemPrompt,
     messages,
-    tools: runtime.tools.map((tool) => tool.modelExposure ?? toFunctionToolDefinition(tool)),
+    tools: runtime.tools
+      .filter((tool) => tool.exposure !== "deferred")
+      .map((tool) => tool.modelExposure ?? toFunctionToolDefinition(tool)),
     compactionSummary: request.compactionSummary,
   };
 

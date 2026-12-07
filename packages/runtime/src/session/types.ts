@@ -90,6 +90,7 @@ export interface CompactionEntry {
   summary?: string;
   displaySummary?: string;
   compactionSummary?: Record<string, unknown>;
+  preservedToolSearchCallId?: string;
   tokensBefore: number;
   tokensAfter: number;
 }

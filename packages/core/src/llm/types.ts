@@ -172,7 +172,16 @@ export interface ProviderBuiltinToolDefinition {
   };
 }
 
-export type ToolDefinition = FunctionToolDefinition | ProviderBuiltinToolDefinition;
+export const CLIENT_TOOL_SEARCH_NAME = "tool_search";
+
+export interface ClientToolSearchDefinition {
+  kind: "client_tool_search";
+  name: string;
+  description: string;
+  parameters: ObjectJsonSchema;
+}
+
+export type ToolDefinition = FunctionToolDefinition | ProviderBuiltinToolDefinition | ClientToolSearchDefinition;
 
 // Provider error classification (D010)
 export type ProviderErrorType = ProtocolProviderErrorType;
