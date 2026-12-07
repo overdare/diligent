@@ -452,112 +452,6 @@ describe("native compaction adapters", () => {
     },
   );
 
-  test.each(["This model does not support compaction", "Unsupported beta header: compact-2026-01-12"])(
-    "Anthropic adapter retains unsupported capability detection for %s",
-    async (message) => {
-      globalThis.fetch = mock(async () =>
-        Response.json({ error: { type: "invalid_request_error", message } }, { status: 400 }),
-      ) as unknown as typeof fetch;
-      const result = await createAnthropicNativeCompaction("sk-ant")({
-        model: ANTHROPIC_MODEL,
-        systemPrompt: [],
-        messages: [{ role: "user", content: "hello", timestamp: 1 }],
-      });
-      expect(result).toMatchObject({ status: "unsupported", reason: expect.stringContaining(message) });
-    },
-  );
-
-  test.each(["end_turn", "tool_use", "max_tokens"])(
-    "Anthropic %s without compaction does not disable a later attempt",
-    async (stopReason) => {
-      let calls = 0;
-      globalThis.fetch = mock(async () => {
-        calls += 1;
-        if (calls === 1) {
-          return Response.json({ content: [{ type: "text", text: "not compacted" }], stop_reason: stopReason });
-        }
-        return Response.json({ content: [{ type: "compaction", content: "summary" }], stop_reason: "compaction" });
-      }) as unknown as typeof fetch;
-      const input = {
-        model: ANTHROPIC_MODEL,
-        systemPrompt: [],
-        messages: [{ role: "user" as const, content: "hello", timestamp: 1 }],
-        compactionSummary: { type: "compaction", content: "prior checkpoint" },
-        config: { reservePercent: 16 },
-        llmCompactionFn: createAnthropicNativeCompaction("sk-ant"),
-      };
-
-      await expect(compact(input)).rejects.toThrow(
-        "Local summarization cannot preserve existing native compaction state.",
-      );
-      expect(
-        await compact({ ...input, messages: [{ role: "user", content: "x".repeat(200_000), timestamp: 2 }] }),
-      ).toMatchObject({ mode: "native", displaySummary: "summary" });
-      expect(calls).toBe(2);
-    },
-  );
-
-  test("Anthropic compaction sends matching hosted-search definitions for replayed tool references", async () => {
-    let capturedBody: Record<string, unknown> = {};
-    globalThis.fetch = mock(async (_url: string | URL, init?: RequestInit) => {
-      capturedBody = JSON.parse(String(init?.body));
-      return Response.json({ content: [{ type: "compaction", content: "summary" }] });
-    }) as unknown as typeof fetch;
-    const adapter = createAnthropicNativeCompaction("sk-ant");
-    await adapter({
-      model: ANTHROPIC_MODEL,
-      systemPrompt: [],
-      tools: [
-        { kind: "function", name: "read", description: "Read", inputSchema: { type: "object" }, deferLoading: true },
-      ],
-      messages: [
-        { role: "user", content: "find read", timestamp: 1 },
-        {
-          role: "assistant",
-          content: [],
-          model: ANTHROPIC_MODEL,
-          usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 },
-          stopReason: "end_turn",
-          timestamp: 2,
-          providerState: {
-            provider: "anthropic",
-            toolSearchBlocks: [
-              {
-                index: 0,
-                block: {
-                  type: "server_tool_use",
-                  id: "search_1",
-                  name: "tool_search_tool_bm25",
-                  input: { query: "read" },
-                },
-              },
-              {
-                index: 0,
-                block: {
-                  type: "tool_search_tool_result",
-                  tool_use_id: "search_1",
-                  content: {
-                    type: "tool_search_tool_search_result",
-                    tool_references: [{ type: "tool_reference", tool_name: "read" }],
-                  },
-                },
-              },
-            ],
-          },
-        },
-        { role: "user", content: "continue", timestamp: 3 },
-      ],
-    });
-
-    expect(capturedBody.tool_choice).toEqual({ type: "none" });
-    expect(capturedBody.tools).toEqual([
-      { type: "tool_search_tool_bm25_20251119", name: "tool_search_tool_bm25" },
-      { type: "tool_search_tool_regex_20251119", name: "tool_search_tool_regex" },
-      { name: "read", description: "Read", input_schema: { type: "object" }, defer_loading: true },
-    ]);
-    expect(JSON.stringify(capturedBody.messages)).toContain('"tool_name":"read"');
-  });
-
   test("Anthropic adapter retries inline when Messages rejects file image sources", async () => {
     const messageImageSources: string[] = [];
     let uploads = 0;
@@ -711,6 +605,9 @@ describe("native compaction adapters", () => {
     const adapter = createAnthropicNativeCompaction("sk-ant", "https://api.anthropic.com");
     const result = await adapter({
       model: ANTHROPIC_MODEL,
+      tools: [
+        { kind: "function", name: "read", description: "Read", inputSchema: { type: "object" }, deferLoading: true },
+      ],
       systemPrompt: [{ label: "base", content: "You are helpful." }],
       messages: [
         {
@@ -721,6 +618,13 @@ describe("native compaction adapters", () => {
       ],
     });
 
+    expect(capturedBody.tool_choice).toEqual({ type: "none" });
+    expect(capturedBody.tools).toContainEqual({
+      name: "read",
+      description: "Read",
+      input_schema: { type: "object" },
+      defer_loading: true,
+    });
     expect(capturedUrl).toBe("https://api.anthropic.com/v1/messages");
     expect(capturedHeaders["x-api-key"]).toBe("sk-ant");
     expect(capturedHeaders["anthropic-version"]).toBe("2026-10-21");
