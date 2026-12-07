@@ -366,6 +366,45 @@ describe("Anthropic message conversion", () => {
     expect(converted).toEqual([{ role: "assistant", content: [{ type: "text", text: "kept" }] }]);
   });
 
+  test("replays hosted search references against the current catalog without changing session history", async () => {
+    const references = ["available", "removed"].map((tool_name) => ({ type: "tool_reference" as const, tool_name }));
+    const call = {
+      type: "server_tool_use" as const,
+      id: "search_1",
+      name: "tool_search_tool_bm25" as const,
+      input: { query: "lookup" },
+    };
+    const result = {
+      type: "tool_search_tool_result" as const,
+      tool_use_id: call.id,
+      content: { type: "tool_search_tool_search_result" as const, tool_references: references },
+    };
+    const message = makeAssistantMessage({
+      providerState: {
+        provider: "anthropic",
+        toolSearchBlocks: [
+          { index: 0, block: call },
+          { index: 0, block: result },
+        ],
+      },
+    });
+    const catalog = references.map(({ tool_name }) => ({ name: tool_name, input_schema: { type: "object" as const } }));
+    for (const tools of [catalog, [catalog[1]], [], catalog]) {
+      const replay = await convertMessages([message], undefined, undefined, tools);
+      expect(replay[0].content).toEqual([
+        call,
+        {
+          ...result,
+          content: {
+            ...result.content,
+            tool_references: tools.map(({ name }) => ({ type: "tool_reference", tool_name: name })),
+          },
+        },
+        { type: "text", text: "Hello" },
+      ]);
+    }
+  });
+
   test("replays Anthropic provider-native web blocks as native server tool blocks", async () => {
     const toolSearchBlocks: NonNullable<AssistantMessage["providerState"]>["toolSearchBlocks"] = [
       {

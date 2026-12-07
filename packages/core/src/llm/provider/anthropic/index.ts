@@ -116,10 +116,12 @@ export function createAnthropicStream(apiKey?: string, baseUrl?: string): Stream
         }
 
         const systemBlocks = toAnthropicBlocks(context.systemPrompt);
+        const tools = convertTools(context.tools);
         const convertedMessages = await convertMessages(
           context.messages,
           context.compactionSummary,
           context.localImageLoader,
+          tools,
         );
         let referenced = { messages: convertedMessages, usesFiles: false };
         if (imageFiles) referenced = await imageFiles.reference(convertedMessages);
@@ -142,9 +144,7 @@ export function createAnthropicStream(apiKey?: string, baseUrl?: string): Stream
             max_tokens: maxTokens,
             system: systemBlocks,
             messages,
-            ...(context.tools.length > 0 && {
-              tools: convertTools(context.tools),
-            }),
+            ...(tools.length > 0 && { tools }),
             ...thinkingConfig,
           } as Anthropic.MessageCreateParams;
 

@@ -107,6 +107,7 @@ export class CompactionTimeoutError extends Error {
 
 export interface LLMCompactInput {
   model: Model;
+  tools?: import("./types").ToolDefinition[];
   /** Messages selected by the caller for summarization. */
   messages: Message[];
   systemPrompt: SystemSection[];
@@ -322,6 +323,7 @@ export async function compact(input: LLMCompactInput): Promise<LLMCompactResult>
           model: input.model,
           systemPrompt: input.systemPrompt,
           messages: input.messages,
+          tools: input.tools,
           compactionSummary: input.compactionSummary,
           sessionId: input.sessionId,
           localImageLoader: input.localImageLoader,

@@ -9,7 +9,7 @@ import { ProviderError, ProviderErrorType } from "../llm/types";
 import type { ToolOutputFileStore } from "../tool/executor";
 import type { Tool, ToolRunScope } from "../tool/types";
 import type { AssistantMessage, Message, ToolCallBlock } from "../types";
-import { streamAssistantMessage } from "./assistant";
+import { getModelVisibleTools, streamAssistantMessage } from "./assistant";
 import { getCompactionDecision, runCompaction } from "./compaction";
 import type { AgentLoopHookDispatcher } from "./loop-hooks";
 import { runToolCalls } from "./tool";
@@ -393,6 +393,7 @@ async function applyCompaction(
   const result = await runCompaction({
     messages,
     preservedMessages: options?.preservedMessages,
+    tools: getModelVisibleTools(request.config.model, request.config.tools, messages),
     model: request.config.model,
     systemPrompt: request.config.systemPrompt,
     compactionSummary: request.compactionSummary,

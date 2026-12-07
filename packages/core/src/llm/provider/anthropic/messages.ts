@@ -16,11 +16,13 @@ export async function convertMessages(
   messages: Message[],
   compactionSummary?: Record<string, unknown>,
   localImageLoader?: LocalImageLoader,
+  tools?: Anthropic.MessageCreateParams["tools"],
 ): Promise<Anthropic.MessageParam[]> {
+  const availableTools = tools && new Set(tools.filter((tool) => "name" in tool).map((tool) => tool.name));
   let result = buildAnthropicCompactionPrefix(compactionSummary);
 
   for (const message of messages) {
-    const converted = await convertAnthropicMessage(message, localImageLoader);
+    const converted = await convertAnthropicMessage(message, localImageLoader, availableTools);
     result = appendAnthropicConvertedMessage(result, converted);
   }
 
@@ -91,6 +93,7 @@ export function buildAnthropicCompactionPrefix(compactionSummary?: Record<string
 export async function convertAnthropicMessage(
   message: Message,
   localImageLoader?: LocalImageLoader,
+  availableTools?: ReadonlySet<string>,
 ): Promise<ConvertedAnthropicMessage> {
   if (message.role === "user") {
     let userBlocks: Anthropic.Messages.ContentBlockParam[];
@@ -113,7 +116,7 @@ export async function convertAnthropicMessage(
     return {
       message: {
         role: "assistant",
-        content: convertAssistantContent(message),
+        content: convertAssistantContent(message, availableTools),
       },
       coalesceWithPreviousUser: false,
     };
@@ -249,12 +252,26 @@ function convertContentBlock(block: ContentBlock): Anthropic.ContentBlockParam {
   }
 }
 
-function convertAssistantContent(message: Extract<Message, { role: "assistant" }>): Anthropic.ContentBlockParam[] {
+function convertAssistantContent(
+  message: Extract<Message, { role: "assistant" }>,
+  availableTools?: ReadonlySet<string>,
+): Anthropic.ContentBlockParam[] {
   const content: Anthropic.ContentBlockParam[] = [];
   const searchBlocks = message.providerState?.provider === "anthropic" ? message.providerState.toolSearchBlocks : [];
   for (let index = 0; index <= message.content.length; index++) {
     for (const entry of searchBlocks) {
-      if (entry.index === index) content.push(entry.block);
+      if (entry.index !== index) continue;
+      const block = entry.block;
+      if (
+        availableTools &&
+        block.type === "tool_search_tool_result" &&
+        block.content.type === "tool_search_tool_search_result"
+      ) {
+        const tool_references = block.content.tool_references.filter((ref) => availableTools.has(ref.tool_name));
+        content.push({ ...block, content: { ...block.content, tool_references } });
+      } else {
+        content.push(block);
+      }
     }
     const block = message.content[index];
     if (!block) continue;

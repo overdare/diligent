@@ -36,6 +36,7 @@ export type {
   NativeCompactionInput,
   NativeCompactionLookup,
   NativeCompactionResult,
+  NativeCompactionSkipped,
   NativeCompactionSuccess,
   NativeCompactionUnsupported,
 } from "./provider/native-compaction";

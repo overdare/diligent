@@ -13,6 +13,8 @@ import type {
 } from "@diligent/core/provider-contract";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE, ProviderError } from "@diligent/core/provider-contract";
 import { z } from "zod";
+import type { NativeCompactionInput } from "../../src/llm/provider/native-compaction";
+import type { Tool } from "../../src/tool/types";
 
 const TEST_MODEL: Model = {
   modelId: "test-model",
@@ -107,6 +109,61 @@ describe("Agent", () => {
     );
 
     expect(agent.getMessages()).toEqual([restoredMessage]);
+  });
+
+  test.each(["manual", "automatic"])("%s compaction receives the current model-visible tools", async (mode) => {
+    const compactionInputs: NativeCompactionInput[] = [];
+    const contexts: StreamContext[] = [];
+    const currentTools: Tool[] = [
+      {
+        name: "read",
+        description: "Read a file",
+        parameters: z.object({ path: z.string() }),
+        exposure: "deferred",
+        async execute() {
+          return { output: "read" };
+        },
+      },
+      {
+        name: "browse",
+        description: "Browse the web",
+        parameters: z.object({}),
+        modelExposure: { kind: "provider_builtin", capability: "web" },
+        async execute() {
+          return { output: "browse" };
+        },
+      },
+    ];
+    const agent = new Agent(TEST_MODEL, [], [], {
+      llmCompactionFn: async (input) => {
+        compactionInputs.push(input);
+        return { status: "ok", compactionSummary: { type: "compaction", content: "summary" } };
+      },
+      llmMsgStreamFn: (_model, context) => {
+        contexts.push(context);
+        return makeStreamFn(makeAssistant())();
+      },
+    });
+    agent.tools = currentTools;
+    const previous = makeAssistant("x".repeat(200_000));
+    previous.usage.inputTokens = 90_000;
+    agent.restore([previous]);
+
+    if (mode === "manual") await agent.compact();
+    await agent.prompt({ role: "user", content: "continue", timestamp: 1 });
+
+    expect(compactionInputs).toHaveLength(1);
+    expect(compactionInputs[0]?.tools).toEqual(contexts[0]?.tools);
+    expect(compactionInputs[0]?.tools).toEqual([
+      {
+        kind: "function",
+        name: "read",
+        description: "Read a file",
+        inputSchema: expect.any(Object),
+        deferLoading: true,
+      },
+      { kind: "provider_builtin", capability: "web" },
+    ]);
   });
 
   test("failed native compaction preserves the checkpoint and history for the next model response", async () => {

@@ -7,7 +7,7 @@ type ProviderToolUseBlock = Extract<ContentBlock, { type: "provider_tool_use" }>
 type WebSearchResultBlock = Extract<ContentBlock, { type: "web_search_result" }>;
 type WebFetchResultBlock = Extract<ContentBlock, { type: "web_fetch_result" }>;
 
-export function convertTools(tools: ToolDefinition[]): Anthropic.MessageCreateParams["tools"] {
+export function convertTools(tools: ToolDefinition[]): NonNullable<Anthropic.MessageCreateParams["tools"]> {
   const converted: NonNullable<Anthropic.MessageCreateParams["tools"]> = [];
   if (tools.some((tool) => tool.kind === "function" && tool.deferLoading)) {
     const functions = new Set(tools.filter((tool) => tool.kind === "function").map((tool) => tool.name));

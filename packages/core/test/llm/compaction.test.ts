@@ -255,6 +255,29 @@ describe("compact", () => {
     expect(result.displaySummary).toBe("local summary");
   });
 
+  it("falls back locally for a skipped native compaction and retries the next input", async () => {
+    let calls = 0;
+    const llmCompactionFn: NativeCompactFn = async () => {
+      calls += 1;
+      return calls === 1 ? { status: "skipped" } : { status: "ok", summary: "native summary" };
+    };
+    const input = {
+      model: TEST_MODEL,
+      messages: [userMsg("hello")],
+      systemPrompt: [],
+      config: { reservePercent: 16 },
+      llmCompactionFn,
+      streamFn: makeStreamFn("local summary"),
+    };
+
+    expect(await compact(input)).toMatchObject({ mode: "local", displaySummary: "local summary" });
+    expect(await compact({ ...input, messages: [userMsg("longer follow-up")] })).toMatchObject({
+      mode: "native",
+      displaySummary: "native summary",
+    });
+    expect(calls).toBe(2);
+  });
+
   it("skips native compaction for a model the same adapter already reported unsupported", async () => {
     let nativeCalls = 0;
     const llmCompactionFn: NativeCompactFn = async () => {

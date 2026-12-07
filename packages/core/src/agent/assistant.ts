@@ -13,6 +13,7 @@ import type {
   StreamFunction,
   SystemSection,
   ThinkingEffort,
+  ToolDefinition,
 } from "../llm/types";
 import { resolveMaxTokens } from "../llm/types";
 import { toToolInputSchema } from "../tool/input-schema";
@@ -32,6 +33,17 @@ function toFunctionToolDefinition(
     inputSchema: toToolInputSchema(tool),
     ...(deferLoading && { deferLoading: true }),
   };
+}
+
+export function getModelVisibleTools(model: Model, tools: Tool[], messages: Message[]): ToolDefinition[] {
+  const hostedSearch = model.provider === "anthropic";
+  let discovered: Map<string, FunctionToolDefinition> | undefined;
+  if (model.provider === "gemini" && tools.some((tool) => tool.modelExposure?.kind === "client_tool_search")) {
+    discovered = getDiscoveredTools(messages);
+  }
+  return tools
+    .filter((tool) => hostedSearch || tool.exposure !== "deferred" || discovered?.has(tool.name))
+    .map((tool) => tool.modelExposure ?? toFunctionToolDefinition(tool, hostedSearch && tool.exposure === "deferred"));
 }
 
 function createAssistantMessage(model: ModelRef): AssistantMessage {
@@ -79,23 +91,11 @@ export async function streamAssistantMessage(
   stream: AgentStream,
   generateItemId: () => string,
 ): Promise<AssistantMessage> {
-  const hostedSearch = request.config.model.provider === "anthropic";
-  let discovered: Map<string, FunctionToolDefinition> | undefined;
-  if (
-    request.config.model.provider === "gemini" &&
-    runtime.tools.some((t) => t.modelExposure?.kind === "client_tool_search")
-  ) {
-    discovered = getDiscoveredTools(messages);
-  }
   const context: StreamContext = {
     localImageLoader: request.config.localImageLoader,
     systemPrompt: runtime.systemPrompt,
     messages,
-    tools: runtime.tools
-      .filter((tool) => hostedSearch || tool.exposure !== "deferred" || discovered?.has(tool.name))
-      .map(
-        (tool) => tool.modelExposure ?? toFunctionToolDefinition(tool, hostedSearch && tool.exposure === "deferred"),
-      ),
+    tools: getModelVisibleTools(request.config.model, runtime.tools, messages),
     compactionSummary: request.compactionSummary,
   };
 

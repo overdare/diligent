@@ -111,6 +111,7 @@ function stripOutputImagesForSummarization(messages: Message[]): Message[] {
 
 export interface RunCompactionInput {
   messages: Message[];
+  tools?: import("../llm/types").ToolDefinition[];
   /** Messages kept verbatim after the compacted history, such as a newly submitted user message. */
   preservedMessages?: Message[];
   model: Model;
@@ -242,6 +243,7 @@ export async function runCompaction(input: RunCompactionInput): Promise<RunCompa
   const result = await llmCompact({
     model: input.model,
     messages: messagesToSummarize,
+    tools: input.tools,
     systemPrompt: input.systemPrompt,
     compactionSummary: input.compactionSummary,
     sessionId: input.sessionId,
