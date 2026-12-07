@@ -117,8 +117,13 @@ export class Agent {
     this._running = true;
     const ownsTurnScope = options?.turnScope === undefined;
     const turnScope = options?.turnScope ?? createStreamTurnScope();
+    let preserveSteeringOnFailure = false;
+    const runtime = this.createLoopRuntime(turnScope);
+    runtime.hooks.preserveSteeringOnFailure = () => {
+      preserveSteeringOnFailure = true;
+    };
     try {
-      const result = await runAgentLoop(this.messages, userMessage, this.createLoopRuntime(turnScope), signal);
+      const result = await runAgentLoop(this.messages, userMessage, runtime, signal);
       this.messages = result.messages;
       if (result.compactionSummary !== undefined) {
         this.compactionSummary = result.compactionSummary;
@@ -129,7 +134,7 @@ export class Agent {
       this._running = false;
       this.toolInterruptRequested = false;
       this.abortActiveToolBatch = undefined;
-      this.drainPendingMessages();
+      if (!preserveSteeringOnFailure || signal?.aborted) this.drainPendingMessages();
     }
   }
 

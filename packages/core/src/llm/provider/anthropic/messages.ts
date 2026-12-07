@@ -20,13 +20,23 @@ export async function convertMessages(
 ): Promise<Anthropic.MessageParam[]> {
   const availableTools = tools && new Set(tools.filter((tool) => "name" in tool).map((tool) => tool.name));
   let result = buildAnthropicCompactionPrefix(compactionSummary);
+  const openPausedMessages = new Set<Anthropic.MessageParam>();
 
   for (const message of messages) {
     const converted = await convertAnthropicMessage(message, localImageLoader, availableTools);
+    if (
+      message.role === "assistant" &&
+      message.providerState?.provider === "anthropic" &&
+      message.providerState.paused
+    ) {
+      openPausedMessages.add(converted.message);
+    } else if (message.role !== "tool_result") {
+      openPausedMessages.clear();
+    }
     result = appendAnthropicConvertedMessage(result, converted);
   }
 
-  return applyAnthropicLastUserCacheBreakpoint(dropUnresolvedServerToolUses(result));
+  return applyAnthropicLastUserCacheBreakpoint(dropUnresolvedServerToolUses(result, openPausedMessages));
 }
 
 /**
@@ -34,7 +44,10 @@ export async function convertMessages(
  * as the final message (pause_turn) or followed solely by client tool_result blocks (the API then runs the
  * deferred call). Once a later turn ends it, every request fails with a 400, so replay drops the call.
  */
-function dropUnresolvedServerToolUses(messages: Anthropic.MessageParam[]): Anthropic.MessageParam[] {
+function dropUnresolvedServerToolUses(
+  messages: Anthropic.MessageParam[],
+  openPausedMessages: Set<Anthropic.MessageParam>,
+): Anthropic.MessageParam[] {
   const resolvedIds = new Set<string>();
   for (const message of messages) {
     if (typeof message.content === "string") continue;
@@ -56,7 +69,12 @@ function dropUnresolvedServerToolUses(messages: Anthropic.MessageParam[]): Anthr
   for (let index = 0; index < messages.length; index++) {
     const message = messages[index];
     if (message.role === "assistant" && Array.isArray(message.content) && message.content.length === 0) continue;
-    if (message.role !== "assistant" || typeof message.content === "string" || index === openTurnIndex) {
+    if (
+      message.role !== "assistant" ||
+      typeof message.content === "string" ||
+      index === openTurnIndex ||
+      openPausedMessages.has(message)
+    ) {
       result.push(message);
       continue;
     }
