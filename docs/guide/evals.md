@@ -82,7 +82,7 @@ Local ChatGPT subscription evals are explicitly selected with `--provider chatgp
 Diligent auth store, token refresh, browser opener, and localhost callback as the product runtime. Rotated refresh
 tokens are persisted before model use. Missing credentials or one clear authentication rejection may open the browser;
 schema, network, model, and eval assertion failures do not trigger login. ChatGPT is not part of default profiles,
-GitHub-hosted matrices, or CI secrets. Scheduled ChatGPT runs use only the shared self-hosted runner described in
+GitHub-hosted matrices, or CI secrets. Automated ChatGPT runs use only the shared self-hosted runner described in
 [ChatGPT OAuth on the shared runner](#chatgpt-oauth-on-the-shared-runner).
 
 `--non-interactive` never opens a browser. Missing, expired, or rejected credentials then fail with a classified
@@ -216,10 +216,16 @@ probability.
 The standalone core and runtime workflows remain available through `workflow_dispatch` and `workflow_call`, but have
 no schedule and therefore do not duplicate the daily graph. They may filter to one task or provider; leaving filters
 empty preserves their complete-suite behavior. **Runtime Evals** also accepts `models: catalog` and an optional
-capability. A catalog run is manual only, runs once on Ubuntu, and is not part of the daily graph. Selecting the
+capability. The full catalog run is manual and is not part of the daily graph. Selecting the
 `chatgpt` provider in either workflow runs the job on the shared self-hosted runner described in
 [ChatGPT OAuth on the shared runner](#chatgpt-oauth-on-the-shared-runner). Scheduled and standalone workflows remain
 shadow signals disconnected from Release.
+
+**ChatGPT Model Compatibility** calls **Runtime Evals** after a push to `main` changes the ChatGPT provider's `models.ts`
+or `headers.ts`. It compares the catalogs before and after the push and runs `basic_response` for each added model ID.
+If the headers change, it checks every current ChatGPT model instead. Removing models or editing card metadata alone
+does not start a live call. Each probe selects the model explicitly, uses the real OAuth transport, and retains its
+own report even when another model fails. This detects regressions after merge; it is not a PR or release gate.
 
 ## Model capability matrix
 
@@ -308,9 +314,10 @@ One-time setup on the shared machine:
    sign-in with the test account. The command prints the sign-in URL, and the callback listens on `localhost:1455`. On
    a headless machine, forward that port over SSH and open the printed URL locally.
 
-Runs are manual for now. Dispatch them periodically and before every release. Token refresh is automatic, and rotated
-tokens are written back to the file. When the refresh token expires or is revoked, every ChatGPT cell becomes
-`NOT RUN` with code `provider_auth.credentials_rejected`, or `provider_auth.credentials_missing` if the file is absent.
+Full runs are manual. Dispatch them before every release; the post-merge probe checks only basic responses.
+Token refresh is automatic, and rotated tokens are written back to the file. When the refresh token expires or is
+revoked, every ChatGPT cell becomes `NOT RUN` with code `provider_auth.credentials_rejected`, or
+`provider_auth.credentials_missing` if the file is absent.
 A default run fails with a configuration error instead. Neither case opens a browser. To renew, repeat step 3 on the
 shared machine and re-dispatch the workflow. Failures appear in the run's job summary and in the
 `runtime-evals-chatgpt-*` or `core-evals-chatgpt-*` artifact.

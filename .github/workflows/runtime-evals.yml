@@ -33,20 +33,26 @@ on:
         type: string
   workflow_call:
     inputs:
+      chatgpt_probe_models:
+        description: "JSON array of model IDs selected by the post-merge compatibility workflow"
+        type: string
+        required: false
       artifact_retention_days:
         required: false
         type: number
         default: 90
     secrets:
+      # Default API-key runs validate their required credentials in the CLI. OAuth probes need none.
       OPENAI_API_KEY:
-        required: true
+        required: false
       ANTHROPIC_API_KEY:
-        required: true
+        required: false
       GEMINI_API_KEY:
         required: false
 
 concurrency:
-  group: ${{ github.repository }}-model-evals
+  # Each push covers a distinct set of new models. Do not replace a pending push with a later one.
+  group: ${{ github.repository }}-model-evals${{ inputs.chatgpt_probe_models && format('-push-{0}', github.run_id) || '' }}
   cancel-in-progress: false
 
 permissions:
@@ -63,7 +69,7 @@ env:
 jobs:
   runtime-evals:
     name: Runtime eval suite (shadow, ${{ matrix.os }})
-    if: ${{ inputs.provider != 'chatgpt' }}
+    if: ${{ !inputs.chatgpt_probe_models && inputs.provider != 'chatgpt' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 360
     strategy:
@@ -113,13 +119,25 @@ jobs:
   # Credentials never enter GitHub: the runner's .env sets DILIGENT_EVAL_CHATGPT_AUTH_FILE. Never add pull_request
   # triggers to this workflow; see docs/guide/evals.md before changing runner access.
   runtime-evals-chatgpt:
-    name: Runtime eval suite (ChatGPT OAuth, shared runner)
-    if: ${{ inputs.provider == 'chatgpt' }}
+    name: ChatGPT OAuth (${{ matrix.model || 'selected profiles' }})
+    if: >-
+      ${{
+        (github.event_name == 'workflow_dispatch' && inputs.provider == 'chatgpt') ||
+        (github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.chatgpt_probe_models != '')
+      }}
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        model: ${{ fromJSON(inputs.chatgpt_probe_models || '[""]') }}
     runs-on: [self-hosted, diligent-chatgpt-oauth]
     timeout-minutes: 360
     env:
       # The ChatGPT path must never borrow an API key; clear any machine-level value.
       OPENAI_API_KEY: ""
+      EVAL_MODELS: ${{ inputs.chatgpt_probe_models && 'catalog' || inputs.models || 'default' }}
+      EVAL_MODEL: ${{ matrix.model || inputs.model || '' }}
+      EVAL_CAPABILITY: ${{ inputs.chatgpt_probe_models && 'basic_response' || inputs.capability || '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -149,7 +167,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: runtime-evals-chatgpt-${{ github.run_id }}-${{ github.run_attempt }}
+          name: runtime-evals-chatgpt-${{ github.run_id }}-${{ github.run_attempt }}${{ inputs.chatgpt_probe_models && format('-{0}', strategy.job-index) || '' }}
           path: artifacts/evals/runtime-*
           if-no-files-found: warn
           retention-days: ${{ inputs.artifact_retention_days || 30 }}
