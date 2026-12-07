@@ -5,6 +5,7 @@ import { MAX_OUTPUT_BYTES, truncateHeadTail, truncateTail } from "@diligent/core
 import { existsSync } from "fs";
 import { z } from "zod";
 import { spawnProcess, TERMINAL_UNSUPPORTED_MESSAGE, type TerminalSpawner } from "../util/process";
+import { addRgToShellPath } from "../util/ripgrep";
 import { TerminalTextDecoder } from "../util/terminal-output";
 import { type RuntimeToolHost, requestToolApprovalOutcome, resolveRejectedApproval } from "./capabilities";
 import { createCommandRenderPayload } from "./render-payload";
@@ -243,8 +244,9 @@ export function filterSensitiveEnv(env: NodeJS.ProcessEnv): Record<string, strin
  * A terminal makes pagers interactive and nobody can press `q` for the model, so pagers default to `cat`. `TERM`
  * defaults to the terminal type the PTY emulates. Values the user already set win.
  */
-function commandEnv(tty: boolean | undefined): Record<string, string | undefined> {
+function commandEnv(cwd: string, tty?: boolean): Record<string, string | undefined> {
   const env = filterSensitiveEnv(process.env);
+  addRgToShellPath(env, cwd);
   return tty ? { TERM: "xterm-256color", PAGER: "cat", GIT_PAGER: "cat", ...env } : env;
 }
 
@@ -264,7 +266,7 @@ async function runWithPipes(argv: string[], run: CommandRun): Promise<{ exitCode
     cwd: run.cwd,
     stdout: "pipe",
     stderr: "pipe",
-    env: commandEnv(false),
+    env: commandEnv(run.cwd),
     signal: run.signal,
     cleanupGroupOnExit: true,
   });
@@ -316,7 +318,7 @@ async function runInTerminal(
   };
   const proc = spawnTerminal(argv, {
     cwd: run.cwd,
-    env: commandEnv(true),
+    env: commandEnv(run.cwd, true),
     signal: run.signal,
     cleanupGroupOnExit: true,
     onData: (data) => append(decoder.write(data)),
@@ -383,7 +385,7 @@ async function runForeground(
         shellArgs,
         {
           cwd,
-          env: commandEnv(true),
+          env: commandEnv(cwd, true),
           signal: ac.signal,
           onExit: disarmCancellation,
         },
@@ -532,7 +534,7 @@ function createYieldingBashTool(
 
       const entry = registry.start(owner, args.command, resolveShell(args.command, args.tty), {
         cwd,
-        env: commandEnv(args.tty),
+        env: commandEnv(cwd, args.tty),
         tty: args.tty,
       });
       // biome-ignore lint/plugin/no-tiny-function: listener identity: added and removed by reference
