@@ -32,12 +32,12 @@ import {
 } from "../tools/bundled-provider";
 import { createRuntimeToolHost } from "../tools/capabilities";
 import { CodeModeSession } from "../tools/code-mode/session";
-import { applyCodeMode } from "../tools/code-mode/tools";
+import { assembleModelTools } from "../tools/code-mode/tools";
 import { buildDefaultTools } from "../tools/defaults";
 import { buildMcpNeedsAuthNote, getMcpManager } from "../tools/mcp";
 import type { PluginDiscoveryMode } from "../tools/plugin-loader";
 import { ShellProcessRegistry } from "../tools/shell-processes";
-import { applyToolSearch, type ToolSearchPolicy } from "../tools/tool-search";
+import type { ToolSearchPolicy } from "../tools/tool-search";
 import type { ConfigReloadResult } from "./config-handlers";
 import type { CreateAgentArgs, DiligentAppServerConfig } from "./server";
 
@@ -258,6 +258,10 @@ async function buildRuntimeAgentTools(
       provider: model.provider as ProviderName,
     });
   }
+  const toolSearchPolicy: ToolSearchPolicy | undefined = args.toolSearchPolicy && {
+    ...args.toolSearchPolicy,
+    mode: runtimeConfig.diligent.tools?.toolSearch ?? "client",
+  };
   if (toolsResult.registry) {
     toolsResult.registry.updateDeps({
       parentSystemPrompt,
@@ -269,6 +273,7 @@ async function buildRuntimeAgentTools(
       fastMode,
       agentDefinitions: runtimeConfig.agentDefinitions,
       parentTools: filteredTools,
+      toolSearchPolicy,
       getParentSessionId: getSessionId,
       approve,
       ask,
@@ -282,25 +287,17 @@ async function buildRuntimeAgentTools(
       getUserId,
     });
   }
-  // `filteredTools` stays the direct list: children inherit it and apply code mode to their own copy.
-  let toolSearchMode = runtimeConfig.diligent.tools?.toolSearch;
-  if (!toolSearchMode) {
-    toolSearchMode = args.toolSearchPolicy ? "client" : "off";
-  }
-  let searchReadyTools = filteredTools;
-  if (toolSearchMode === "client" && args.toolSearchPolicy) {
-    searchReadyTools = applyToolSearch(
-      filteredTools,
-      { ...args.toolSearchPolicy, mode: toolSearchMode },
-      model.provider,
-    );
-  }
   const codeModeSession = existingAgent?.codeModeSession ?? new CodeModeSession({ cwd });
-  const tools = applyCodeMode(searchReadyTools, {
-    codeMode,
-    session: codeModeSession,
-    outputStore: selectedOutputStore ?? toolOutputStore,
-  });
+  const tools = assembleModelTools(
+    filteredTools,
+    {
+      codeMode,
+      session: codeModeSession,
+      outputStore: selectedOutputStore ?? toolOutputStore,
+    },
+    model.provider,
+    toolSearchPolicy,
+  );
   return { tools, registry: toolsResult.registry, codeModeSession, availableTools: filteredTools };
 }
 

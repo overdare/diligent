@@ -352,7 +352,11 @@ describe("AgentRegistry", () => {
       const registry = new AgentRegistry(
         makeCollabDeps({
           // Code mode renders input schemas into the exec description, so these tools need real Zod parameters.
-          parentTools: ["read", "plan"].map((name) => ({ ...makeTool(name), parameters: z.object({}) })),
+          parentTools: ["read", "plan", "rare_lookup", "create_goal"].map((name) => ({
+            ...makeTool(name),
+            parameters: z.object({}),
+          })),
+          toolSearchPolicy: { mode: "client", coreTools: new Set(["read", "plan"]), groups: [] },
           codeMode,
           sessionManagerFactory: makeInspectingSessionManagerFactory((agent) => {
             inspectedAgent = agent;
@@ -363,9 +367,10 @@ describe("AgentRegistry", () => {
       const { threadId } = registry.spawn({ prompt: "inspect", description: "inspect", agentType: "general" });
       await registry.wait([threadId], 5000);
 
-      expect(inspectedAgent?.tools.map((tool) => tool.name)).toEqual(
-        codeMode === "only" ? ["plan", "exec", "exec_wait"] : ["read", "plan", "exec", "exec_wait"],
-      );
+      const names = ["plan", "exec", "exec_wait", "rare_lookup"];
+      if (codeMode !== "only") names.unshift("read");
+      expect(inspectedAgent?.tools.map((tool) => tool.name)).toEqual(names);
+      expect(inspectedAgent?.tools.find((tool) => tool.name === "rare_lookup")?.exposure).toBe("deferred");
       const result = await inspectedAgent!.tools
         .find((tool) => tool.name === "exec")!
         .execute(

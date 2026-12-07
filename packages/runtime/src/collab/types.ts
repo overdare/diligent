@@ -13,6 +13,7 @@ import type { AgentLoopHookFactory } from "../tools/bundled-provider";
 import type { ApprovalHandler } from "../tools/capabilities";
 import type { CodeMode } from "../tools/code-mode/tools";
 import type { ShellProcessRegistry } from "../tools/shell-processes";
+import type { ToolSearchPolicy } from "../tools/tool-search";
 import type { UserInputRequest, UserInputResponse } from "../tools/user-input-types";
 import type { AgentProgressTracker } from "./progress";
 
@@ -112,4 +113,5 @@ export interface CollabToolDeps {
   agentLoopHookFactories?: readonly AgentLoopHookFactory[];
   /** `tools.codeMode` applied to each child agent's tool list (each child gets its own cells and store). */
   codeMode?: CodeMode;
+  toolSearchPolicy?: ToolSearchPolicy;
 }

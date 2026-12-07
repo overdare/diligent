@@ -1,11 +1,13 @@
 // @summary Code mode tools (exec, exec_wait) and the model-facing tool assembly for tools.codeMode
 
 import type { ToolGate } from "@diligent/core/agent";
+import type { ProviderName } from "@diligent/core/provider-contract";
 import type { Tool, ToolOutputFileStore, ToolResult } from "@diligent/core/tool-contract";
 import { z } from "zod";
 import { hasBuiltinBashWait, isYieldingBash, restrictBash, supportsPrivateBash } from "../bash";
 import { createToolEndRenderPayloadFromInput } from "../render-strategies";
 import { TOOL_CAPABILITIES } from "../tool-metadata";
+import { applyToolSearch, type ToolSearchPolicy } from "../tool-search";
 import {
   buildExecDescription,
   DEFAULT_MAX_OUTPUT_TOKENS,
@@ -77,7 +79,16 @@ export interface CodeModeAssemblyOptions {
  * - `only`: nested-eligible tools are hidden from the model and reachable only through `exec`.
  * Tools flagged `codeModeDirect` and provider-native tools (`modelExposure`) are never nested.
  */
-export function applyCodeMode(tools: Tool[], options: CodeModeAssemblyOptions): Tool[] {
+export function assembleModelTools(
+  tools: Tool[],
+  options: CodeModeAssemblyOptions,
+  provider?: ProviderName,
+  policy?: ToolSearchPolicy,
+): Tool[] {
+  if (options.codeMode !== "off") {
+    tools = tools.filter((tool) => tool.name !== EXEC_TOOL_NAME && tool.name !== EXEC_WAIT_TOOL_NAME);
+  }
+  if (provider && policy) tools = applyToolSearch(tools, policy, provider);
   const canYieldBash = hasBuiltinBashWait(tools);
   const deferredTools = tools.filter((tool) => tool.exposure === "deferred");
   const eagerTools = tools.filter((tool) => tool.exposure !== "deferred");
@@ -95,12 +106,10 @@ export function applyCodeMode(tools: Tool[], options: CodeModeAssemblyOptions): 
   const direct = eagerTools
     .filter(
       (tool) =>
-        tool.name !== EXEC_TOOL_NAME &&
-        tool.name !== EXEC_WAIT_TOOL_NAME &&
-        (options.codeMode === "on" ||
-          !isNested(tool) ||
-          supportsPrivateBash(tool) ||
-          (canYieldBash && isYieldingBash(tool))),
+        options.codeMode === "on" ||
+        !isNested(tool) ||
+        supportsPrivateBash(tool) ||
+        (canYieldBash && isYieldingBash(tool)),
     )
     .map((tool) => {
       if (isYieldingBash(tool)) {
@@ -149,6 +158,8 @@ export function applyCodeMode(tools: Tool[], options: CodeModeAssemblyOptions): 
     isNested(tool) ? gateDirectTool(tool, options.session.gate) : tool,
   );
 }
+
+export { assembleModelTools as applyCodeMode };
 
 function gateDirectTool(tool: Tool, gate: ToolGate): Tool {
   return {

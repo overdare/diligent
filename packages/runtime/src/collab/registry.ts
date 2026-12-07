@@ -22,7 +22,7 @@ import { isSafeSessionId } from "../session/types";
 import { createRuntimeToolHost } from "../tools/capabilities";
 import { forkToolForChild } from "../tools/child-fork";
 import { CodeModeSession } from "../tools/code-mode/session";
-import { applyCodeMode } from "../tools/code-mode/tools";
+import { assembleModelTools } from "../tools/code-mode/tools";
 import { buildDefaultTools } from "../tools/defaults";
 import { COLLAB_TOOL_NAMES, TOOL_CAPABILITIES } from "../tools/tool-metadata";
 import { NicknamePool } from "./nicknames";
@@ -203,6 +203,7 @@ export class AgentRegistry {
       observeModelAttempt: next.observeModelAttempt,
       agentLoopHookFactories: next.agentLoopHookFactories,
       codeMode: next.codeMode,
+      toolSearchPolicy: next.toolSearchPolicy,
     };
     // Sync the collab event handler if it was updated
     if (next.onCollabEvent !== undefined) {
@@ -437,11 +438,16 @@ export class AgentRegistry {
         });
 
         const filteredTools = result.tools.filter((tool) => allowedChildToolNames.has(tool.name));
-        const exposedTools = applyCodeMode(filteredTools, {
-          codeMode: this.deps.codeMode ?? "on",
-          session: childCodeModeSession,
-          outputStore: this.deps.toolOutputStore ?? toolOutputStore,
-        });
+        const exposedTools = assembleModelTools(
+          filteredTools,
+          {
+            codeMode: this.deps.codeMode ?? "on",
+            session: childCodeModeSession,
+            outputStore: this.deps.toolOutputStore ?? toolOutputStore,
+          },
+          childModel.provider,
+          this.deps.toolSearchPolicy,
+        );
         const loopHooks =
           this.deps.agentLoopHookFactories?.flatMap((createHooks) =>
             createHooks({
