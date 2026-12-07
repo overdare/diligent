@@ -5,16 +5,11 @@ import { MAX_OUTPUT_BYTES, truncateHeadTail, truncateTail } from "@diligent/core
 import { existsSync } from "fs";
 import { z } from "zod";
 import { spawnProcess, TERMINAL_UNSUPPORTED_MESSAGE, type TerminalSpawner } from "../util/process";
+import { addRgToShellPath } from "../util/ripgrep";
 import { TerminalTextDecoder } from "../util/terminal-output";
 import { type RuntimeToolHost, requestToolApprovalOutcome, resolveRejectedApproval } from "./capabilities";
 import { createCommandRenderPayload } from "./render-payload";
 import { SHELL_INPUT_LIMIT, type ShellProcess, type ShellProcessRegistry } from "./shell-processes";
-
-const ForegroundBashParams = z.object({
-  command: z.string().min(1).describe("The shell command to execute"),
-  description: z.string().optional().describe("Short description of what the command does (5-10 words)"),
-  timeout: z.number().positive().optional().describe("Foreground timeout in milliseconds. Default: 120000 (2 min)"),
-});
 
 const DEFAULT_TIMEOUT = 120_000;
 const BASH_DESCRIPTION =
@@ -29,9 +24,16 @@ const outputBudget = z
   .positive()
   .max(250_000)
   .optional()
-  .describe("Maximum output tokens (default 10000 for background commands).");
-const TerminalForegroundBashParams = ForegroundBashParams.extend({
+  .describe(
+    "Model-facing output budget in tokens (default 10000 for background commands). Inside exec, the script gets the guest limit; budget the model's result on exec instead.",
+  );
+const ForegroundBashParams = z.object({
+  command: z.string().min(1).describe("The shell command to execute"),
+  description: z.string().optional().describe("Short description of what the command does (5-10 words)"),
+  timeout: z.number().positive().optional().describe("Foreground timeout in milliseconds. Default: 120000 (2 min)"),
   max_output_tokens: outputBudget,
+});
+const TerminalForegroundBashParams = ForegroundBashParams.extend({
   tty: z
     .boolean()
     .optional()
@@ -170,6 +172,7 @@ const ENV_PASSTHROUGH_ALLOWLIST = new Set(["GH_TOKEN", "GITHUB_TOKEN"]);
  * Convert Windows-style backslash paths to forward slashes so bash doesn't
  * strip them as escape sequences. e.g. C:\Users\foo → C:/Users/foo
  */
+// biome-ignore lint/plugin/no-tiny-function: names the Windows drive-path rewrite formula
 function normalizePathSeparators(command: string): string {
   return command.replace(/([A-Za-z]):\\([\w\\. -]*)/g, (_, drive, rest) => `${drive}:/${rest.replace(/\\/g, "/")}`);
 }
@@ -241,8 +244,9 @@ export function filterSensitiveEnv(env: NodeJS.ProcessEnv): Record<string, strin
  * A terminal makes pagers interactive and nobody can press `q` for the model, so pagers default to `cat`. `TERM`
  * defaults to the terminal type the PTY emulates. Values the user already set win.
  */
-function commandEnv(tty: boolean | undefined): Record<string, string | undefined> {
+function commandEnv(cwd: string, tty?: boolean): Record<string, string | undefined> {
   const env = filterSensitiveEnv(process.env);
+  addRgToShellPath(env, cwd);
   return tty ? { TERM: "xterm-256color", PAGER: "cat", GIT_PAGER: "cat", ...env } : env;
 }
 
@@ -262,7 +266,7 @@ async function runWithPipes(argv: string[], run: CommandRun): Promise<{ exitCode
     cwd: run.cwd,
     stdout: "pipe",
     stderr: "pipe",
-    env: commandEnv(false),
+    env: commandEnv(run.cwd),
     signal: run.signal,
     cleanupGroupOnExit: true,
   });
@@ -290,7 +294,13 @@ async function runWithPipes(argv: string[], run: CommandRun): Promise<{ exitCode
 
   const stdout = Buffer.concat(stdoutChunks).toString();
   const stderr = Buffer.concat(stderrChunks).toString();
-  return { exitCode, output: stderr ? `${stdout}${stdout ? "\n" : ""}[stderr]\n${stderr}` : stdout };
+  let output: string;
+  if (stderr) {
+    output = `${stdout}${stdout ? "\n" : ""}[stderr]\n${stderr}`;
+  } else {
+    output = stdout;
+  }
+  return { exitCode, output };
 }
 
 /** A terminal merges stdout and stderr into one stream; escape sequences are removed for every reader. */
@@ -308,7 +318,7 @@ async function runInTerminal(
   };
   const proc = spawnTerminal(argv, {
     cwd: run.cwd,
-    env: commandEnv(true),
+    env: commandEnv(run.cwd, true),
     signal: run.signal,
     cleanupGroupOnExit: true,
     onData: (data) => append(decoder.write(data)),
@@ -375,16 +385,20 @@ async function runForeground(
         shellArgs,
         {
           cwd,
-          env: commandEnv(true),
+          env: commandEnv(cwd, true),
           signal: ac.signal,
           onExit: disarmCancellation,
         },
       );
       output = "[Private terminal output is not shared with the agent.]";
     } else {
-      ({ exitCode, output } = await (spawnTty
-        ? runInTerminal(shellArgs, run, spawnTty)
-        : runWithPipes(shellArgs, run)));
+      let runResult: Promise<{ exitCode: number | null; output: string }>;
+      if (spawnTty) {
+        runResult = runInTerminal(shellArgs, run, spawnTty);
+      } else {
+        runResult = runWithPipes(shellArgs, run);
+      }
+      ({ exitCode, output } = await runResult);
     }
   } finally {
     disarmCancellation();
@@ -404,6 +418,7 @@ async function runForeground(
     output: finalOutput,
     render: createCommandRenderPayload(args.command, header + truncateTail(output, MAX_OUTPUT_BYTES).output, isError),
     truncateDirection: "head_tail",
+    maxOutputBytes: args.max_output_tokens === undefined ? undefined : args.max_output_tokens * 4,
     metadata: {
       error: isError,
       exitCode,
@@ -423,6 +438,7 @@ export function createBashTool(cwd: string, host?: RuntimeToolHost): Tool<typeof
   };
 }
 
+// biome-ignore lint/plugin/no-tiny-function: ten error results share this shape
 function shellError(output: string): ToolResult {
   return { output, metadata: { error: true } };
 }
@@ -508,9 +524,7 @@ function createYieldingBashTool(
         return runForeground(cwd, host, args, ctx, { registry, connectionId, sessionId });
       }
       if (yieldMs === undefined) {
-        const result = await runForeground(cwd, host, args, ctx, args.tty ? registry.terminalSpawner : undefined);
-        if (args.max_output_tokens !== undefined) result.maxOutputBytes = args.max_output_tokens * 4;
-        return result;
+        return runForeground(cwd, host, args, ctx, args.tty ? registry.terminalSpawner : undefined);
       }
       const owner = ctx.sessionId;
       if (!owner) return shellError("Background commands require a session");
@@ -520,9 +534,10 @@ function createYieldingBashTool(
 
       const entry = registry.start(owner, args.command, resolveShell(args.command, args.tty), {
         cwd,
-        env: commandEnv(args.tty),
+        env: commandEnv(cwd, args.tty),
         tty: args.tty,
       });
+      // biome-ignore lint/plugin/no-tiny-function: listener identity: added and removed by reference
       const abort = () => entry.stop("aborted");
       ctx.signal.addEventListener("abort", abort, { once: true });
       try {

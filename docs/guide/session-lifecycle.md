@@ -38,6 +38,38 @@ structured context notice in both live events and `thread/read` while keeping th
 message internal. Older untagged reminder messages remain visible because only explicit entry
 metadata controls visibility.
 
+### Assistant message timing
+
+Assistant messages produced by the agent loop carry an optional `timing` object, and `usage` carries
+optional `reasoningTokens` when the provider reports them. Both reach the session JSONL and
+`thread/read` with no extra writer; messages persisted before these fields existed load unchanged.
+All durations are milliseconds from `requestStartedAt`, the epoch time the successful attempt's
+request was sent (the local stream start when the provider does not report it):
+
+- `firstEventMs`: first server event of any kind, such as Responses `response.created`. Network
+  plus queueing; it arrives before prefill.
+- `firstTokenMs`: first event showing generation started, including reasoning that stays hidden or
+  encrypted until its item ends. For Responses this is the first output item, content part, or delta.
+  Use it as time to first token; `(totalMs - firstTokenMs) / outputTokens` approximates time per
+  output token.
+- `firstOutputMs`: first output Diligent could surface: thinking, text, a tool call, or a content
+  block. A tool-call-only response records it at the tool call start.
+- `totalMs`: until the provider's terminal event.
+- `attempts` and `retryDelayMs`: present only after a retry.
+- `transport` (`websocket` or `http_sse`), `connectionReused`, `chained` (only new input was sent on
+  top of a connection-local previous response), `requestBytes`, and `inputItems` describe the
+  request actually sent.
+- `effort` and `fastMode`: the reasoning effort and fast mode requested from a model that supports them.
+
+Providers report what they can: ChatGPT (WebSocket and HTTP/SSE) and OpenAI Responses report the
+exchange fields (OpenAI Responses omits `requestBytes` because its SDK serializes the request),
+while other providers record `requestStartedAt`, `firstOutputMs`, and `totalMs` from the agent
+loop. With OpenTelemetry export enabled, the ChatGPT `diligent.exchange` span mirrors
+these as `diligent.first_event_ms`, `diligent.first_token_ms`, `diligent.first_output_ms`,
+`diligent.transport`, `diligent.connection_reused`, `diligent.chained`, `diligent.request_bytes`,
+`diligent.input_items`, `diligent.reasoning_effort`, `diligent.service_tier`, and
+`llm.token_count.completion_details.reasoning`, next to the text-only `diligent.first_text_ms`.
+
 ## Starting and resuming threads
 
 ### `thread/start`
@@ -77,6 +109,16 @@ match the history clients may already be displaying. Concurrent resumes of the s
 share one in-flight restoration, so orphan repair runs once. Thread-scoped requests for a
 thread under restoration wait for it instead of loading a second runtime.
 
+A thread has at most one live runtime per server. Resume by ID, `mostRecent`, and implicit loads
+from thread-scoped requests (`turn/start`, `thread/read`) all go through one load per thread ID and
+never replace a loaded runtime, even while it runs a turn. `mostRecent` first resolves the session
+ID from disk without loading anything, then resumes that ID. A `turn/start` that reaches a running
+thread is rejected with "A turn is already running for this thread"; send mid-turn input with
+`turn/steer`. The session manager also refuses a second concurrent run, so no host path can run two
+agent loops that append to one session file. Each admitted turn is logged as `turn.admitted` with
+the thread ID, turn ID, and process ID. Two processes that open one sessions directory (for example
+on a network share) are not coordinated: run one server per sessions directory.
+
 A resume (or start) sets the connection's implicit current thread only when no newer
 `thread/start` or `thread/resume` from that connection has begun in the meantime. A slow
 restoration therefore cannot take over a conversation the user has since opened.
@@ -86,6 +128,15 @@ rather than searching unrelated transcripts for the target. The ID must be safe 
 match the file header. Missing, corrupt, or unsupported JSONL targets are not found.
 No unrelated history is read to choose resume defaults. `mostRecent` explicitly lists
 sessions by persisted modification time and excludes child sessions.
+
+An append that lands past a stale end of file (seen on network shares) leaves a run of NUL bytes
+before an intact line. Readers (full reads, listing, previews, history pages, and the debug viewer)
+skip that leading padding and parse the line after it, and a full read logs
+`session.nul_padding_recovered` with the affected line numbers. Any other malformed line still fails
+the read; readers never repair the file.
+
+Assistant messages persist the model as `{ provider, modelId }`; readers resolve the rest from the
+model catalog. Older sessions that stored the full model card or a model ID string stay readable.
 
 On resume, runtime also repairs orphaned assistant tool calls by appending synthetic `[Cancelled]` tool results when needed.
 
@@ -245,6 +296,11 @@ Built-in reminders use the same runtime hook. The hook counts agent turns, reset
 and wraps reminder text in `<system-reminder>`. Each reminder policy supplies its own text,
 what counts as progress, and any immediate trigger. For example, compaction can trigger
 the plan reminder immediately, but only when the plan has unfinished steps.
+
+The plan reminder lists the remaining steps only; it does not quote the user's request. A given
+remaining-plan state is injected once per user prompt, because the earlier reminder is still in
+context. It is injected again when the plan changes, on a new prompt, after a restore, or after
+compaction. An identical `plan` update does not re-arm it.
 
 Shell and plugin lifecycle hooks support two execution modes. The mode controls scheduling, not the meaning of a hook's
 return value:

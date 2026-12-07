@@ -35,6 +35,29 @@ export function parseSessionHeader(line: string | undefined, path: string): Sess
   return header;
 }
 
+/**
+ * Removes NUL padding before a JSONL line. An append that lands past a stale end of file (seen on
+ * network shares) zero-fills the gap, and the entry after the padding is intact. NULs inside JSON
+ * and any other corruption are left for the JSON parser to reject.
+ */
+export function stripLeadingNulPadding(line: string): string {
+  let start = 0;
+  while (line.charCodeAt(start) === 0) start++;
+  return start === 0 ? line : line.slice(start);
+}
+
+/** Splits session text into non-empty lines, recovering NUL-padded ones and reporting their 1-based numbers. */
+export function splitSessionLines(text: string): { lines: string[]; paddedLineNumbers: number[] } {
+  const lines: string[] = [];
+  const paddedLineNumbers: number[] = [];
+  for (const [index, raw] of text.split("\n").entries()) {
+    const line = stripLeadingNulPadding(raw).trim();
+    if (line !== raw.trim()) paddedLineNumbers.push(index + 1);
+    if (line) lines.push(line);
+  }
+  return { lines, paddedLineNumbers };
+}
+
 async function readHeader(file: FileHandle, path: string) {
   const fragments: Buffer[] = [];
   let offset = 0;
@@ -189,7 +212,10 @@ export function firstUserPreview(content: UserMessage["content"]): string | unde
     .join(" ")
     .slice(0, 100);
   const imageCount = content.filter((block) => block.type === "local_image").length;
-  return text || (imageCount > 1 ? "[images]" : imageCount === 1 ? "[image]" : undefined);
+  if (text) return text;
+  if (imageCount > 1) return "[images]";
+  if (imageCount === 1) return "[image]";
+  return undefined;
 }
 
 export type SessionPreview = Omit<SessionInfo, "messageCount"> & { messageCount?: number };
@@ -204,9 +230,10 @@ export async function readSessionPreview(path: string): Promise<SessionPreview> 
     const lines = preview.toString("utf8").split("\n");
     if (!previewEndsAtEof) lines.pop();
     for (const line of lines) {
-      if (!line.trim()) continue;
+      const text = stripLeadingNulPadding(line).trim();
+      if (!text) continue;
       try {
-        const entry = JSON.parse(line) as SessionEntry;
+        const entry = JSON.parse(text) as SessionEntry;
         if (entry.type === "session_info" && entry.name) name = entry.name;
         if (entry.type === "message" && entry.visibility !== "internal" && entry.message.role === "user") {
           firstUserMessage = firstUserPreview(entry.message.content);
@@ -256,7 +283,7 @@ export async function findSessionPath(sessionsDir: string, sessionId: string): P
   }
 }
 
-export async function findMostRecentSession(sessionsDir: string): Promise<string | undefined> {
+export async function findMostRecentSession(sessionsDir: string): Promise<SessionPreview | undefined> {
   const names = await Array.fromAsync(new Bun.Glob("*.jsonl").scan(sessionsDir));
   const remaining = names.values();
   let latest: SessionPreview | undefined;
@@ -278,7 +305,7 @@ export async function findMostRecentSession(sessionsDir: string): Promise<string
       }
     }),
   );
-  return latest?.path;
+  return latest;
 }
 
 export async function readSessionHistoryPage(
@@ -321,10 +348,11 @@ export async function readSessionHistoryPage(
       const line = await reader.previous();
       if (!line) break;
       bytes += line.bytes;
-      if (!line.text) continue;
+      const text = stripLeadingNulPadding(line.text);
+      if (!text) continue;
       let entry: SessionEntry;
       try {
-        entry = JSON.parse(line.text) as SessionEntry;
+        entry = JSON.parse(text) as SessionEntry;
       } catch {
         if (parentId !== undefined) throw new Error("Invalid entry in session history.");
         continue;
@@ -345,23 +373,24 @@ export async function readSessionHistoryPage(
       entries.push(restored);
       parentId = entry.parentId ?? null;
     }
+    let nextCursor: string | undefined;
+    if (parentId !== null && reader.offset > dataOffset) {
+      nextCursor = Buffer.from(
+        JSON.stringify({
+          version: 1,
+          threadId: header.id,
+          created: header.timestamp,
+          end,
+          before: reader.offset,
+          parentId,
+          ino: stat.ino,
+        }),
+      ).toString("base64url");
+    }
     return {
       header,
       entries: normalizePersistedEntries(entries.reverse()),
-      nextCursor:
-        parentId !== null && reader.offset > dataOffset
-          ? Buffer.from(
-              JSON.stringify({
-                version: 1,
-                threadId: header.id,
-                created: header.timestamp,
-                end,
-                before: reader.offset,
-                parentId,
-                ino: stat.ino,
-              }),
-            ).toString("base64url")
-          : undefined,
+      nextCursor,
     };
   } finally {
     await file.close();

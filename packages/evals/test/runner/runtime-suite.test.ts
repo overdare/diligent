@@ -84,10 +84,10 @@ describe("runRuntimeEvalSuite catalog matrix", () => {
         return streams[candidate.provider]!;
       },
       matrix: {
-        unavailable: (candidate) =>
-          candidate.provider === "chatgpt"
-            ? { code: "provider_auth.credentials_rejected", reason: "ChatGPT OAuth credentials were rejected." }
-            : undefined,
+        unavailable: (candidate) => {
+          if (candidate.provider !== "chatgpt") return undefined;
+          return { code: "provider_auth.credentials_rejected", reason: "ChatGPT OAuth credentials were rejected." };
+        },
       },
     });
 

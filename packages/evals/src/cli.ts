@@ -32,8 +32,8 @@ import { installProviderHttpObserver } from "./runner/provider-http-observer";
 import { type CapabilityUnavailable, runRuntimeEvalSuite } from "./runner/runtime-suite";
 import { createGithubRootSeed, createRandomRootSeed } from "./runner/seed";
 import { runEvalSuite } from "./runner/suite";
-import type { AnyRuntimeEvalTask, RuntimeEvalExecutionResult } from "./runtime-task";
-import type { AnyEvalTask, EvalExecutionResult, EvalProfile } from "./task";
+import type { AnyRuntimeEvalTask, RuntimeEvalExecutionResult, RuntimeEvalSuiteReport } from "./runtime-task";
+import type { AnyEvalTask, EvalExecutionResult, EvalProfile, EvalSuiteReport } from "./task";
 import { CORE_EVAL_TASKS } from "./tasks/core";
 import { RUNTIME_CAPABILITY_TASKS, RUNTIME_EVAL_TASKS, RUNTIME_PROBE_TASKS } from "./tasks/runtime";
 
@@ -63,20 +63,25 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     installProviderHttpObserver();
 
     const metadata = resolveRunMetadata();
-    const rootSeed =
-      options.seed ??
-      (metadata.runId !== "local"
-        ? createGithubRootSeed(metadata.repository, metadata.runId, metadata.commitSha)
-        : createRandomRootSeed());
+    let rootSeed = options.seed;
+    if (rootSeed === undefined) {
+      if (metadata.runId !== "local") {
+        rootSeed = createGithubRootSeed(metadata.repository, metadata.runId, metadata.commitSha);
+      } else {
+        rootSeed = createRandomRootSeed();
+      }
+    }
     const suite = options.command;
     const catalog = options.models === "catalog";
     const profiles = catalog ? resolveCapabilityProfiles(options) : resolveSelectedProfiles(options);
-    const tasks =
-      suite === "core"
-        ? selectCoreTasks(options.task)
-        : catalog
-          ? selectCapabilityTasks(options.capability)
-          : selectRuntimeTasks(options.task);
+    let tasks: AnyEvalTask[] | AnyRuntimeEvalTask[];
+    if (suite === "core") {
+      tasks = selectCoreTasks(options.task);
+    } else if (catalog) {
+      tasks = selectCapabilityTasks(options.capability);
+    } else {
+      tasks = selectRuntimeTasks(options.task);
+    }
     // A catalog run records missing credentials as not-run cells instead of refusing to start.
     if (!catalog) validateCredentials(profiles);
     let chatgptAuth: ChatGPTEvalAuth | undefined;
@@ -93,11 +98,12 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
         });
       } catch (error) {
         if (!catalog) throw error;
+        let code = "chatgpt_auth.setup_failed";
+        if (error instanceof ProviderError && error.errorType === ProviderErrorType.Auth) {
+          code = `provider_auth.${error.reason ?? "rejected"}`;
+        }
         chatgptUnavailable = {
-          code:
-            error instanceof ProviderError && error.errorType === ProviderErrorType.Auth
-              ? `provider_auth.${error.reason ?? "rejected"}`
-              : "chatgpt_auth.setup_failed",
+          code,
           reason: redactEvalText(error instanceof Error ? error.message : String(error), secrets),
         };
         console.error(`[eval] chatgpt oauth unavailable: ${chatgptUnavailable.reason}`);
@@ -114,34 +120,36 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
         console.log(`[eval] start ${task.id} / ${profile.provider} / ${profile.model}`);
       },
     };
-    const report =
-      suite === "core"
-        ? await runEvalSuite({
-            ...shared,
-            tasks: tasks as AnyEvalTask[],
-            resolveModel: resolveProfileModel,
-            onExecutionEnd: (result) => printExecutionResult(result, secrets),
-          })
-        : await runRuntimeEvalSuite({
-            ...shared,
-            tasks: tasks as AnyRuntimeEvalTask[],
-            // Register API keys as the product does, so native compaction runs the provider endpoint.
-            configureProviderManager: (profile, manager) =>
-              configureProfileProviderManager(profile, manager, chatgptAuth, { apiKeyEnv: process.env }),
-            onExecutionEnd: (result) => printRuntimeExecutionResult(result, secrets),
-            ...(catalog && {
-              matrix: {
-                unavailable: (profile: EvalProfile) => {
-                  if (profile.provider === "chatgpt") return chatgptUnavailable;
-                  const missing = missingApiKey(profile.provider);
-                  return missing ? { code: "credentials_missing", reason: `${missing} is not set.` } : undefined;
-                },
-                // An explicit --model selection is an intentional spend, so it runs every supported cell.
-                ...(!options.model && { costPolicy: createCapabilityCostPolicy(listModels()) }),
-                onCell: (cell: CapabilityCell) => printCapabilityCell(cell, secrets),
-              },
-            }),
-          });
+    let report: EvalSuiteReport | RuntimeEvalSuiteReport;
+    if (suite === "core") {
+      report = await runEvalSuite({
+        ...shared,
+        tasks: tasks as AnyEvalTask[],
+        resolveModel: resolveProfileModel,
+        onExecutionEnd: (result) => printExecutionResult(result, secrets),
+      });
+    } else {
+      report = await runRuntimeEvalSuite({
+        ...shared,
+        tasks: tasks as AnyRuntimeEvalTask[],
+        // Register API keys as the product does, so native compaction runs the provider endpoint.
+        configureProviderManager: (profile, manager) =>
+          configureProfileProviderManager(profile, manager, chatgptAuth, { apiKeyEnv: process.env }),
+        onExecutionEnd: (result) => printRuntimeExecutionResult(result, secrets),
+        ...(catalog && {
+          matrix: {
+            unavailable: (profile: EvalProfile) => {
+              if (profile.provider === "chatgpt") return chatgptUnavailable;
+              const missing = missingApiKey(profile.provider);
+              return missing ? { code: "credentials_missing", reason: `${missing} is not set.` } : undefined;
+            },
+            // An explicit --model selection is an intentional spend, so it runs every supported cell.
+            ...(!options.model && { costPolicy: createCapabilityCostPolicy(listModels()) }),
+            onCell: (cell: CapabilityCell) => printCapabilityCell(cell, secrets),
+          },
+        }),
+      });
+    }
 
     const reportPath = options.reportPath ?? defaultReportPath(suite);
     await writeEvalReport(reportPath, report, { secrets });

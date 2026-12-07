@@ -80,6 +80,8 @@ export const UsageSchema = z.object({
   outputTokens: z.number().int().nonnegative(),
   cacheReadTokens: z.number().int().nonnegative(),
   cacheWriteTokens: z.number().int().nonnegative(),
+  /** Part of `outputTokens` spent on reasoning, when the provider reports it. */
+  reasoningTokens: z.number().int().nonnegative().optional(),
 });
 export type Usage = z.infer<typeof UsageSchema>;
 
@@ -90,6 +92,41 @@ export const UserMessageSchema = z.object({
 });
 export type UserMessage = z.infer<typeof UserMessageSchema>;
 
+/**
+ * Latency of the model call that produced an assistant message, plus the request controls that
+ * shape it. Durations are milliseconds from `requestStartedAt`; providers report what they can.
+ */
+export const AssistantMessageTimingSchema = z.object({
+  /** Epoch ms when the successful attempt's request was sent (stream start when the provider does not report it). */
+  requestStartedAt: z.number().int(),
+  /** First server event of any kind, such as Responses `response.created`: network plus queueing. */
+  firstEventMs: z.number().int().nonnegative().optional(),
+  /** First event showing generation started, including hidden or encrypted reasoning. */
+  firstTokenMs: z.number().int().nonnegative().optional(),
+  /** First output Diligent could surface: thinking, text, a tool call, or a content block. */
+  firstOutputMs: z.number().int().nonnegative().optional(),
+  totalMs: z.number().int().nonnegative(),
+  /** Provider attempts including the successful one; present only after a retry. */
+  attempts: z.number().int().positive().optional(),
+  /** Scheduled backoff before the successful attempt; present only after a retry. */
+  retryDelayMs: z.number().int().nonnegative().optional(),
+  /** Provider transport, e.g. `websocket` or `http_sse`. */
+  transport: z.string().optional(),
+  /** The request reused an already open connection. */
+  connectionReused: z.boolean().optional(),
+  /** The request sent only new input on top of a connection-local previous response. */
+  chained: z.boolean().optional(),
+  /** Serialized request size actually sent. */
+  requestBytes: z.number().int().nonnegative().optional(),
+  /** Input items actually sent; smaller than the conversation for a chained request. */
+  inputItems: z.number().int().nonnegative().optional(),
+  /** Reasoning effort requested from a thinking-capable model. */
+  effort: ThinkingEffortSchema.optional(),
+  /** Fast mode requested from a model that supports it. */
+  fastMode: z.boolean().optional(),
+});
+export type AssistantMessageTiming = z.infer<typeof AssistantMessageTimingSchema>;
+
 export const AssistantMessageSchema = z.object({
   role: z.literal("assistant"),
   content: z.array(ContentBlockSchema),
@@ -97,6 +134,7 @@ export const AssistantMessageSchema = z.object({
   usage: UsageSchema,
   stopReason: StopReasonSchema,
   timestamp: z.number().int(),
+  timing: AssistantMessageTimingSchema.optional(),
 });
 export type AssistantMessage = z.infer<typeof AssistantMessageSchema>;
 

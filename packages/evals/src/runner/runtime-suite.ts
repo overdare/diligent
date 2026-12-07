@@ -103,13 +103,14 @@ export async function runRuntimeEvalSuite(input: {
       }
     }
   }
-  const matrix: RuntimeCapabilityMatrix | undefined = input.matrix
-    ? {
-        capabilities: input.tasks.flatMap((task) => (task.capability ? [task.capability] : [])),
-        cells,
-        counts: countCapabilityCells(cells),
-      }
-    : undefined;
+  let matrix: RuntimeCapabilityMatrix | undefined;
+  if (input.matrix) {
+    matrix = {
+      capabilities: input.tasks.flatMap((task) => (task.capability ? [task.capability] : [])),
+      cells,
+      counts: countCapabilityCells(cells),
+    };
+  }
   return {
     schemaVersion: 1,
     suite: "runtime",

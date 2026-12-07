@@ -65,6 +65,7 @@ export function createOpenAIStream(
           localImageLoader: context.localImageLoader,
           provider: "openai",
         });
+        const requestStartedAt = Date.now();
         const openaiStream = await client.responses.create(
           requestBody,
           ...(options.signal ? [{ signal: options.signal }] : []),
@@ -87,6 +88,11 @@ export function createOpenAIStream(
           stream,
           model,
           options.signal,
+          {
+            requestStartedAt,
+            transport: "http_sse",
+            ...(Array.isArray(requestBody.input) && { inputItems: requestBody.input.length }),
+          },
         );
       } catch (err) {
         stream.push({ type: "error", error: classifyOpenAIError(err) });

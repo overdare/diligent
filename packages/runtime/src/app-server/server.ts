@@ -158,8 +158,8 @@ export interface DiligentAppServerConfig {
   openBrowser?: (url: string) => void;
   /** Convert an absolute image path to a URL for web clients (omit if not needed) */
   toImageUrl?: (absPath: string) => string | undefined;
-  /** Loaded skill names for slash-command disambiguation in turn/start. */
-  skillNames?: string[];
+  /** Active skill names for a thread cwd, used for slash-command disambiguation in turn/start. */
+  getSkillNames?: (cwd: string) => Promise<string[]>;
   /** Default effort from config (defaults to "medium") */
   defaultEffort?: ThinkingEffort;
   /** Permission policy engine loaded from runtime config (yolo/rules). */
@@ -210,6 +210,8 @@ export class DiligentAppServer {
   private readonly serverVersion: string;
   private readonly threads = new Map<string, ThreadRuntime>();
   private readonly pendingResumes = new Map<string, Promise<ThreadResumeResponse>>();
+  /** In-flight disk loads, so concurrent requests for an unloaded thread share one runtime. */
+  private readonly loadingThreads = new Map<string, Promise<ThreadRuntime | undefined>>();
   private readonly threadListScans = new Map<string, ThreadListScan>();
   private readonly historyPriority = new HistoryPriority();
   private readonly knownCwds = new Set<string>();
@@ -414,10 +416,10 @@ export class DiligentAppServer {
       const result = await dispatchClientRequest(this.buildRequestDispatchContext(), connectionId, parsed.data);
       return JSONRPCResponseSchema.parse({ id: request.data.id, result });
     } catch (error) {
-      const code =
-        error instanceof Error && typeof (error as unknown as { code?: unknown }).code === "number"
-          ? (error as unknown as { code: number }).code
-          : -32000;
+      let code: number = -32000;
+      if (error instanceof Error && typeof (error as unknown as { code?: unknown }).code === "number") {
+        code = (error as unknown as { code: number }).code;
+      }
       const message = error instanceof Error ? error.message : String(error);
       return this.errorResponse(request.data.id, code, message);
     }
@@ -486,14 +488,18 @@ export class DiligentAppServer {
       for (const registry of wiredRegistries) registry.setCollabEventHandler(undefined);
       if (runtime.currentTurnId === turnId) {
         resetTurnRuntimeState(runtime);
-        if (terminal)
+        if (terminal) {
+          let method: "turn/completed" | "turn/interrupted";
+          if (terminal === "completed") {
+            method = DILIGENT_SERVER_NOTIFICATION_METHODS.TURN_COMPLETED;
+          } else {
+            method = DILIGENT_SERVER_NOTIFICATION_METHODS.TURN_INTERRUPTED;
+          }
           await this.emit({
-            method:
-              terminal === "completed"
-                ? DILIGENT_SERVER_NOTIFICATION_METHODS.TURN_COMPLETED
-                : DILIGENT_SERVER_NOTIFICATION_METHODS.TURN_INTERRUPTED,
+            method,
             params: { threadId: runtime.id, turnId },
           });
+        }
         // A client may already have started a replacement from the terminal notification.
         if (runtime.currentTurnId === null)
           await this.emit({
@@ -507,19 +513,19 @@ export class DiligentAppServer {
   private async emitFromAgentEvent(threadId: string, turnId: string, event: AgentEvent): Promise<void> {
     const runtime = this.threads.get(threadId);
     if (!runtime || runtime.currentTurnId !== turnId) return;
-    const outboundEvent =
-      event.type === "error"
-        ? {
-            ...event,
-            error: presentRuntimeError(event.error, {
-              provider: this.resolveRuntimeProvider(runtime),
-              operation: "agent_turn",
-              retrySafe: true,
-            }),
-          }
-        : event.type === "compaction_end"
-          ? { ...event, summary: "Compacted" }
-          : event;
+    let outboundEvent = event;
+    if (event.type === "error") {
+      outboundEvent = {
+        ...event,
+        error: presentRuntimeError(event.error, {
+          provider: this.resolveRuntimeProvider(runtime),
+          operation: "agent_turn",
+          retrySafe: true,
+        }),
+      };
+    } else if (event.type === "compaction_end") {
+      outboundEvent = { ...event, summary: "Compacted" };
+    }
     const parsedAgentEvent = AgentEventSchema.safeParse(outboundEvent);
     if (parsedAgentEvent.success) {
       await this.emit({
@@ -700,6 +706,10 @@ export class DiligentAppServer {
     if (runtime) runtime.consecutivePolicyDenials = 0;
     if (policy?.action === "allow") return { decision: "once" };
 
+    let onUnavailable: (() => Promise<void>) | undefined;
+    if (runtime?.goalScope || runtime?.goal?.hasChildren) {
+      onUnavailable = () => runtime.goal!.pause("interaction_unavailable");
+    }
     const decision = await requestApprovalFromConnections({
       threadId,
       request,
@@ -707,10 +717,7 @@ export class DiligentAppServer {
       pendingServerRequests: this.pendingServerRequests,
       allocateServerRequestId: () => this.allocateServerRequestId(),
       signal,
-      onUnavailable:
-        runtime?.goalScope || runtime?.goal?.hasChildren
-          ? () => runtime.goal!.pause("interaction_unavailable")
-          : undefined,
+      onUnavailable,
       waitForConnection: !!runtime?.goalScope || !!runtime?.goal?.hasChildren,
     });
 
@@ -938,29 +945,43 @@ export class DiligentAppServer {
   private async resolveThreadRuntime(threadId?: string): Promise<ThreadRuntime> {
     const id = threadId ?? this.activeThreadId;
     if (!id) throw new Error("No active thread");
+    // An idle resume may be reconciling this thread from disk; admission waits for it.
     await this.pendingResumes.get(id);
+    const runtime = await this.loadThreadRuntime(id);
+    if (!runtime) throw new Error(`Thread not found: ${id}`);
+    this.activeThreadId = id;
+    return runtime;
+  }
 
-    const existing = this.threads.get(id);
-    if (existing) {
-      return existing;
+  /**
+   * Returns the thread's live runtime, loading it from disk at most once. A loaded runtime is never
+   * replaced: a second runtime would run its own agent loop and append to the same session file.
+   */
+  private loadThreadRuntime(threadId: string): Promise<ThreadRuntime | undefined> {
+    const live = this.threads.get(threadId);
+    if (live) return Promise.resolve(live);
+    let loading = this.loadingThreads.get(threadId);
+    if (!loading) {
+      loading = this.loadThreadRuntimeFromDisk(threadId).finally(() => this.loadingThreads.delete(threadId));
+      this.loadingThreads.set(threadId, loading);
     }
+    return loading;
+  }
 
+  private async loadThreadRuntimeFromDisk(threadId: string): Promise<ThreadRuntime | undefined> {
     for (const cwd of this.knownCwds) {
-      const runtime = await this.createThreadRuntime(id, cwd, "default", false);
-      const resumed = await runtime.manager.resume({ sessionId: id });
+      const runtime = await this.createThreadRuntime(threadId, cwd, "default", false);
+      const resumed = await runtime.manager.resume({ sessionId: threadId });
       if (!resumed) continue;
 
       runtime.mode = runtime.manager.getCurrentMode() ?? runtime.mode;
       runtime.effort = runtime.manager.getCurrentEffort() ?? runtime.effort;
       runtime.fastMode = runtime.manager.getCurrentFastMode() ?? false;
       runtime.model = runtime.manager.getCurrentModel() ?? runtime.model;
-      this.threads.set(id, runtime);
-      this.activeThreadId = id;
-
+      this.threads.set(threadId, runtime);
       return runtime;
     }
-
-    throw new Error(`Thread not found: ${id}`);
+    return undefined;
   }
 
   private async getLatestEffortForCwd(cwd: string): Promise<ThinkingEffort> {
@@ -1205,6 +1226,7 @@ export class DiligentAppServer {
         model?: ModelRef,
       ) => this.createThreadRuntime(threadId, cwd, mode, createNew, effort, model),
       resolveThreadRuntime: (threadId?: string) => this.resolveThreadRuntime(threadId),
+      loadThreadRuntime: (threadId: string) => this.loadThreadRuntime(threadId),
       getLatestEffortForCwd: (cwd: string) => this.getLatestEffortForCwd(cwd),
       getLatestModelForCwd: (cwd: string) => this.getLatestModelForCwd(cwd),
       emit: (notification: DiligentServerNotification) => this.emit(notification),
@@ -1217,15 +1239,11 @@ export class DiligentAppServer {
       getDisabledToolNames: () =>
         resolveExperimentGates(this.config.experimentConfig?.getExperiments() ?? []).disabledToolNames,
       getMcpServers: () => this.config.mcpServers,
-      getSkillNames: () => this.getSkillNames(),
+      getSkillNames: async (cwd: string) => (await this.config.getSkillNames?.(cwd)) ?? [],
       setActiveThreadId: (threadId: string | null) => {
         this.activeThreadId = threadId;
       },
     };
-  }
-
-  private getSkillNames(): string[] {
-    return this.config.skillNames ?? [];
   }
 
   private errorResponse(

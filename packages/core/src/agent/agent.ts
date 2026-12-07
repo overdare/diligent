@@ -35,6 +35,7 @@ export class Agent {
   private messages: Message[] = [];
   private compactionSummary?: Record<string, unknown>;
   private pendingSteeringMessages: QueuedSteeringMessage[] = [];
+  private steering = new AbortController();
   private nextSteeringId = 0;
   private _running = false;
   /** Set by interruptTools() while no tool batch runs; the next batch is aborted before it starts. */
@@ -157,7 +158,7 @@ export class Agent {
           this.toolInterruptRequested = false;
           return this.drainPendingMessages();
         },
-        pendingSteeringCount: () => this.pendingSteeringMessages.length,
+        steeringSignal: () => this.steering.signal,
         beginToolBatch: (abort) => {
           this.abortActiveToolBatch = abort;
           if (this.toolInterruptRequested) {
@@ -175,6 +176,7 @@ export class Agent {
   /** Queue a steering message to be injected into the running loop. */
   steer(msg: Message, id = this.createSteeringId()): string {
     this.pendingSteeringMessages.push({ id, message: msg });
+    this.steering.abort();
     return id;
   }
 
@@ -194,6 +196,7 @@ export class Agent {
     const index = this.pendingSteeringMessages.findIndex((entry) => entry.id === id);
     if (index === -1) return false;
     this.pendingSteeringMessages.splice(index, 1);
+    if (!this.pendingSteeringMessages.length) this.steering = new AbortController();
     return true;
   }
 
@@ -213,6 +216,7 @@ export class Agent {
 
   /** Drain all steering messages from the queue. */
   drainPendingMessages(): QueuedSteeringMessage[] {
+    if (this.pendingSteeringMessages.length) this.steering = new AbortController();
     return this.pendingSteeringMessages.splice(0);
   }
 

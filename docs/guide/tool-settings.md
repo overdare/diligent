@@ -48,12 +48,17 @@ Some built-ins are immutable and always stay enabled:
 
 These appear as locked in the UI and stay enabled even if config tries to disable them.
 
+`rg` in a `bash` command uses the ripgrep already on the command's `PATH`. If none is installed there,
+the shell can use the same executable as the `grep` tool: `DILIGENT_RG_PATH` if set, otherwise the
+bundled ripgrep. This applies to foreground, background, and terminal commands without changing the host's `PATH`.
+
 On POSIX, `bash` runs each command in its own process group. Cancellation, timeouts, and graceful app-server shutdown
 send `SIGTERM` to the group. Diligent gives the group up to one second to exit before sending `SIGKILL` if it still
 exists. This does not stop descendants that move to another process group. Windows keeps using `taskkill /F /T`.
 
 On POSIX, foreground `bash` also cleans up any remaining group members when the shell exits normally. Use
 `yield_time_ms` rather than shell `&` to keep a command running after the tool returns.
+For foreground calls, `max_output_tokens` limits the text returned to the model (about four bytes per token), keeping the beginning and end of long output.
 
 ### Background shell commands
 

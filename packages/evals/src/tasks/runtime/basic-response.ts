@@ -24,8 +24,9 @@ export const basicResponseTask: RuntimeEvalTask<BasicResponseWorld> = {
     const answer = finalAssistantText(input);
     if (!answer) return grade.fail("empty", "The model returned no assistant text.", "semantic_goal");
     if (unwrapReply(answer) === input.world.expected) return grade.pass();
-    return answer.includes(input.world.expected)
-      ? grade.fail("format", `Expected exactly ${input.world.expected}.`, "format_contract")
-      : grade.fail("answer", "The reply did not contain the requested token.", "semantic_goal");
+    if (answer.includes(input.world.expected)) {
+      return grade.fail("format", `Expected exactly ${input.world.expected}.`, "format_contract");
+    }
+    return grade.fail("answer", "The reply did not contain the requested token.", "semantic_goal");
   },
 };

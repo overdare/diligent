@@ -61,11 +61,12 @@ export function lastUserText(context: StreamContext): string {
 export function collectBase64Images(value: unknown): string[] {
   if (Array.isArray(value)) return value.flatMap(collectBase64Images);
   if (!value || typeof value !== "object") return [];
-  const entries = Object.entries(value);
-  const own = entries.some(([key, item]) => key === "type" && item === "base64")
-    ? entries.flatMap(([key, item]) => (key === "data" && typeof item === "string" ? [item] : []))
-    : [];
-  return [...own, ...entries.flatMap(([, item]) => collectBase64Images(item))];
+  const images: string[] = [];
+  if ("type" in value && value.type === "base64" && "data" in value && typeof value.data === "string") {
+    images.push(value.data);
+  }
+  for (const item of Object.values(value)) images.push(...collectBase64Images(item));
+  return images;
 }
 
 /** Streams one assistant message whose text arrives in the given chunks, after `ready` settles. */

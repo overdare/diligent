@@ -54,7 +54,9 @@ async function describeHttpError(request: Parameters<typeof fetch>[0], response:
     .catch(() => undefined);
   const body = payload && typeof payload === "object" && "error" in payload ? payload.error : undefined;
   if (!body || typeof body !== "object") return error;
-  const code = identifier("code" in body ? body.code : "type" in body ? body.type : undefined);
+  let code: string | undefined;
+  if ("code" in body) code = identifier(body.code);
+  else if ("type" in body) code = identifier(body.type);
   const param = identifier("param" in body ? body.param : undefined);
   if (code) error.code = code;
   if (param) error.param = param;
@@ -63,5 +65,6 @@ async function describeHttpError(request: Parameters<typeof fetch>[0], response:
 
 /** Keeps only short identifier-like values; error messages and bodies can echo request content. */
 function identifier(value: unknown): string | undefined {
-  return typeof value === "string" && /^[\w.[\]-]{1,128}$/.test(value) ? value : undefined;
+  if (typeof value !== "string" || !/^[\w.[\]-]{1,128}$/.test(value)) return undefined;
+  return value;
 }

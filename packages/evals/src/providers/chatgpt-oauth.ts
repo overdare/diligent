@@ -255,11 +255,13 @@ function createUnattendedAuthenticationError(
   cause: unknown,
 ): ChatGPTEvalAuthUnavailableError {
   if (cause instanceof ChatGPTEvalAuthUnavailableError) return cause;
-  const detail = cause instanceof Error ? ` Cause: ${cause.message}` : "";
-  const message =
-    reason === "missing"
-      ? `ChatGPT OAuth credentials are missing from the eval auth store. Run \`${CHATGPT_EVAL_LOGIN_COMMAND}\` with the same auth store to sign in.`
-      : `ChatGPT OAuth credentials were rejected or expired, and unattended evals do not sign in again. Run \`${CHATGPT_EVAL_LOGIN_COMMAND}\` with the same auth store.${detail}`;
+  let message: string;
+  if (reason === "missing") {
+    message = `ChatGPT OAuth credentials are missing from the eval auth store. Run \`${CHATGPT_EVAL_LOGIN_COMMAND}\` with the same auth store to sign in.`;
+  } else {
+    const detail = cause instanceof Error ? ` Cause: ${cause.message}` : "";
+    message = `ChatGPT OAuth credentials were rejected or expired, and unattended evals do not sign in again. Run \`${CHATGPT_EVAL_LOGIN_COMMAND}\` with the same auth store.${detail}`;
+  }
   return new ChatGPTEvalAuthUnavailableError(message, {
     errorType: ProviderErrorType.Auth,
     isRetryable: false,

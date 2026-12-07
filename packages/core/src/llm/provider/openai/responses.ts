@@ -240,16 +240,22 @@ function mergeWebSearchTools(tools: ProviderBuiltinToolDefinition[]): OpenAIWebS
     .filter((value): value is "low" | "medium" | "high" => value !== undefined);
   const userLocation = tools.map((tool) => tool.options?.userLocation).find((value) => value !== undefined);
 
+  let contextSizeField:
+    | { search_context_size: "high" }
+    | { search_context_size: "medium" }
+    | { search_context_size: "low" }
+    | Record<string, never>;
+  if (contextSizes.includes("high")) {
+    contextSizeField = { search_context_size: "high" as const };
+  } else if (contextSizes.includes("medium")) {
+    contextSizeField = { search_context_size: "medium" as const };
+  } else {
+    contextSizeField = contextSizes.includes("low") ? { search_context_size: "low" as const } : {};
+  }
   return {
     type: "web_search",
     ...(allowedDomains.length > 0 ? { filters: { allowed_domains: allowedDomains } } : {}),
-    ...(contextSizes.includes("high")
-      ? { search_context_size: "high" as const }
-      : contextSizes.includes("medium")
-        ? { search_context_size: "medium" as const }
-        : contextSizes.includes("low")
-          ? { search_context_size: "low" as const }
-          : {}),
+    ...contextSizeField,
     ...(userLocation ? { user_location: userLocation } : {}),
   };
 }
@@ -360,10 +366,12 @@ export function mapUsage(
 ): Usage {
   const cachedTokens = usage?.input_tokens_details?.cached_tokens ?? 0;
   const cacheWriteTokens = usage?.input_tokens_details?.cache_write_tokens ?? 0;
+  const reasoningTokens = usage?.output_tokens_details?.reasoning_tokens;
   return {
     inputTokens: Math.max(0, (usage?.input_tokens ?? 0) - cachedTokens - cacheWriteTokens),
     outputTokens: usage?.output_tokens ?? 0,
     cacheReadTokens: cachedTokens,
     cacheWriteTokens,
+    ...(typeof reasoningTokens === "number" && { reasoningTokens }),
   };
 }

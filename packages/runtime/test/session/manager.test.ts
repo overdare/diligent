@@ -256,6 +256,14 @@ describe("SessionManager", () => {
     const { entries } = await readSessionFile(mgr.sessionPath!);
     expect(entries.length).toBeGreaterThanOrEqual(2);
     expect(entries[0].type).toBe("message");
+    // Assistant entries carry the model call timing measured by the agent loop.
+    const assistant = entries.find((entry) => entry.type === "message" && entry.message.role === "assistant");
+    if (assistant?.type !== "message" || assistant.message.role !== "assistant") throw new Error("expected assistant");
+    expect(assistant.message.timing).toMatchObject({
+      requestStartedAt: expect.any(Number),
+      totalMs: expect.any(Number),
+    });
+    expect(assistant.message.timing?.firstOutputMs).toBeGreaterThanOrEqual(0);
 
     // Events should include turn lifecycle
     expect(events.some((e) => e.type === "turn_start")).toBe(true);
@@ -271,6 +279,28 @@ describe("SessionManager", () => {
     expect(outcome).toEqual({ status: "completed" });
   });
 
+  test("runWithOutcome() rejects a second run while one is active and persists nothing for it", async () => {
+    const dir = await setupDir();
+    const mgr = new SessionManager(makeManagerConfig(dir, createMockStreamFn([makeAssistant("first")])));
+    await mgr.create();
+
+    const first = mgr.runWithOutcome({ role: "user", content: "first", timestamp: Date.now() });
+    await expect(mgr.runWithOutcome({ role: "user", content: "second", timestamp: Date.now() })).rejects.toThrow(
+      "already running",
+    );
+    expect(await first).toEqual({ status: "completed" });
+    await mgr.waitForWrites();
+
+    const { entries } = await readSessionFile(mgr.sessionPath!);
+    const userContents = entries.flatMap((entry) =>
+      entry.type === "message" && entry.message.role === "user" ? [entry.message.content] : [],
+    );
+    expect(userContents).toEqual(["first"]);
+    expect(await mgr.runWithOutcome({ role: "user", content: "after", timestamp: Date.now() })).toEqual({
+      status: "completed",
+    });
+  });
+
   test("Stop lifecycle output never becomes a user turn or provider rerun", async () => {
     const dir = await setupDir();
     let providerCalls = 0;
@@ -283,15 +313,16 @@ describe("SessionManager", () => {
       ...makeManagerConfig(dir, streamFn),
       onStop: (async () => {
         stopCalls += 1;
-        return stopCalls === 1
-          ? {
-              continueWith: {
-                role: "user",
-                content: "legacy Stop feedback must be ignored",
-                timestamp: Date.now(),
-              },
-            }
-          : undefined;
+        if (stopCalls === 1) {
+          return {
+            continueWith: {
+              role: "user",
+              content: "legacy Stop feedback must be ignored",
+              timestamp: Date.now(),
+            },
+          };
+        }
+        return undefined;
       }) as never,
     });
     await mgr.create();
