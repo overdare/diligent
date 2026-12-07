@@ -27,7 +27,7 @@ function userMsg(text: string): UserMessage {
   return { role: "user", content: text, timestamp: Date.now() };
 }
 
-function assistantMsg(text: string): Message {
+function assistantMsg(text: string): Extract<Message, { role: "assistant" }> {
   return {
     role: "assistant",
     content: [{ type: "text", text }],
@@ -38,7 +38,11 @@ function assistantMsg(text: string): Message {
   };
 }
 
-function toolResultMsg(toolCallId: string, toolName: string, output: string): Message {
+function toolResultMsg(
+  toolCallId: string,
+  toolName: string,
+  output: string,
+): Extract<Message, { role: "tool_result" }> {
   return {
     role: "tool_result",
     toolCallId,
@@ -92,6 +96,22 @@ describe("estimateTokens", () => {
     const output = "a".repeat(100); // 100 chars → 25
     const messages: Message[] = [toolResultMsg("tc1", "bash", output)];
     expect(estimateTokens(messages)).toBe(25);
+    const search = {
+      ...toolResultMsg("search", "tool_search", output),
+      loadedTools: [
+        {
+          kind: "function" as const,
+          name: "rare",
+          description: output.repeat(20),
+          inputSchema: { type: "object" as const },
+        },
+      ],
+    };
+    const once = estimateTokens([search], "gemini");
+    expect(once).toBeGreaterThan(500);
+    expect(estimateTokens([search, search], "gemini")).toBe(once + 25);
+    expect(estimateTokens([search], "gemini", [search])).toBe(25);
+    expect(estimateTokens([{ ...search, isError: true }], "gemini")).toBe(25);
   });
 
   it("returns 0 for empty messages", () => {
@@ -320,11 +340,22 @@ describe("runCompaction", () => {
   });
 
   it("adopts a shrinking local result at the minimum candidate size", async () => {
-    const messages: Message[] = [userMsg("x".repeat(NATIVE_COMPACTION_MIN_INPUT_TOKENS * 4))];
+    const call = {
+      ...assistantMsg(""),
+      model: { ...TEST_MODEL, provider: "gemini" as const },
+      content: [{ type: "tool_call" as const, id: "s", name: "tool_search", input: { query: "rare" } }],
+    };
+    const found = {
+      ...toolResultMsg("s", "tool_search", "Loaded rare"),
+      loadedTools: [
+        { kind: "function" as const, name: "rare", description: "A tool", inputSchema: { type: "object" as const } },
+      ],
+    };
+    const messages: Message[] = [userMsg("x".repeat(NATIVE_COMPACTION_MIN_INPUT_TOKENS * 4)), call, found];
 
     const result = await runCompaction({
       messages,
-      model: TEST_MODEL,
+      model: { ...TEST_MODEL, provider: "gemini" },
       systemPrompt: [],
       compactionConfig: { reservePercent: 16 },
       llmMsgStreamFn: makeStreamFn("short summary"),
@@ -332,7 +363,7 @@ describe("runCompaction", () => {
     });
 
     expect(result.compacted).toBe(true);
-    expect(result.messages).not.toEqual(messages);
+    expect(result.messages.slice(-2)).toEqual([call, found]);
     expect(result.tokensAfter).toBeLessThan(result.tokensBefore);
   });
 

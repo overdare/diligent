@@ -65,7 +65,7 @@ describe("BM25 and client tool search", () => {
     expect(exact[0]?.id).toBe("firewall_rule_update");
   });
 
-  test("applyToolSearch preserves immutability, tags deferred tools, supports group and BM25 search, and isolates CodeMode", async () => {
+  test.each(["openai", "chatgpt", "gemini"] as const)("discovers deferred tools for %s", async (provider) => {
     const coreTool = makeTool("read", "Read local file");
     const alertTool = makeTool("metric_alert_upsert", "Create or update AlertRule monitoring thresholds", [
       "serviceId",
@@ -104,7 +104,7 @@ describe("BM25 and client tool search", () => {
       "viewport_capture",
     ]);
 
-    const assembled = applyToolSearch(originals, policy);
+    const assembled = applyToolSearch(originals, policy, provider);
     // Original tool objects were not mutated
     expect(alertTool.exposure).toBeUndefined();
 
@@ -148,6 +148,45 @@ describe("BM25 and client tool search", () => {
     expect(execTool?.description).not.toContain("threshold");
     expect(withCodeMode.some((t) => t.name === "metric_alert_upsert" && t.exposure === "deferred")).toBe(true);
     expect(withCodeMode.some((t) => t.name === CLIENT_TOOL_SEARCH_NAME)).toBe(true);
+
+    const schemaTools = ["catalog_alpha", "catalog_beta"].map((name) => ({
+      ...makeTool(name, "Inspect catalog"),
+      inputSchema: {
+        type: "object" as const,
+        $defs: { value: { type: "string", description: "x".repeat(9_000) } },
+        properties: { first: { $ref: "#/$defs/value" }, second: { $ref: "#/$defs/value" } },
+      },
+    }));
+    const paginatedSearch = applyToolSearch(schemaTools, { ...policy, coreTools: new Set() }, provider).find(
+      (tool) => tool.name === CLIENT_TOOL_SEARCH_NAME,
+    )!;
+    const page = await paginatedSearch.execute({ query: "catalog", limit: 2 }, ctx);
+    expect(page.loadedTools).toHaveLength(provider === "gemini" ? 1 : 2);
+    if (provider === "gemini") {
+      expect(page.metadata?.nextOffset).toBe(1);
+      expect(page.output).toContain("offset=1");
+      const nextPage = await paginatedSearch.execute({ query: "catalog", offset: 1, limit: 2 }, ctx);
+      expect(nextPage.loadedTools).toHaveLength(1);
+      expect(nextPage.loadedTools?.[0]?.name).not.toBe(page.loadedTools?.[0]?.name);
+      expect(nextPage.metadata?.nextOffset).toBeUndefined();
+      const oversizedSearch = applyToolSearch(
+        schemaTools.map((tool) => ({ ...tool, description: `catalog ${"x".repeat(40_000)}` })),
+        { ...policy, coreTools: new Set() },
+        provider,
+      ).find((tool) => tool.name === CLIENT_TOOL_SEARCH_NAME)!;
+      const oversized = await oversizedSearch.execute({ query: "catalog", limit: 2 }, ctx);
+      expect(oversized.loadedTools).toHaveLength(1);
+      expect(oversized.metadata?.nextOffset).toBe(1);
+      const unusedDefinitionsSearch = applyToolSearch(
+        schemaTools.map((tool) => ({
+          ...tool,
+          inputSchema: { type: "object", $defs: { unused: { description: "x".repeat(40_000) } }, properties: {} },
+        })),
+        { ...policy, coreTools: new Set() },
+        provider,
+      ).find((tool) => tool.name === CLIENT_TOOL_SEARCH_NAME)!;
+      expect((await unusedDefinitionsSearch.execute({ query: "catalog", limit: 2 }, ctx)).loadedTools).toHaveLength(2);
+    }
   });
 
   test("applyCodeMode with codeMode 'on' keeps tool_search eager/direct and isolates deferred tools", () => {
@@ -195,10 +234,10 @@ describe("BM25 and client tool search", () => {
     expect(deferredDeploy?.exposure).toBe("deferred");
   });
 
-  test("supportsClientToolSearch identifies OpenAI/ChatGPT providers only", () => {
+  test("supportsClientToolSearch identifies supported client discovery providers", () => {
     expect(supportsClientToolSearch("chatgpt")).toBe(true);
     expect(supportsClientToolSearch("openai")).toBe(true);
     expect(supportsClientToolSearch("anthropic")).toBe(false);
-    expect(supportsClientToolSearch("gemini")).toBe(false);
+    expect(supportsClientToolSearch("gemini")).toBe(true);
   });
 });

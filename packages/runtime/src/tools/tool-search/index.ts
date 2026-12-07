@@ -150,7 +150,7 @@ function buildLazyBm25Searcher(deferred: readonly ClassifiedToolEntry[], groups:
 export function applyToolSearch(
   tools: readonly Tool[],
   policy: ToolSearchPolicy,
-  provider: "openai" | "chatgpt" = "openai",
+  provider: "openai" | "chatgpt" | "gemini" = "openai",
 ): Tool[] {
   if (policy.mode === "off") return [...tools];
   if (tools.some((tool) => tool.name === CLIENT_TOOL_SEARCH_NAME)) return [...tools];
@@ -210,10 +210,15 @@ export function applyToolSearch(
         });
         loadedTools.splice(Math.max(1, fitting));
       }
+      const nextOffset = matches.length > loadedTools.length ? offset + loadedTools.length : undefined;
+      let output = `Loaded ${loadedTools.length} tool(s): ${loadedTools.map((t) => t.name).join(", ")}`;
+      if (provider === "gemini" && nextOffset !== undefined) {
+        output += ` More tools match. To load the next page, repeat the same search with offset=${nextOffset}.`;
+      }
       return {
-        output: `Loaded ${loadedTools.length} tool(s): ${loadedTools.map((t) => t.name).join(", ")}`,
+        output,
         loadedTools,
-        ...(matches.length > loadedTools.length && { metadata: { nextOffset: offset + loadedTools.length } }),
+        ...(nextOffset !== undefined && { metadata: { nextOffset } }),
       };
     },
   };

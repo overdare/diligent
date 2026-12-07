@@ -1,6 +1,7 @@
 // @summary Assistant-response streaming helpers and provider debug logging
 
 import { createHash } from "node:crypto";
+import { getDiscoveredTools } from "../llm/tool-search-output";
 import type { StreamTurnScope } from "../llm/turn-scope";
 import type {
   FunctionToolDefinition,
@@ -76,12 +77,19 @@ export async function streamAssistantMessage(
   stream: AgentStream,
   generateItemId: () => string,
 ): Promise<AssistantMessage> {
+  let discovered: Map<string, FunctionToolDefinition> | undefined;
+  if (
+    request.config.model.provider === "gemini" &&
+    runtime.tools.some((t) => t.modelExposure?.kind === "client_tool_search")
+  ) {
+    discovered = getDiscoveredTools(messages);
+  }
   const context: StreamContext = {
     localImageLoader: request.config.localImageLoader,
     systemPrompt: runtime.systemPrompt,
     messages,
     tools: runtime.tools
-      .filter((tool) => tool.exposure !== "deferred")
+      .filter((tool) => tool.exposure !== "deferred" || discovered?.has(tool.name))
       .map((tool) => tool.modelExposure ?? toFunctionToolDefinition(tool)),
     compactionSummary: request.compactionSummary,
   };

@@ -1,7 +1,12 @@
 // @summary Token estimation utility — chars/4 heuristic (D038, matches pi-agent)
 
 import type { Message } from "../types";
-import { estimateToolSearchResultChars, isToolSearchResult } from "./tool-search-output";
+import {
+  buildGeminiFunctionDeclaration,
+  estimateToolSearchResultChars,
+  getDiscoveredTools,
+  isToolSearchResult,
+} from "./tool-search-output";
 import type { ProviderName } from "./types";
 
 const CHARS_PER_TOKEN = 4;
@@ -17,7 +22,7 @@ const IMAGE_TOKEN_ESTIMATE = 1500;
  * Estimate token count from message content.
  * Text uses the chars/4 heuristic (D038 — matches pi-agent); images use a bounded per-image estimate.
  */
-export function estimateTokens(messages: Message[], provider?: ProviderName): number {
+export function estimateTokens(messages: Message[], provider?: ProviderName, previousMessages?: Message[]): number {
   let chars = 0;
   let imageTokens = 0;
   for (const msg of messages) {
@@ -45,6 +50,15 @@ export function estimateTokens(messages: Message[], provider?: ProviderName): nu
         chars += msg.output.length;
       }
       imageTokens += (msg.outputImages?.length ?? 0) * IMAGE_TOKEN_ESTIMATE;
+    }
+  }
+  if (provider === "gemini") {
+    const discovered = getDiscoveredTools(messages);
+    if (discovered.size > 0) {
+      const previous = previousMessages && getDiscoveredTools(previousMessages);
+      for (const tool of discovered.values()) {
+        if (!previous?.has(tool.name)) chars += JSON.stringify(buildGeminiFunctionDeclaration(tool)).length;
+      }
     }
   }
   return Math.ceil(chars / CHARS_PER_TOKEN) + imageTokens;
