@@ -14,6 +14,7 @@ export type {
   NativeCompactionInput,
   NativeCompactionLookup,
   NativeCompactionResult,
+  NativeCompactionSkipped,
   NativeCompactionSuccess,
   NativeCompactionUnsupported,
 } from "../llm/provider/native-compaction";

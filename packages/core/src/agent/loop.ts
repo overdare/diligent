@@ -9,7 +9,7 @@ import { ProviderError, ProviderErrorType } from "../llm/types";
 import type { ToolOutputFileStore } from "../tool/executor";
 import type { Tool, ToolRunScope } from "../tool/types";
 import type { AssistantMessage, Message, ToolCallBlock } from "../types";
-import { streamAssistantMessage } from "./assistant";
+import { getModelVisibleTools, streamAssistantMessage } from "./assistant";
 import { getCompactionDecision, runCompaction } from "./compaction";
 import type { AgentLoopHookDispatcher } from "./loop-hooks";
 import { runToolCalls } from "./tool";
@@ -42,6 +42,7 @@ export interface LoopRuntime {
   hooks: {
     drainSteeringMessages: () => QueuedSteeringMessage[];
     steeringSignal: () => AbortSignal;
+    preserveSteeringOnFailure?: () => void;
     /** Receives an abort for the tool batch about to run; aborting it ends only that batch, not the loop. */
     beginToolBatch?: (abort: () => void) => void;
     endToolBatch?: () => void;
@@ -91,6 +92,7 @@ export async function runAgentLoop(
   const providerStream = streamFunction;
   let itemCounter = 0;
   let turnNumber = 0;
+  let consecutiveSearchPauses = 0;
   let stopReason: AgentStopReason = "completed";
 
   stream.emit({ type: "agent_start" });
@@ -114,36 +116,41 @@ export async function runAgentLoop(
         break;
       }
 
+      const continuingNativeSearch = consecutiveSearchPauses > 0;
       const turnId = `turn-${++turnNumber}`;
-      const justCompacted =
-        turnNumber === 1 ? compactedBeforePrompt : await compactIfNeeded(conversation, loopRequest, stream);
+      let justCompacted = turnNumber === 1 && compactedBeforePrompt;
+      if (turnNumber > 1 && !continuingNativeSearch) {
+        justCompacted = await compactIfNeeded(conversation, loopRequest, stream);
+      }
       stream.emit({ type: "turn_start", turnId });
 
-      const steering = hooks.drainSteeringMessages();
-      if (steering.length > 0) {
-        const steeringMessages = steering.map((entry) => entry.message);
-        conversation.push(...steeringMessages);
-        stream.emit({
-          type: "steering_injected",
-          messageCount: steering.length,
-          messages: steeringMessages,
-          steerIds: steering.map((entry) => entry.id),
-        });
-      }
+      if (!continuingNativeSearch) {
+        const steering = hooks.drainSteeringMessages();
+        if (steering.length > 0) {
+          const steeringMessages = steering.map((entry) => entry.message);
+          conversation.push(...steeringMessages);
+          stream.emit({
+            type: "steering_injected",
+            messageCount: steering.length,
+            messages: steeringMessages,
+            steerIds: steering.map((entry) => entry.id),
+          });
+        }
 
-      const contextInjections = runtime.loopHooks.beforeTurn({
-        messages: conversation,
-        turnId,
-        compactedThisTurn: justCompacted,
-      });
-      if (contextInjections.length > 0) {
-        const injections = contextInjections.map((injection) => ({
-          source: injection.source,
-          message: { role: "user" as const, content: injection.content, timestamp: Date.now() },
-          metadata: injection.metadata,
-        }));
-        conversation.push(...injections.map((injection) => injection.message));
-        stream.emit({ type: "context_injected", injections });
+        const contextInjections = runtime.loopHooks.beforeTurn({
+          messages: conversation,
+          turnId,
+          compactedThisTurn: justCompacted,
+        });
+        if (contextInjections.length > 0) {
+          const injections = contextInjections.map((injection) => ({
+            source: injection.source,
+            message: { role: "user" as const, content: injection.content, timestamp: Date.now() },
+            metadata: injection.metadata,
+          }));
+          conversation.push(...injections.map((injection) => injection.message));
+          stream.emit({ type: "context_injected", injections });
+        }
       }
 
       let retriedAfterContextOverflow = false;
@@ -160,7 +167,7 @@ export async function runAgentLoop(
           break;
         } catch (err) {
           const isContextOverflow = err instanceof ProviderError && err.errorType === ProviderErrorType.ContextOverflow;
-          if (!isContextOverflow || retriedAfterContextOverflow) throw err;
+          if (!isContextOverflow || retriedAfterContextOverflow || continuingNativeSearch) throw err;
           let compacted = false;
           try {
             compacted = await compactAfterContextOverflow(
@@ -184,10 +191,16 @@ export async function runAgentLoop(
       stream.emit({ type: "usage", usage: assistantMessage.usage });
 
       const toolCalls = assistantMessage.content.filter((block): block is ToolCallBlock => block.type === "tool_call");
+      const pausedNativeSearch =
+        config.model.provider === "anthropic" &&
+        assistantMessage.providerState?.provider === "anthropic" &&
+        assistantMessage.providerState.paused === true &&
+        assistantMessage.providerState.toolSearchBlocks.length > 0 &&
+        toolCalls.length === 0;
       // An interrupt (Agent.interruptTools) aborts only this batch; the loop continues and the next turn
       // injects the steering that triggered it.
       const batchAbortController = new AbortController();
-      hooks.beginToolBatch?.(() => batchAbortController.abort());
+      if (!pausedNativeSearch) hooks.beginToolBatch?.(() => batchAbortController.abort());
       const { executions } = await runToolCalls(
         toolCalls,
         AbortSignal.any([signal, batchAbortController.signal]),
@@ -199,7 +212,9 @@ export async function runAgentLoop(
         runtime.sessionId,
         run.scope,
         hooks.steeringSignal(),
-      ).finally(() => hooks.endToolBatch?.());
+      ).finally(() => {
+        if (!pausedNativeSearch) hooks.endToolBatch?.();
+      });
 
       // Always record tool results — including when the turn was aborted. Every
       // tool_use must be paired with its tool_result, otherwise the next request
@@ -216,7 +231,7 @@ export async function runAgentLoop(
       }
 
       const doomLoop = doomLoopTracker.check();
-      if (doomLoop.detected) {
+      if (doomLoop.detected && !pausedNativeSearch) {
         conversation.push({
           role: "user",
           content: `[WARNING: Doom loop detected — tool "${doomLoop.toolName}" is being called in a repeating pattern (length ${doomLoop.patternLength}). Try a different approach.]`,
@@ -237,11 +252,17 @@ export async function runAgentLoop(
         toolResults: executions.map((execution) => execution.toolResult),
       });
 
-      const endTurn = toolCalls.length === 0 || executions.some((execution) => execution.endTurn);
+      consecutiveSearchPauses = pausedNativeSearch ? consecutiveSearchPauses + 1 : 0;
+      if (!signal.aborted && consecutiveSearchPauses >= 5) {
+        throw new Error("Anthropic tool search continuation limit reached");
+      }
+      const endTurn =
+        (!pausedNativeSearch && toolCalls.length === 0) || executions.some((execution) => execution.endTurn);
       if (signal.aborted || (endTurn && !hooks.steeringSignal().aborted)) break;
     }
   } catch (err) {
     if (!userSignal?.aborted) {
+      if (consecutiveSearchPauses > 0) hooks.preserveSteeringOnFailure?.();
       stopReason = "failed";
       stream.emit({ type: "error", error: toSerializableError(err), fatal: true });
       throw err;
@@ -381,6 +402,7 @@ async function applyCompaction(
   const result = await runCompaction({
     messages,
     preservedMessages: options?.preservedMessages,
+    tools: getModelVisibleTools(request.config.model, request.config.tools, messages),
     model: request.config.model,
     systemPrompt: request.config.systemPrompt,
     compactionSummary: request.compactionSummary,

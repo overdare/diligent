@@ -150,6 +150,7 @@ export interface WebToolUserLocation {
 
 export interface FunctionToolDefinition {
   kind: "function";
+  deferLoading?: boolean;
   name: string;
   description: string;
   /**

@@ -5,6 +5,7 @@ import { Agent } from "../../src/agent/agent";
 import type { CoreAgentEvent } from "../../src/agent/types";
 import { EventStream } from "../../src/event-stream";
 import { NATIVE_COMPACTION_MIN_INPUT_TOKENS } from "../../src/llm/compaction";
+import { convertMessages } from "../../src/llm/provider/anthropic/messages";
 import type { NativeCompactFn, NativeCompactionInput } from "../../src/llm/provider/native-compaction";
 import type {
   Model,
@@ -82,6 +83,19 @@ function createMockStreamFunction(
   };
 
   return Object.assign(fn, { contexts, options });
+}
+
+function pausedSearch(id: string): AssistantMessage {
+  return {
+    ...makeAssistant([]),
+    providerState: {
+      provider: "anthropic",
+      paused: true,
+      toolSearchBlocks: [
+        { index: 0, block: { type: "server_tool_use", id, name: "tool_search_tool_bm25", input: { query: "echo" } } },
+      ],
+    },
+  };
 }
 
 const echoTool: Tool = {
@@ -414,33 +428,76 @@ describe("Agent loop", () => {
     ]);
   });
 
-  test("tool call: two turns (LLM → tool → LLM → response)", async () => {
+  test("tool call: native search continuation → tool → response", async () => {
+    const firstPause = pausedSearch("search_1");
+    firstPause.usage.inputTokens = 90_000;
+    const secondPause = pausedSearch("search_2");
+    secondPause.usage.inputTokens = 90_000;
     const toolCallMsg = makeAssistant(
       [{ type: "tool_call", id: "tc_1", name: "echo", input: { message: "hello" } }],
       "tool_use",
     );
+    toolCallMsg.usage.inputTokens = 90_000;
     const responseMsg = makeAssistant([{ type: "text", text: "The echo returned: hello" }]);
-    const streamFn = createMockStreamFunction([toolCallMsg, responseMsg]);
-
+    const streamFn = createMockStreamFunction([firstPause, secondPause, toolCallMsg, responseMsg]);
+    const snapshots: StreamContext[] = [];
+    const compactionInputs: NativeCompactionInput[] = [];
+    const compactionCounts: number[] = [];
+    let reminders = 0;
     const agent = new Agent(TEST_MODEL, [{ label: "test", content: "test" }], [echoTool], {
       effort: "medium",
-      llmMsgStreamFn: streamFn,
+      llmMsgStreamFn: (model, context, options) => {
+        snapshots.push({ ...context, messages: [...context.messages] });
+        compactionCounts.push(compactionInputs.length);
+        return streamFn(model, context, options);
+      },
+      llmCompactionFn: async (input) => {
+        compactionInputs.push(input);
+        return { status: "ok", compactionSummary: { type: "compaction", content: "summary" } };
+      },
+      loopHooks: [
+        {
+          id: "reminder",
+          beforeTurn() {
+            reminders += 1;
+            return [{ source: "reminder", content: `reminder ${reminders}` }];
+          },
+        },
+      ],
     });
+    agent.subscribe((event) => {
+      if (event.type === "turn_end" && event.turnId === "turn-1") {
+        agent.steer({ role: "user", content: "queued correction", timestamp: 2 }, "correction");
+      }
+    });
+    const user = { role: "user" as const, content: `echo hello ${"x".repeat(200_000)}`, timestamp: 1 };
+    const { events } = await runAgent(agent, user);
 
-    const { events } = await runAgent(agent, { role: "user", content: "echo hello", timestamp: Date.now() });
-
-    const types = events.map((e) => e.type);
+    const types = events.map((event) => event.type);
     expect(types).toContain("tool_start");
     expect(types).toContain("tool_end");
-
-    expect(types.filter((t) => t === "turn_start")).toHaveLength(2);
-
-    const toolEnd = events.find((e) => e.type === "tool_end") as Extract<CoreAgentEvent, { type: "tool_end" }>;
+    expect(types.filter((type) => type === "turn_start")).toHaveLength(4);
+    expect(types.filter((type) => type === "usage")).toHaveLength(4);
+    expect(snapshots[1]?.messages.map((message) => message.role)).toEqual(["user", "user", "assistant"]);
+    expect(snapshots[2]?.messages.map((message) => message.role)).toEqual(["user", "user", "assistant", "assistant"]);
+    expect(
+      snapshots[3]?.messages.filter((message) => message.role === "user").map((message) => message.content),
+    ).toEqual(["queued correction", "reminder 2"]);
+    expect(reminders).toBe(2);
+    expect(events.filter((event) => event.type === "steering_injected")).toEqual([
+      expect.objectContaining({ steerIds: ["correction"] }),
+    ]);
+    expect(compactionCounts).toEqual([0, 0, 0, 1]);
+    expect(compactionInputs[0]?.messages.filter((message) => message.role === "assistant")).toHaveLength(3);
+    const wire = await convertMessages(snapshots[2]!.messages);
+    expect(wire.filter((message) => message.role === "assistant").map((message) => message.content)).toEqual([
+      [{ type: "server_tool_use", id: "search_1", name: "tool_search_tool_bm25", input: { query: "echo" } }],
+      [{ type: "server_tool_use", id: "search_2", name: "tool_search_tool_bm25", input: { query: "echo" } }],
+    ]);
+    const toolEnd = events.find((event) => event.type === "tool_end") as Extract<CoreAgentEvent, { type: "tool_end" }>;
     expect(toolEnd.toolName).toBe("echo");
     expect(toolEnd.output).toBe("hello");
-
-    expect(streamFn.contexts.length).toBeGreaterThanOrEqual(1);
-    const tools = streamFn.contexts[0].tools;
+    const tools = snapshots[0]!.tools;
     expect(tools).toHaveLength(1);
     const tool = tools[0];
     expect(tool.kind).toBe("function");

@@ -11,6 +11,7 @@ import type { Model, ProviderName, StreamFunction, SystemSection, ThinkingEffort
 import type { ToolOutputFileStore } from "../tool/executor";
 import type { Tool } from "../tool/types";
 import type { Message } from "../types";
+import { getModelVisibleTools } from "./assistant";
 import { runCompaction } from "./compaction";
 import type { LoopRuntime } from "./loop";
 import { runAgentLoop } from "./loop";
@@ -116,8 +117,13 @@ export class Agent {
     this._running = true;
     const ownsTurnScope = options?.turnScope === undefined;
     const turnScope = options?.turnScope ?? createStreamTurnScope();
+    let preserveSteeringOnFailure = false;
+    const runtime = this.createLoopRuntime(turnScope);
+    runtime.hooks.preserveSteeringOnFailure = () => {
+      preserveSteeringOnFailure = true;
+    };
     try {
-      const result = await runAgentLoop(this.messages, userMessage, this.createLoopRuntime(turnScope), signal);
+      const result = await runAgentLoop(this.messages, userMessage, runtime, signal);
       this.messages = result.messages;
       if (result.compactionSummary !== undefined) {
         this.compactionSummary = result.compactionSummary;
@@ -128,7 +134,7 @@ export class Agent {
       this._running = false;
       this.toolInterruptRequested = false;
       this.abortActiveToolBatch = undefined;
-      this.drainPendingMessages();
+      if (!preserveSteeringOnFailure || signal?.aborted) this.drainPendingMessages();
     }
   }
 
@@ -255,6 +261,7 @@ export class Agent {
   async compact(signal?: AbortSignal): Promise<import("./compaction").RunCompactionResult> {
     const result = await runCompaction({
       messages: this.messages,
+      tools: getModelVisibleTools(this.model, this.tools, this.messages),
       model: this.model,
       systemPrompt: this.systemPrompt,
       compactionSummary: this.compactionSummary,

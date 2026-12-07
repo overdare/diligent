@@ -1,6 +1,7 @@
 // @summary Tests for provider-native compaction adapters (OpenAI/Anthropic)
 import { afterEach, describe, expect, mock, test } from "bun:test";
 import { toSerializableError } from "../../../src/agent/util/errors";
+import { compact } from "../../../src/llm/compaction";
 import { resolveModel } from "../../../src/llm/models";
 import { createAnthropicNativeCompaction } from "../../../src/llm/provider/anthropic";
 import { createOpenAINativeCompaction } from "../../../src/llm/provider/openai";
@@ -424,43 +425,32 @@ describe("native compaction adapters", () => {
     expect(result.status).toBe("unsupported");
   });
 
-  test("Anthropic adapter includes 400 error body in unsupported reason", async () => {
-    globalThis.fetch = mock(
-      async () =>
-        new Response(
-          JSON.stringify({
-            error: {
-              type: "invalid_request_error",
-              message: "max_tokens too small",
-            },
-          }),
-          {
-            status: 400,
-            headers: { "content-type": "application/json" },
-          },
-        ),
-    ) as unknown as typeof fetch;
+  test.each([400, 422])(
+    "Anthropic input-specific HTTP %d failures do not disable future compaction",
+    async (status) => {
+      let calls = 0;
+      globalThis.fetch = mock(async () => {
+        calls += 1;
+        if (calls === 1)
+          return Response.json(
+            { error: { type: "invalid_request_error", message: "Tool references in compaction are not supported" } },
+            { status },
+          );
+        return Response.json({ content: [{ type: "compaction", content: "summary" }] });
+      }) as unknown as typeof fetch;
+      const input = {
+        model: ANTHROPIC_MODEL,
+        systemPrompt: [],
+        messages: [{ role: "user" as const, content: "hello", timestamp: 1 }],
+        config: { reservePercent: 16 },
+        llmCompactionFn: createAnthropicNativeCompaction("sk-ant"),
+      };
 
-    const adapter = createAnthropicNativeCompaction("sk-ant");
-    const result = await adapter({
-      model: ANTHROPIC_MODEL,
-      systemPrompt: [],
-      messages: [
-        {
-          role: "user",
-          content: "x".repeat(50_000 * 4),
-          timestamp: Date.now(),
-        },
-      ],
-    });
-
-    expect(result.status).toBe("unsupported");
-    if (result.status === "unsupported") {
-      expect(result.reason).toContain("status_400");
-      expect(result.reason).toContain("invalid_request_error");
-      expect(result.reason).toContain("max_tokens too small");
-    }
-  });
+      await expect(compact(input)).rejects.toThrow(`Anthropic native compaction failed (${status})`);
+      expect(await compact(input)).toMatchObject({ mode: "native", displaySummary: "summary" });
+      expect(calls).toBe(2);
+    },
+  );
 
   test("Anthropic adapter retries inline when Messages rejects file image sources", async () => {
     const messageImageSources: string[] = [];
@@ -615,6 +605,9 @@ describe("native compaction adapters", () => {
     const adapter = createAnthropicNativeCompaction("sk-ant", "https://api.anthropic.com");
     const result = await adapter({
       model: ANTHROPIC_MODEL,
+      tools: [
+        { kind: "function", name: "read", description: "Read", inputSchema: { type: "object" }, deferLoading: true },
+      ],
       systemPrompt: [{ label: "base", content: "You are helpful." }],
       messages: [
         {
@@ -625,6 +618,13 @@ describe("native compaction adapters", () => {
       ],
     });
 
+    expect(capturedBody.tool_choice).toEqual({ type: "none" });
+    expect(capturedBody.tools).toContainEqual({
+      name: "read",
+      description: "Read",
+      input_schema: { type: "object" },
+      defer_loading: true,
+    });
     expect(capturedUrl).toBe("https://api.anthropic.com/v1/messages");
     expect(capturedHeaders["x-api-key"]).toBe("sk-ant");
     expect(capturedHeaders["anthropic-version"]).toBe("2026-10-21");

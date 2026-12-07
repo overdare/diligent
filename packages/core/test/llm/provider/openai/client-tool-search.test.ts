@@ -329,8 +329,8 @@ describe("OpenAI / ChatGPT client-executed tool_search", () => {
     expect(items[4]).toMatchObject({ role: "user", content: [{ type: "input_text", text: "Continue" }] });
   });
 
-  test("Agent loop omits deferred tools upfront, executes tool_search, forwards loadedTools, and invokes deferred tool directly", async () => {
-    const model = resolveModel({ provider: "chatgpt", modelId: "gpt-6.1-sol" });
+  test.each(["chatgpt", "gemini"] as const)("loads deferred tools in the %s agent loop", async (provider) => {
+    const model = resolveModel({ provider, modelId: provider === "gemini" ? "gemini-3.6-flash" : "gpt-6.1-sol" });
     const observedContexts: StreamContext[] = [];
     const deferredExecuted: unknown[] = [];
 
@@ -397,7 +397,7 @@ describe("OpenAI / ChatGPT client-executed tool_search", () => {
       if (turn === 1) {
         msg = {
           role: "assistant",
-          model: { provider: "chatgpt", modelId: "gpt-6.1-sol" },
+          model: { provider, modelId: model.modelId },
           usage: { inputTokens: 10, outputTokens: 5, cacheReadTokens: 0, cacheWriteTokens: 0 },
           stopReason: "tool_use",
           timestamp: Date.now(),
@@ -406,7 +406,7 @@ describe("OpenAI / ChatGPT client-executed tool_search", () => {
       } else if (turn === 2) {
         msg = {
           role: "assistant",
-          model: { provider: "chatgpt", modelId: "gpt-6.1-sol" },
+          model: { provider, modelId: model.modelId },
           usage: { inputTokens: 20, outputTokens: 5, cacheReadTokens: 10, cacheWriteTokens: 0 },
           stopReason: "tool_use",
           timestamp: Date.now(),
@@ -415,7 +415,7 @@ describe("OpenAI / ChatGPT client-executed tool_search", () => {
       } else {
         msg = {
           role: "assistant",
-          model: { provider: "chatgpt", modelId: "gpt-6.1-sol" },
+          model: { provider, modelId: model.modelId },
           usage: { inputTokens: 30, outputTokens: 5, cacheReadTokens: 20, cacheWriteTokens: 0 },
           stopReason: "end_turn",
           timestamp: Date.now(),
@@ -439,10 +439,11 @@ describe("OpenAI / ChatGPT client-executed tool_search", () => {
       timestamp: Date.now(),
     });
 
-    // Initial StreamContext tools must omit `rare_vfx_tool` across all turns
     expect(observedContexts).toHaveLength(3);
-    for (const ctx of observedContexts) {
-      expect(ctx.tools.map((t) => ("name" in t ? t.name : "web"))).toEqual(["eager_ping", "tool_search"]);
+    for (const [turnIndex, ctx] of observedContexts.entries()) {
+      const expected = ["eager_ping", "tool_search"];
+      if (provider === "gemini" && turnIndex > 0) expected.push("rare_vfx_tool");
+      expect(ctx.tools.map((t) => ("name" in t ? t.name : "web"))).toEqual(expected);
     }
 
     // Turn 2 context carries the tool_result with loadedTools populated

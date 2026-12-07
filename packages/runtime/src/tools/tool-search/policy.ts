@@ -40,9 +40,8 @@ export interface ClassifiedTools {
 const DEFAULT_DEFERRED_GROUP_ID = "other";
 const DEFAULT_DEFERRED_GROUP_LABEL = "Additional tools";
 
-/** Only OpenAI / ChatGPT Responses providers currently understand `{ type: "tool_search", execution: "client" }`. */
-export function supportsClientToolSearch(provider: string): provider is "openai" | "chatgpt" {
-  return provider === "chatgpt" || provider === "openai";
+export function supportsClientToolSearch(provider: string): provider is "openai" | "chatgpt" | "gemini" {
+  return provider === "chatgpt" || provider === "openai" || provider === "gemini";
 }
 
 function buildGroupLookup(groups: readonly ToolSearchGroup[]): Map<string, ToolSearchGroup> {

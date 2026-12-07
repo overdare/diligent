@@ -1,5 +1,7 @@
 import type { ResponseInputItem, ResponseToolSearchOutputItemParam } from "openai/resources/responses/responses";
-import type { ToolResultMessage } from "../types";
+import { asObjectJsonSchema } from "../tool/input-schema";
+import type { Message, ToolResultMessage } from "../types";
+import { normalizeGeminiToolSchema } from "./provider/gemini/tool-schema";
 import { buildFunctionTool } from "./provider/openai/tool-schema";
 import { CLIENT_TOOL_SEARCH_NAME, type FunctionToolDefinition } from "./types";
 
@@ -81,6 +83,14 @@ export function estimateToolSearchResultChars(message: ToolResultMessage, provid
   return JSON.stringify(toolSearchResultItems(message.toolCallId, message, provider)).length;
 }
 
+export function buildGeminiFunctionDeclaration(tool: FunctionToolDefinition) {
+  return {
+    name: tool.name,
+    description: tool.description,
+    parametersJsonSchema: asObjectJsonSchema(normalizeGeminiToolSchema(tool.inputSchema, Infinity)),
+  };
+}
+
 export function countFittingToolSearchResults(
   tools: readonly FunctionToolDefinition[],
   page: {
@@ -88,9 +98,19 @@ export function countFittingToolSearchResults(
     offset: number;
     hasMore: boolean;
     maxBytes: number;
-    provider: SearchProvider;
+    provider: SearchProvider | "gemini";
   },
 ): number {
+  if (page.provider === "gemini") {
+    let bytes = Buffer.byteLength(JSON.stringify({ functionDeclarations: [] }));
+    let fitting = 0;
+    for (const [index, tool] of tools.entries()) {
+      bytes += Buffer.byteLength(JSON.stringify(buildGeminiFunctionDeclaration(tool))) + (index === 0 ? 0 : 1);
+      if (bytes > page.maxBytes) break;
+      fitting = index + 1;
+    }
+    return fitting;
+  }
   let toolBytes = 0;
   let fitting = 0;
   for (const [index, tool] of tools.entries()) {
@@ -102,4 +122,13 @@ export function countFittingToolSearchResults(
     if (toolBytes + Buffer.byteLength(JSON.stringify(frame)) <= page.maxBytes) fitting = count;
   }
   return fitting;
+}
+
+export function getDiscoveredTools(messages: Message[]): Map<string, FunctionToolDefinition> {
+  const tools = new Map<string, FunctionToolDefinition>();
+  for (const message of messages) {
+    if (message.role !== "tool_result" || message.toolName !== CLIENT_TOOL_SEARCH_NAME || message.isError) continue;
+    for (const tool of message.loadedTools ?? []) tools.set(tool.name, tool);
+  }
+  return tools;
 }

@@ -72,19 +72,19 @@ describe("applyCodeMode exposure", () => {
   });
 
   test("off returns the tool list unchanged", () => {
-    const tools = [echo, plan];
+    const tools = [echo, plan, { ...echo, name: "exec" }];
     expect(applyCodeMode(tools, { codeMode: "off", session: new CodeModeSession() })).toBe(tools);
   });
 
   test("only hides nested tools but keeps direct-only and provider-native tools", () => {
-    const { exposed, exec } = setup([echo, plan, providerWeb]);
+    const { exposed, exec } = setup([echo, plan, providerWeb, { ...echo, name: "exec_wait", exposure: "deferred" }]);
     expect(exposed.map((tool) => tool.name)).toEqual(["plan", "web_search", "exec", "exec_wait"]);
     expect(exec.description).toContain("declare const tools: { echo(args: {");
     expect(exec.description).not.toContain("plan(args");
   });
 
   test("on keeps every direct tool beside exec", () => {
-    const { exposed } = setup([echo, plan], "on");
+    const { exposed } = setup([echo, plan, { ...echo, name: "exec", exposure: "deferred" }], "on");
     expect(exposed.map((tool) => tool.name)).toEqual(["echo", "plan", "exec", "exec_wait"]);
   });
 

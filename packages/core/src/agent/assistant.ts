@@ -1,6 +1,7 @@
 // @summary Assistant-response streaming helpers and provider debug logging
 
 import { createHash } from "node:crypto";
+import { getDiscoveredTools } from "../llm/tool-search-output";
 import type { StreamTurnScope } from "../llm/turn-scope";
 import type {
   FunctionToolDefinition,
@@ -12,6 +13,7 @@ import type {
   StreamFunction,
   SystemSection,
   ThinkingEffort,
+  ToolDefinition,
 } from "../llm/types";
 import { resolveMaxTokens } from "../llm/types";
 import { toToolInputSchema } from "../tool/input-schema";
@@ -22,13 +24,26 @@ import { toSerializableError } from "./util/errors";
 
 function toFunctionToolDefinition(
   tool: Pick<Tool, "name" | "description" | "parameters" | "inputSchema">,
+  deferLoading: boolean,
 ): FunctionToolDefinition {
   return {
     kind: "function",
     name: tool.name,
     description: tool.description,
     inputSchema: toToolInputSchema(tool),
+    ...(deferLoading && { deferLoading: true }),
   };
+}
+
+export function getModelVisibleTools(model: Model, tools: Tool[], messages: Message[]): ToolDefinition[] {
+  const hostedSearch = model.provider === "anthropic";
+  let discovered: Map<string, FunctionToolDefinition> | undefined;
+  if (model.provider === "gemini" && tools.some((tool) => tool.modelExposure?.kind === "client_tool_search")) {
+    discovered = getDiscoveredTools(messages);
+  }
+  return tools
+    .filter((tool) => hostedSearch || tool.exposure !== "deferred" || discovered?.has(tool.name))
+    .map((tool) => tool.modelExposure ?? toFunctionToolDefinition(tool, hostedSearch && tool.exposure === "deferred"));
 }
 
 function createAssistantMessage(model: ModelRef): AssistantMessage {
@@ -80,9 +95,7 @@ export async function streamAssistantMessage(
     localImageLoader: request.config.localImageLoader,
     systemPrompt: runtime.systemPrompt,
     messages,
-    tools: runtime.tools
-      .filter((tool) => tool.exposure !== "deferred")
-      .map((tool) => tool.modelExposure ?? toFunctionToolDefinition(tool)),
+    tools: getModelVisibleTools(request.config.model, runtime.tools, messages),
     compactionSummary: request.compactionSummary,
   };
 

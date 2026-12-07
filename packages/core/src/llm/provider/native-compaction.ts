@@ -1,10 +1,11 @@
 // @summary Provider-native compaction contract — input/result types and dispatch function types
-import type { Model, SystemSection } from "../types";
+import type { Model, SystemSection, ToolDefinition } from "../types";
 
 export interface NativeCompactionInput {
   localImageLoader?: import("../image-io").LocalImageLoader;
   model: Model;
   systemPrompt: SystemSection[];
+  tools?: ToolDefinition[];
   messages: import("../../types").Message[];
   compactionSummary?: Record<string, unknown>;
   sessionId?: string;
@@ -22,7 +23,12 @@ export interface NativeCompactionUnsupported {
   reason?: string;
 }
 
-export type NativeCompactionResult = NativeCompactionSuccess | NativeCompactionUnsupported;
+export interface NativeCompactionSkipped {
+  status: "skipped";
+  reason?: string;
+}
+
+export type NativeCompactionResult = NativeCompactionSuccess | NativeCompactionUnsupported | NativeCompactionSkipped;
 
 /** A function that performs provider-native compaction. */
 export type NativeCompactFn = (input: NativeCompactionInput) => Promise<NativeCompactionResult>;

@@ -45,7 +45,10 @@ function getLastAssistantContextWindowUsage(messages: Message[], provider?: Prov
     const message = messages[i];
     if (message?.role !== "assistant") continue;
     const usage = getAssistantContextWindowUsage(message);
-    if (usage !== undefined) return usage + estimateTokens(messages.slice(i + 1), provider);
+    if (usage !== undefined) {
+      const previous = provider === "gemini" && message.model.provider === provider ? messages.slice(0, i) : undefined;
+      return usage + estimateTokens(messages.slice(i + 1), provider, previous);
+    }
   }
   return undefined;
 }
@@ -108,6 +111,7 @@ function stripOutputImagesForSummarization(messages: Message[]): Message[] {
 
 export interface RunCompactionInput {
   messages: Message[];
+  tools?: import("../llm/types").ToolDefinition[];
   /** Messages kept verbatim after the compacted history, such as a newly submitted user message. */
   preservedMessages?: Message[];
   model: Model;
@@ -153,7 +157,7 @@ function findUnconsumedDiscovery(
   messages: Message[],
   provider: ProviderName,
 ): { index: number; toolCallId: string } | undefined {
-  if (provider !== "openai" && provider !== "chatgpt") return undefined;
+  if (provider !== "openai" && provider !== "chatgpt" && provider !== "gemini") return undefined;
   for (let index = messages.length - 1; index >= 0; index--) {
     const message = messages[index];
     if (message.role !== "assistant") continue;
@@ -239,6 +243,7 @@ export async function runCompaction(input: RunCompactionInput): Promise<RunCompa
   const result = await llmCompact({
     model: input.model,
     messages: messagesToSummarize,
+    tools: input.tools,
     systemPrompt: input.systemPrompt,
     compactionSummary: input.compactionSummary,
     sessionId: input.sessionId,
