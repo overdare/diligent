@@ -91,6 +91,7 @@ export async function runAgentLoop(
   const providerStream = streamFunction;
   let itemCounter = 0;
   let turnNumber = 0;
+  let consecutiveSearchPauses = 0;
   let stopReason: AgentStopReason = "completed";
 
   stream.emit({ type: "agent_start" });
@@ -237,7 +238,18 @@ export async function runAgentLoop(
         toolResults: executions.map((execution) => execution.toolResult),
       });
 
-      const endTurn = toolCalls.length === 0 || executions.some((execution) => execution.endTurn);
+      const pausedNativeSearch =
+        config.model.provider === "anthropic" &&
+        assistantMessage.providerState?.provider === "anthropic" &&
+        assistantMessage.providerState.paused === true &&
+        assistantMessage.providerState.toolSearchBlocks.length > 0 &&
+        toolCalls.length === 0;
+      consecutiveSearchPauses = pausedNativeSearch ? consecutiveSearchPauses + 1 : 0;
+      if (!signal.aborted && consecutiveSearchPauses >= 5) {
+        throw new Error("Anthropic tool search continuation limit reached");
+      }
+      const endTurn =
+        (!pausedNativeSearch && toolCalls.length === 0) || executions.some((execution) => execution.endTurn);
       if (signal.aborted || (endTurn && !hooks.steeringSignal().aborted)) break;
     }
   } catch (err) {

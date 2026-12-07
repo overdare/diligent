@@ -23,12 +23,14 @@ import { toSerializableError } from "./util/errors";
 
 function toFunctionToolDefinition(
   tool: Pick<Tool, "name" | "description" | "parameters" | "inputSchema">,
+  deferLoading: boolean,
 ): FunctionToolDefinition {
   return {
     kind: "function",
     name: tool.name,
     description: tool.description,
     inputSchema: toToolInputSchema(tool),
+    ...(deferLoading && { deferLoading: true }),
   };
 }
 
@@ -77,6 +79,7 @@ export async function streamAssistantMessage(
   stream: AgentStream,
   generateItemId: () => string,
 ): Promise<AssistantMessage> {
+  const hostedSearch = request.config.model.provider === "anthropic";
   let discovered: Map<string, FunctionToolDefinition> | undefined;
   if (
     request.config.model.provider === "gemini" &&
@@ -89,8 +92,10 @@ export async function streamAssistantMessage(
     systemPrompt: runtime.systemPrompt,
     messages,
     tools: runtime.tools
-      .filter((tool) => tool.exposure !== "deferred" || discovered?.has(tool.name))
-      .map((tool) => tool.modelExposure ?? toFunctionToolDefinition(tool)),
+      .filter((tool) => hostedSearch || tool.exposure !== "deferred" || discovered?.has(tool.name))
+      .map(
+        (tool) => tool.modelExposure ?? toFunctionToolDefinition(tool, hostedSearch && tool.exposure === "deferred"),
+      ),
     compactionSummary: request.compactionSummary,
   };
 

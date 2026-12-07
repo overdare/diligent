@@ -90,6 +90,25 @@ describe("estimateTokens", () => {
   it("estimates tokens for assistant message", () => {
     const messages: Message[] = [assistantMsg("hello world")]; // 11 chars → 3
     expect(estimateTokens(messages)).toBe(3);
+    const search: Message = {
+      ...assistantMsg(""),
+      providerState: {
+        provider: "anthropic",
+        toolSearchBlocks: [
+          {
+            index: 0,
+            block: {
+              type: "server_tool_use",
+              id: "s",
+              name: "tool_search_tool_regex",
+              input: { pattern: "x".repeat(400) },
+            },
+          },
+        ],
+      },
+    };
+    expect(estimateTokens([search], "anthropic")).toBeGreaterThan(100);
+    expect(estimateTokens([search], "openai")).toBe(0);
   });
 
   it("estimates tokens for tool result", () => {

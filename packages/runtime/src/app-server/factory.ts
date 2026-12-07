@@ -37,7 +37,7 @@ import { buildDefaultTools } from "../tools/defaults";
 import { buildMcpNeedsAuthNote, getMcpManager } from "../tools/mcp";
 import type { PluginDiscoveryMode } from "../tools/plugin-loader";
 import { ShellProcessRegistry } from "../tools/shell-processes";
-import { applyToolSearch, supportsClientToolSearch, type ToolSearchPolicy } from "../tools/tool-search";
+import { applyToolSearch, type ToolSearchPolicy } from "../tools/tool-search";
 import type { ConfigReloadResult } from "./config-handlers";
 import type { CreateAgentArgs, DiligentAppServerConfig } from "./server";
 
@@ -288,7 +288,7 @@ async function buildRuntimeAgentTools(
     toolSearchMode = args.toolSearchPolicy ? "client" : "off";
   }
   let searchReadyTools = filteredTools;
-  if (toolSearchMode === "client" && args.toolSearchPolicy && supportsClientToolSearch(model.provider)) {
+  if (toolSearchMode === "client" && args.toolSearchPolicy) {
     searchReadyTools = applyToolSearch(
       filteredTools,
       { ...args.toolSearchPolicy, mode: toolSearchMode },

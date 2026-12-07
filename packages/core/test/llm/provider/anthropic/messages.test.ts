@@ -1,5 +1,6 @@
 // @summary Tests for Anthropic message conversion and replay filtering
 import { describe, expect, test } from "bun:test";
+import { AssistantMessageSchema } from "@diligent/protocol";
 import {
   appendAnthropicConvertedMessage,
   applyAnthropicLastUserCacheBreakpoint,
@@ -366,8 +367,47 @@ describe("Anthropic message conversion", () => {
   });
 
   test("replays Anthropic provider-native web blocks as native server tool blocks", async () => {
-    const converted = await convertMessages([
+    const toolSearchBlocks: NonNullable<AssistantMessage["providerState"]>["toolSearchBlocks"] = [
       {
+        index: 2,
+        block: {
+          type: "server_tool_use",
+          id: "search_1",
+          name: "tool_search_tool_bm25",
+          input: { query: "read" },
+          caller: { type: "direct" },
+        },
+      },
+      {
+        index: 2,
+        block: {
+          type: "tool_search_tool_result",
+          tool_use_id: "search_1",
+          content: {
+            type: "tool_search_tool_search_result",
+            tool_references: [{ type: "tool_reference", tool_name: "read" }],
+          },
+        },
+      },
+      {
+        index: 2,
+        block: { type: "server_tool_use", id: "search_2", name: "tool_search_tool_regex", input: { pattern: "[" } },
+      },
+      {
+        index: 2,
+        block: {
+          type: "tool_search_tool_result",
+          tool_use_id: "search_2",
+          content: {
+            type: "tool_search_tool_result_error",
+            error_code: "invalid_tool_input",
+            error_message: "Invalid pattern",
+          },
+        },
+      },
+    ];
+    const converted = await convertMessages([
+      AssistantMessageSchema.parse({
         role: "assistant",
         content: [
           {
@@ -411,6 +451,7 @@ describe("Anthropic message conversion", () => {
             retrievedAt: "2026-04-06T00:00:00Z",
           },
         ],
+        providerState: { provider: "anthropic", toolSearchBlocks },
         model: TEST_MODEL,
         usage: {
           inputTokens: 1,
@@ -420,7 +461,7 @@ describe("Anthropic message conversion", () => {
         },
         stopReason: "end_turn",
         timestamp: 1,
-      },
+      }),
       {
         role: "tool_result",
         toolCallId: "tc_1",
@@ -454,6 +495,7 @@ describe("Anthropic message conversion", () => {
             },
           ],
         },
+        ...toolSearchBlocks.map((entry) => entry.block),
         {
           type: "server_tool_use",
           id: "wf_1",

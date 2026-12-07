@@ -38,6 +38,9 @@ export function estimateTokens(messages: Message[], provider?: ProviderName, pre
         }
       }
     } else if (msg.role === "assistant") {
+      if ((provider === undefined || provider === "anthropic") && msg.providerState?.provider === "anthropic") {
+        for (const { block } of msg.providerState.toolSearchBlocks) chars += JSON.stringify(block).length;
+      }
       for (const block of msg.content) {
         if (block.type === "text") chars += block.text.length;
         else if (block.type === "thinking") chars += block.thinking.length;

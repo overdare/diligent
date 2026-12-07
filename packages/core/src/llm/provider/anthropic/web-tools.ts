@@ -9,6 +9,16 @@ type WebFetchResultBlock = Extract<ContentBlock, { type: "web_fetch_result" }>;
 
 export function convertTools(tools: ToolDefinition[]): Anthropic.MessageCreateParams["tools"] {
   const converted: NonNullable<Anthropic.MessageCreateParams["tools"]> = [];
+  if (tools.some((tool) => tool.kind === "function" && tool.deferLoading)) {
+    const functions = new Set(tools.filter((tool) => tool.kind === "function").map((tool) => tool.name));
+    if (!functions.has("tool_search_tool_bm25")) {
+      converted.push({ type: "tool_search_tool_bm25_20251119", name: "tool_search_tool_bm25" });
+    }
+    if (!functions.has("tool_search_tool_regex")) {
+      converted.push({ type: "tool_search_tool_regex_20251119", name: "tool_search_tool_regex" });
+    }
+  }
+  const canDefer = converted.length > 0;
   for (const tool of tools) {
     if (tool.kind === "provider_builtin" && tool.capability === "web") {
       converted.push(createAnthropicWebTool(tool));
@@ -19,6 +29,7 @@ export function convertTools(tools: ToolDefinition[]): Anthropic.MessageCreatePa
     converted.push({
       name: t.name,
       description: t.description,
+      ...(canDefer && t.deferLoading && { defer_loading: true }),
       input_schema: normalizeAnthropicToolSchema(t.inputSchema) as Anthropic.Tool.InputSchema,
     });
   }

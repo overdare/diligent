@@ -4,11 +4,18 @@ import {
   CLIENT_TOOL_SEARCH_NAME,
   countFittingToolSearchResults,
   type FunctionToolDefinition,
+  type ProviderName,
 } from "@diligent/core/provider-contract";
 import { type Tool, type ToolResult, toToolInputSchema } from "@diligent/core/tool-contract";
 import { z } from "zod";
 import { type Bm25Document, type Bm25Index, createBm25Index } from "./bm25";
-import { type ClassifiedToolEntry, classifyToolExposure, type ToolSearchGroup, type ToolSearchPolicy } from "./policy";
+import {
+  type ClassifiedToolEntry,
+  classifyToolExposure,
+  supportsClientToolSearch,
+  type ToolSearchGroup,
+  type ToolSearchPolicy,
+} from "./policy";
 import { extractSearchableSchemaText } from "./schema-parameters";
 
 export {
@@ -150,13 +157,27 @@ function buildLazyBm25Searcher(deferred: readonly ClassifiedToolEntry[], groups:
 export function applyToolSearch(
   tools: readonly Tool[],
   policy: ToolSearchPolicy,
-  provider: "openai" | "chatgpt" | "gemini" = "openai",
+  provider: ProviderName = "openai",
 ): Tool[] {
   if (policy.mode === "off") return [...tools];
-  if (tools.some((tool) => tool.name === CLIENT_TOOL_SEARCH_NAME)) return [...tools];
+  if (
+    provider !== "anthropic" &&
+    (!supportsClientToolSearch(provider) || tools.some((tool) => tool.name === CLIENT_TOOL_SEARCH_NAME))
+  ) {
+    return [...tools];
+  }
 
   const classified = classifyToolExposure(tools, policy);
   if (classified.deferred.length === 0) return [...tools];
+
+  const deferredTools = classified.deferred.map(
+    ({ tool }): Tool => ({
+      ...tool,
+      exposure: "deferred",
+    }),
+  );
+
+  if (provider === "anthropic") return [...classified.eager, ...deferredTools];
 
   const defaultLimit = policy.defaultLimit ?? DEFAULT_TOOL_SEARCH_LIMIT;
   const maxLimit = policy.maxLimit ?? MAX_TOOL_SEARCH_LIMIT;
@@ -222,13 +243,6 @@ export function applyToolSearch(
       };
     },
   };
-
-  const deferredTools = classified.deferred.map(
-    ({ tool }): Tool => ({
-      ...tool,
-      exposure: "deferred",
-    }),
-  );
 
   return [...classified.eager, searchTool, ...deferredTools];
 }

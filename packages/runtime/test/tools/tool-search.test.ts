@@ -239,5 +239,14 @@ describe("BM25 and client tool search", () => {
     expect(supportsClientToolSearch("openai")).toBe(true);
     expect(supportsClientToolSearch("anthropic")).toBe(false);
     expect(supportsClientToolSearch("gemini")).toBe(true);
+
+    const tools = [makeTool("read", "Read local files"), makeTool("inspect", "Inspect a remote resource")];
+    const policy = { mode: "client" as const, coreTools: new Set(["read"]), groups: [] };
+    const hosted = applyToolSearch(tools, policy, "anthropic");
+    expect(hosted.map((tool) => tool.name)).toEqual(["read", "inspect"]);
+    expect(hosted.filter((tool) => tool.exposure === "deferred").map((tool) => tool.name)).toEqual(["inspect"]);
+    expect(applyToolSearch(tools, { ...policy, mode: "off" }, "anthropic")).toEqual(tools);
+    expect(applyToolSearch(tools, policy, "vertex")).toEqual(tools);
+    expect(applyToolSearch(tools, policy, "zai-coding-plan")).toEqual(tools);
   });
 });

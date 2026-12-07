@@ -37,7 +37,11 @@ function dropUnresolvedServerToolUses(messages: Anthropic.MessageParam[]): Anthr
   for (const message of messages) {
     if (typeof message.content === "string") continue;
     for (const block of message.content) {
-      if (block.type === "web_search_tool_result" || block.type === "web_fetch_tool_result") {
+      if (
+        block.type === "web_search_tool_result" ||
+        block.type === "web_fetch_tool_result" ||
+        block.type === "tool_search_tool_result"
+      ) {
         resolvedIds.add(block.tool_use_id);
       }
     }
@@ -49,6 +53,7 @@ function dropUnresolvedServerToolUses(messages: Anthropic.MessageParam[]): Anthr
   const result: Anthropic.MessageParam[] = [];
   for (let index = 0; index < messages.length; index++) {
     const message = messages[index];
+    if (message.role === "assistant" && Array.isArray(message.content) && message.content.length === 0) continue;
     if (message.role !== "assistant" || typeof message.content === "string" || index === openTurnIndex) {
       result.push(message);
       continue;
@@ -108,10 +113,7 @@ export async function convertAnthropicMessage(
     return {
       message: {
         role: "assistant",
-        content: message.content.flatMap((block) => {
-          const converted = convertAssistantContentBlock(block);
-          return converted ? [converted] : [];
-        }),
+        content: convertAssistantContent(message),
       },
       coalesceWithPreviousUser: false,
     };
@@ -245,6 +247,21 @@ function convertContentBlock(block: ContentBlock): Anthropic.ContentBlockParam {
     default:
       throw new Error(`Unsupported content block for Anthropic conversion: ${block.type}`);
   }
+}
+
+function convertAssistantContent(message: Extract<Message, { role: "assistant" }>): Anthropic.ContentBlockParam[] {
+  const content: Anthropic.ContentBlockParam[] = [];
+  const searchBlocks = message.providerState?.provider === "anthropic" ? message.providerState.toolSearchBlocks : [];
+  for (let index = 0; index <= message.content.length; index++) {
+    for (const entry of searchBlocks) {
+      if (entry.index === index) content.push(entry.block);
+    }
+    const block = message.content[index];
+    if (!block) continue;
+    const converted = convertAssistantContentBlock(block);
+    if (converted) content.push(converted);
+  }
+  return content;
 }
 
 function convertAssistantContentBlock(block: ContentBlock): Anthropic.ContentBlockParam | undefined {

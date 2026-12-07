@@ -36,7 +36,7 @@ describe("convertTools function schemas", () => {
     expect(input.description).toBe("Choose the appropriate arguments.");
   });
 
-  test("retains nested compositions and properties named after composition keywords", () => {
+  test("retains nested compositions and registers server search only for deferred functions", () => {
     const nested = {
       type: "object",
       properties: {
@@ -55,6 +55,36 @@ describe("convertTools function schemas", () => {
 
     expect(schema).not.toHaveProperty("anyOf");
     expect(schema.properties).toEqual({ nested });
+    const direct = {
+      kind: "function" as const,
+      name: "read",
+      description: "",
+      inputSchema: { type: "object" as const },
+    };
+    const deferred = { ...direct, name: "inspect_asset", deferLoading: true };
+    const native = convertTools([direct, deferred])?.filter((tool) => "name" in tool) ?? [];
+    expect(
+      native
+        .filter((tool) => "type" in tool)
+        .map((tool) => tool.name)
+        .sort(),
+    ).toEqual(["tool_search_tool_bm25", "tool_search_tool_regex"]);
+    expect(native.find((tool) => tool.name === direct.name)).not.toHaveProperty("defer_loading");
+    expect(native.find((tool) => tool.name === deferred.name)).toHaveProperty("defer_loading", true);
+    expect(convertTools([direct])).toHaveLength(1);
+    const collision =
+      convertTools([{ ...direct, name: "tool_search_tool_bm25" }, deferred])?.filter((tool) => "name" in tool) ?? [];
+    expect(collision.filter((tool) => tool.name === "tool_search_tool_bm25")).toHaveLength(1);
+    expect(collision.find((tool) => tool.name === "tool_search_tool_bm25")).toHaveProperty("input_schema");
+    expect(collision.some((tool) => tool.name === "tool_search_tool_regex")).toBe(true);
+    const bothReserved =
+      convertTools([
+        { ...direct, name: "tool_search_tool_bm25" },
+        { ...direct, name: "tool_search_tool_regex" },
+        deferred,
+      ])?.filter((tool) => "name" in tool) ?? [];
+    expect(bothReserved).toHaveLength(3);
+    expect(bothReserved.find((tool) => tool.name === deferred.name)).not.toHaveProperty("defer_loading");
   });
 
   test("spills every root composition when multiple keywords coexist without a description", () => {

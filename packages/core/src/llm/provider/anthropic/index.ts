@@ -222,6 +222,7 @@ export function createAnthropicStream(apiKey?: string, baseUrl?: string): Stream
                   name: event.content_block.name,
                 });
               } else if (event.content_block.type === "server_tool_use") {
+                activeToolId = undefined;
                 const providerToolUse = createProviderToolUseBlock(event.content_block);
                 if (providerToolUse) {
                   emit({ type: "content_block", block: providerToolUse });
@@ -314,36 +315,29 @@ function mapTextCitations(citations: Anthropic.TextCitation[] | null | undefined
 }
 
 function mapToAssistantMessage(msg: Anthropic.Message, model: Model): AssistantMessage {
-  const content: ContentBlock[] = msg.content.map((block): ContentBlock => {
-    if (block.type === "text") {
-      const citations = mapTextCitations(block.citations);
-      return {
-        type: "text",
-        text: block.text,
-        ...(citations ? { citations } : {}),
-      };
-    } else if (block.type === "tool_use") {
-      return {
-        type: "tool_call",
-        id: block.id,
-        name: block.name,
-        input: block.input as Record<string, unknown>,
-      };
-    } else if (block.type === "thinking") {
-      return {
-        type: "thinking",
-        thinking: block.thinking,
-        signature: block.signature,
-      };
-    } else if (block.type === "server_tool_use") {
-      return createProviderToolUseBlock(block) ?? { type: "text", text: "" };
-    } else if (block.type === "web_search_tool_result") {
-      return createWebSearchResultBlock(block) ?? { type: "text", text: "" };
-    } else if (block.type === "web_fetch_tool_result") {
-      return createWebFetchResultBlock(block) ?? { type: "text", text: "" };
+  const toolSearchBlocks: NonNullable<AssistantMessage["providerState"]>["toolSearchBlocks"] = [];
+  const content: ContentBlock[] = [];
+  for (const block of msg.content) {
+    if (block.type === "tool_search_tool_result") {
+      toolSearchBlocks.push({ index: content.length, block });
+      continue;
     }
-    return { type: "text", text: "" };
-  });
+    if (
+      block.type === "server_tool_use" &&
+      (block.name === "tool_search_tool_bm25" || block.name === "tool_search_tool_regex")
+    ) {
+      toolSearchBlocks.push({
+        index: content.length,
+        block: {
+          ...block,
+          name: block.name,
+          input: isRecord(block.input) ? block.input : {},
+        },
+      });
+      continue;
+    }
+    content.push(mapContentBlock(block));
+  }
 
   const usage: Usage = {
     inputTokens: msg.usage.input_tokens,
@@ -354,7 +348,7 @@ function mapToAssistantMessage(msg: Anthropic.Message, model: Model): AssistantM
 
   const stopReason = mapStopReason(msg.stop_reason);
 
-  return {
+  const message: AssistantMessage = {
     role: "assistant",
     content,
     model,
@@ -362,6 +356,45 @@ function mapToAssistantMessage(msg: Anthropic.Message, model: Model): AssistantM
     stopReason,
     timestamp: Date.now(),
   };
+  if (toolSearchBlocks.length > 0) {
+    message.providerState = {
+      provider: "anthropic",
+      toolSearchBlocks,
+      ...(msg.stop_reason === "pause_turn" ? { paused: true } : {}),
+    };
+  }
+  return message;
+}
+
+function mapContentBlock(block: Anthropic.ContentBlock): ContentBlock {
+  if (block.type === "text") {
+    const citations = mapTextCitations(block.citations);
+    return {
+      type: "text",
+      text: block.text,
+      ...(citations ? { citations } : {}),
+    };
+  } else if (block.type === "tool_use") {
+    return {
+      type: "tool_call",
+      id: block.id,
+      name: block.name,
+      input: block.input as Record<string, unknown>,
+    };
+  } else if (block.type === "thinking") {
+    return {
+      type: "thinking",
+      thinking: block.thinking,
+      signature: block.signature,
+    };
+  } else if (block.type === "server_tool_use") {
+    return createProviderToolUseBlock(block) ?? { type: "text", text: "" };
+  } else if (block.type === "web_search_tool_result") {
+    return createWebSearchResultBlock(block) ?? { type: "text", text: "" };
+  } else if (block.type === "web_fetch_tool_result") {
+    return createWebFetchResultBlock(block) ?? { type: "text", text: "" };
+  }
+  return { type: "text", text: "" };
 }
 
 function mapStopReason(reason: string | null): StopReason {
@@ -455,4 +488,8 @@ function resolveAnthropicApiKey(apiKey?: string): string {
   const resolved = apiKey?.trim() || process.env.ANTHROPIC_API_KEY?.trim();
   if (resolved) return resolved;
   throw new Error("Anthropic API key is required. Set ANTHROPIC_API_KEY or pass apiKey to createAnthropicStream().");
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }

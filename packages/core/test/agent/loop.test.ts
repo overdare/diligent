@@ -414,13 +414,31 @@ describe("Agent loop", () => {
     ]);
   });
 
-  test("tool call: two turns (LLM → tool → LLM → response)", async () => {
+  test("tool call: native search continuation → tool → response", async () => {
+    const pausedSearch: AssistantMessage = {
+      ...makeAssistant([]),
+      providerState: {
+        provider: "anthropic",
+        paused: true,
+        toolSearchBlocks: [
+          {
+            index: 0,
+            block: {
+              type: "server_tool_use",
+              id: "search_1",
+              name: "tool_search_tool_bm25",
+              input: { query: "echo" },
+            },
+          },
+        ],
+      },
+    };
     const toolCallMsg = makeAssistant(
       [{ type: "tool_call", id: "tc_1", name: "echo", input: { message: "hello" } }],
       "tool_use",
     );
     const responseMsg = makeAssistant([{ type: "text", text: "The echo returned: hello" }]);
-    const streamFn = createMockStreamFunction([toolCallMsg, responseMsg]);
+    const streamFn = createMockStreamFunction([pausedSearch, toolCallMsg, responseMsg]);
 
     const agent = new Agent(TEST_MODEL, [{ label: "test", content: "test" }], [echoTool], {
       effort: "medium",
@@ -433,7 +451,9 @@ describe("Agent loop", () => {
     expect(types).toContain("tool_start");
     expect(types).toContain("tool_end");
 
-    expect(types.filter((t) => t === "turn_start")).toHaveLength(2);
+    expect(types.filter((t) => t === "turn_start")).toHaveLength(3);
+    expect(types.filter((t) => t === "usage")).toHaveLength(3);
+    expect(streamFn.contexts[1]?.messages[1]).toMatchObject({ providerState: pausedSearch.providerState });
 
     const toolEnd = events.find((e) => e.type === "tool_end") as Extract<CoreAgentEvent, { type: "tool_end" }>;
     expect(toolEnd.toolName).toBe("echo");
