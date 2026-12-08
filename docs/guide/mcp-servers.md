@@ -65,7 +65,7 @@ Server tools are namespaced as `mcp__<server>__<tool>` (sanitized to `[a-zA-Z0-9
 In eager mode, every enabled server tool is exposed as its own function (`mcp__<server>__<tool>`) with its full input schema. In lazy mode, only two tool proxies are needed:
 
 - `mcp_search_tools` — browse short summaries, then look up the schema for one exact `server` + `tool` pair. Its description lists server names and tool counts as space permits, not every tool name.
-  For keyword queries, a complete tool name wins over partial matches even if its words are reordered: `issue close` favors `close_issue`, while `preview issue close` favors `close_issue_preview`. This changes discovery order, not execution or approval.
+  An exact tool name ranks first. Other queries use keyword matches against the server, tool name, and description; ties retain catalog order.
 - `mcp_run_tool` — invoke a discovered tool by `server` + `tool`, passing the tool's `args`. Approval and result handling are identical to the eager per-tool path.
 
 For example, to search a documentation server:
