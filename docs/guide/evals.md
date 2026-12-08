@@ -67,6 +67,15 @@ bun test packages/evals/test/cli-options.test.ts packages/evals/test/runner pack
 bun test packages/evals/test
 ```
 
+For **search ranking**, run the offline corpus instead of repeating the `mcp-lazy-tool` task with different seeds:
+
+```bash
+bun packages/evals/src/offline/mcp-discovery-ranking.ts
+bun packages/evals/src/offline/mcp-discovery-ranking.ts /path/to/baseline-checkout
+```
+
+Install dependencies in both checkouts first. Both commands use the same labeled queries and catalog order; only the checkout supplying `mcp_search_tools` changes. The report counts a hit when the first result matches both the expected server and raw tool name. It prints misses as well as totals. This measures lexical retrieval, not whether a model can choose arguments, obtain approval, or complete the task.
+
 Live calibration executes the selected task/profile matrix against provider APIs. Model execution is non-deterministic,
 but pass/fail evaluation is deterministic code over captured evidence; there is no LLM judge or semantic retry. Set
 `OPENAI_API_KEY` for OpenAI selections, `ANTHROPIC_API_KEY` for Anthropic selections, and `GEMINI_API_KEY` for
