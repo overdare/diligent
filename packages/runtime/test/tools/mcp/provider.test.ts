@@ -64,11 +64,19 @@ describe("createMcpToolProvider", () => {
     expect(tools).toHaveLength(0);
   });
 
-  test("lazy mode exposes only the search + run proxy tools", async () => {
+  test("lazy proxies search, describe and execute only enabled tools", async () => {
     __setMcpManagerForTest(new McpConnectionManager(factory));
-    const provider = createMcpToolProvider({ docs: { command: "x" } }, { toolLoading: "lazy" });
+    const provider = createMcpToolProvider({ docs: { command: "x", tools: { beta: false } } }, { toolLoading: "lazy" });
     const tools = await provider.createTools({ cwd: process.cwd() });
     expect(tools.map((t) => t.name).sort()).toEqual(["mcp_run_tool", "mcp_search_tools"]);
+    const ctx = { toolCallId: "lazy", signal: new AbortController().signal, abort: () => {} };
+    const search = tools.find((t) => t.name === "mcp_search_tools")!;
+    const summaries = JSON.parse((await search.execute({}, ctx)).output);
+    expect(summaries.matches).toEqual([{ server: "docs", tool: "alpha", description: "alpha" }]);
+    const disabled = { server: "docs", tool: "beta" };
+    expect((await search.execute(disabled, ctx)).metadata?.error).toBe(true);
+    const run = tools.find((t) => t.name === "mcp_run_tool")!;
+    expect((await run.execute(disabled, ctx)).metadata?.error).toBe(true);
   });
 
   test("auto mode stays eager below the threshold", async () => {
