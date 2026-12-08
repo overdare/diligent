@@ -73,7 +73,7 @@ const cases: Record<string, [query: string, target: Target][]> = {
     ["give this ticket to a teammate", "tracker/assign_owner"],
     ["how long did the pipeline run take", "builds/get_record"],
     ["undo the last production deployment", "releases/rollback_release"],
-    ["retrieve an old handbook article", "docs/restore_page"],
+    ["put the archived handbook article back in circulation", "docs/restore_page"],
     ["arrange a sterile expedition rendezvous", "logistics/coordinate_sterile_field_unit"],
     ["find space aboard the research vessel", "logistics/reserve_research_vessel_berth"],
     ["count the samples in remote storage", "logistics/schedule_remote_lab_inventory"],

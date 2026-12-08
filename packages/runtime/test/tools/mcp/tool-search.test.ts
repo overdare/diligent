@@ -67,6 +67,19 @@ describe("createMcpSearchTool", () => {
     expect(JSON.parse((await search.execute({ query: "zzznope" }, ctx)).output)).toEqual({ total: 0, matches: [] });
   });
 
+  test("prefers the whole tool name regardless of word order without dropping qualifiers", async () => {
+    const names = ["close_issue_preview", "close_issue", "open_issue", "open-file"];
+    const search = createMcpSearchTool(names.map((tool) => ({ ...catalog[0]!, tool })));
+    for (const [query, expected] of [
+      ["issue close", "close_issue"],
+      ["preview issue close", "close_issue_preview"],
+      ["file open", "open-file"],
+    ] as const) {
+      const result = await search.execute({ query }, ctx);
+      expect(JSON.parse(result.output).matches[0].tool).toBe(expected);
+    }
+  });
+
   test("returns the complete schema only for the exact server and raw name", async () => {
     const inputSchema = { $defs: { title: { type: "string" } }, properties: { name: { $ref: "#/$defs/title" } } };
     const entry = { ...catalog[0]!, server: "archive", inputSchema };

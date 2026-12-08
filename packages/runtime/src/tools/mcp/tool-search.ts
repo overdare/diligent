@@ -47,6 +47,7 @@ function serverDirectory(catalog: McpCatalogEntry[]): string {
 
 function searchEntries(catalog: McpCatalogEntry[], query: string): McpCatalogEntry[] {
   const terms = query.split(/\s+/);
+  const wholeName = terms.length > 1 ? terms.sort().join(" ") : undefined;
   const scored = [];
   for (const entry of catalog) {
     const name = entry.tool.toLowerCase();
@@ -57,7 +58,11 @@ function searchEntries(catalog: McpCatalogEntry[], query: string): McpCatalogEnt
       if (text.includes(term)) hits++;
       if (name.includes(term)) nameHits++;
     }
-    if (hits) scored.push({ entry, exact: Number(name === query), hits, nameHits });
+    if (!hits) continue;
+    let exact = 0;
+    if (name === query) exact = 2;
+    else if (wholeName && nameHits === terms.length && name.split(/[_-]+/).sort().join(" ") === wholeName) exact = 1;
+    scored.push({ entry, exact, hits, nameHits });
   }
   // Preserve catalog order on ties so repeated searches can page through the same results.
   scored.sort((a, b) => b.exact - a.exact || b.hits - a.hits || b.nameHits - a.nameHits);
