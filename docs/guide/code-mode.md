@@ -26,6 +26,8 @@ Direct-only tools never become nested: tools flagged `codeModeDirect` in `packag
 
 The `exec` description lists the direct-only tools and tells the model to call them directly. In `on` mode, `ALL_TOOLS` identifies which tools are callable inside `exec`; a tool's presence in the direct tool list does not imply it is nested-callable.
 
+After a successful tool search, the next cell includes the newly discovered nested-eligible tools. A running cell does not acquire new names. A disabled or replaced tool cannot run through an old cell binding.
+
 Use direct `bash` with `yield_time_ms` and direct `bash_wait` for shell processes that must outlive a turn.
 For a private foreground terminal, call `bash` directly with `interactive: true` and omit `yield_time_ms`.
 This works in `only` mode with a PTY backend and a client that supports private input. Nested `tools.bash` remains

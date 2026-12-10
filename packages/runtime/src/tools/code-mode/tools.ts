@@ -93,6 +93,7 @@ export function assembleModelTools(
   const deferredTools = tools.filter((tool) => tool.exposure === "deferred");
   const eagerTools = tools.filter((tool) => tool.exposure !== "deferred");
   if (options.codeMode === "off") {
+    options.session.refreshCatalog(new Map());
     if (canYieldBash || !tools.some(isYieldingBash)) return tools;
     return tools.map((tool) => (isYieldingBash(tool) ? restrictBash(tool, "foreground") : tool));
   }
@@ -101,8 +102,20 @@ export function assembleModelTools(
   const nestedTools = eagerTools
     .filter(isNested)
     .map((tool) => (isYieldingBash(tool) ? restrictBash(tool, "foreground") : tool));
-  const registry = new Map(nestedTools.map((tool) => [tool.name, tool]));
-  const bindings = bindNestedTools(nestedTools);
+  const deferredNested = deferredTools
+    .filter(isNested)
+    .map((tool) => (isYieldingBash(tool) ? restrictBash(tool, "foreground") : tool));
+  const catalog = new Map([...nestedTools, ...deferredNested].map((tool) => [tool.name, tool]));
+  options.session.refreshCatalog(catalog);
+  function snapshot(visible: Tool[]) {
+    const bindings = bindNestedTools(visible);
+    return { bindings, registry: new Map(bindings.map((binding) => [binding.name, catalog.get(binding.name)!])) };
+  }
+  const initial = snapshot(nestedTools);
+  function visibleTools() {
+    const found = deferredNested.filter((tool) => options.session.discoveredTools.has(tool.name));
+    return found.length ? snapshot([...nestedTools, ...found]) : initial;
+  }
   const direct = eagerTools
     .filter(
       (tool) =>
@@ -127,6 +140,7 @@ export function assembleModelTools(
     ),
     parameters: ExecParams,
     async execute(args, ctx) {
+      const { bindings, registry } = visibleTools();
       const snapshot = await options.session.exec(
         args.code,
         bindings,
@@ -142,7 +156,7 @@ export function assembleModelTools(
     description: EXEC_WAIT_DESCRIPTION,
     parameters: ExecWaitParams,
     async execute(args, ctx) {
-      const driver = { ctx, registry, outputStore: options.outputStore };
+      const driver = { ctx, registry: visibleTools().registry, outputStore: options.outputStore };
       const snapshot = await options.session.wait(args.cell_id, driver, {
         yieldTimeMs: args.yield_time_ms,
         terminate: args.terminate === true,

@@ -1,7 +1,7 @@
 // @summary Code mode session: owns exec cells (Bun Workers), the cross-exec store, the agent tool gate, and nested tool dispatch
 
 import { ToolGate } from "@diligent/core/agent";
-import type { ImageBlock } from "@diligent/core/message-contract";
+import type { AssistantMessage, ImageBlock, Message, ToolResultMessage } from "@diligent/core/message-contract";
 import type { ToolContext, ToolOutputFileStore, ToolRegistry } from "@diligent/core/tool-contract";
 import { executeTool } from "@diligent/core/tool-contract";
 import { SUPPORTED_IMAGE_MEDIA_TYPES, type SupportedImageMediaType } from "@diligent/protocol";
@@ -124,6 +124,8 @@ class CodeModeCell {
     cwd: string,
     private readonly store: Map<string, string>,
     private readonly gate: ToolGate,
+    private readonly initialRegistry: ToolRegistry,
+    private readonly isCurrent: (name: string) => boolean,
   ) {
     this.worker.onmessage = (event: MessageEvent<CodeModeWorkerMessage>) => this.handleMessage(event.data);
     this.worker.onerror = (event) => this.finish("failed", event.message || "exec worker crashed");
@@ -338,6 +340,12 @@ class CodeModeCell {
     }
     const startedAt = Date.now();
     try {
+      if (!this.isCurrent(call.name) || registry.get(call.name) !== this.initialRegistry.get(call.name)) {
+        let error = `Unknown tool "${call.name}"`;
+        if (this.initialRegistry.has(call.name)) error = `Tool ${call.name} is no longer available in this cell`;
+        this.post({ type: "tool_result", id: call.id, ok: false, error });
+        return;
+      }
       ctx.emitNestedToolEvent?.({ type: "tool_start", itemId, toolCallId, toolName: call.name, input: call.input });
       let result = await executeTool(
         registry,
@@ -467,6 +475,35 @@ export class CodeModeSession {
   /** Shared by nested calls of every cell and the agent's direct calls of nestable tools. */
   readonly gate = new ToolGate();
   private readonly cells = new Map<string, CodeModeCell>();
+  private catalog?: ToolRegistry;
+  readonly discoveredTools = new Set<string>();
+
+  refreshCatalog(catalog: ToolRegistry): void {
+    this.catalog = catalog;
+  }
+
+  observeSearch(result: Pick<ToolResultMessage, "toolName" | "loadedTools" | "isError">): void {
+    if (result.toolName !== "tool_search" || result.isError) return;
+    for (const tool of result.loadedTools ?? []) this.discoveredTools.add(tool.name);
+  }
+
+  observeAssistant(message: AssistantMessage): void {
+    if (message.providerState?.provider !== "anthropic") return;
+    for (const { block } of message.providerState.toolSearchBlocks) {
+      if (block.type === "tool_search_tool_result" && block.content.type === "tool_search_tool_search_result") {
+        for (const ref of block.content.tool_references) this.discoveredTools.add(ref.tool_name);
+      }
+    }
+  }
+
+  restoreToolHistory(messages: Iterable<Message>): void {
+    this.discoveredTools.clear();
+    for (const message of messages) {
+      if (message.role === "assistant") this.observeAssistant(message);
+      if (message.role === "tool_result") this.observeSearch(message);
+    }
+  }
+
   private readonly store = new Map<string, string>();
   private readonly minYieldTimeMs: number;
   private readonly maxWaitTimeMs: number;
@@ -486,7 +523,17 @@ export class CodeModeSession {
     requestedYieldTimeMs: number | undefined,
   ): Promise<CodeModeCellSnapshot> {
     this.evictIdleCells();
-    const cell = new CodeModeCell(String(this.nextCellId++), code, tools, this.cwd, this.store, this.gate);
+    const catalog = this.catalog;
+    const cell = new CodeModeCell(
+      String(this.nextCellId++),
+      code,
+      tools,
+      this.cwd,
+      this.store,
+      this.gate,
+      driver.registry,
+      (name) => !catalog || (catalog.has(name) && catalog.get(name) === this.catalog?.get(name)),
+    );
     this.cells.set(cell.id, cell);
     return this.driveCell(cell, driver, requestedYieldTimeMs ?? this.minYieldTimeMs);
   }

@@ -64,6 +64,39 @@ function setup(
   return { exposed, exec, execWait };
 }
 
+test("a yielded cell cannot invoke a replaced implementation after tool refresh", async () => {
+  const session = new CodeModeSession({ minYieldTimeMs: 1 });
+  sessions.push(session);
+  const ctx = makeCtx("refresh");
+  ctx.runScope = { signal: ctx.signal, closing: ctx.signal, track: () => {} };
+  const barrier = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>();
+  const pause = makeTool("barrier", async () => {
+    entered.resolve();
+    await barrier.promise;
+    return { output: "released" };
+  });
+  let calls = 0;
+  function assemble() {
+    const measure = makeTool("measure", async () => {
+      calls++;
+      return { output: "ran" };
+    });
+    return applyCodeMode([pause, measure], { session, codeMode: "on" });
+  }
+  const exec = assemble().find((t) => t.name === "exec")!;
+  const pending = await exec.execute(
+    { code: "const p=tools.barrier({});yield_control();await p;return tools.measure({})", yield_time_ms: 1000 },
+    ctx,
+  );
+  await entered.promise;
+  const wait = assemble().find((t) => t.name === "exec_wait")!;
+  barrier.resolve();
+  const done = await wait.execute({ cell_id: pending.output.match(/cell ID (\d+)/)![1], yield_time_ms: 1000 }, ctx);
+  expect(done.output).toContain("no longer available");
+  expect(calls).toBe(0);
+});
+
 describe("applyCodeMode exposure", () => {
   const echo = makeTool("echo", async () => ({ output: "" }));
   const plan = makeTool("plan", async () => ({ output: "" }));

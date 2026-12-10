@@ -2,6 +2,7 @@
 
 import type { AgentOptions } from "@diligent/core/agent";
 import { Agent } from "@diligent/core/agent";
+import type { Message } from "@diligent/core/message-contract";
 import type { Model, SystemSection } from "@diligent/core/provider-contract";
 import type { Tool } from "@diligent/core/tool-contract";
 // type-only import to avoid circular dependency: collab/registry → agent/runtime-agent → collab/registry
@@ -26,8 +27,24 @@ export class RuntimeAgent extends Agent {
     this.registry = registry;
     this.codeModeSession = codeModeSession;
     this.subscribe((event) => {
+      if (event.type === "message_end") this.codeModeSession.observeAssistant(event.message);
+      if (event.type === "tool_end") this.codeModeSession.observeSearch(event);
       if (event.type !== "context_injected") return;
       for (const injection of event.injections) acceptContextInjectionMetadata(injection.metadata);
     });
+  }
+
+  override restore(messages: Message[]): void {
+    super.restore(messages);
+    this.codeModeSession.restoreToolHistory(messages);
+  }
+
+  override restoreCompactionState(
+    messages: Message[],
+    summary?: Record<string, unknown>,
+    history: Iterable<Message> = messages,
+  ): void {
+    super.restoreCompactionState(messages, summary);
+    this.codeModeSession.restoreToolHistory(history);
   }
 }
