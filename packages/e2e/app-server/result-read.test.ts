@@ -14,6 +14,11 @@ test("a direct result retains its last value across restart without rerunning or
   const dir = await mkdtemp(join(tmpdir(), "result-read-e2e-"));
   let calls = 0;
   const original = JSON.stringify({ first: "visible marker", padding: "x".repeat(68591), last: "final value" });
+  let request: { name: string; id: string; input: Record<string, unknown> } = {
+    name: "measure",
+    id: "collect",
+    input: {},
+  };
   const create = () =>
     createProtocolClient(
       createTestServer({
@@ -35,10 +40,30 @@ test("a direct result retains its last value across restart without rerunning or
             ],
           },
         ],
-        streamFunction: createToolUseStream([{ name: "measure", id: "collect", input: {} }], "done"),
+        streamFunction(model, context, options) {
+          return createToolUseStream(context.messages.at(-1)?.role === "user" ? [request] : [], "done")(
+            model,
+            context,
+            options,
+          );
+        },
       }),
     );
   let client = create();
+  async function inspect(threadId: string, ref: string, pointer: string) {
+    request = { name: "read_result", id: crypto.randomUUID(), input: { ref, pointer } };
+    const events = await client.sendTurnAndWait(threadId, "Inspect the retained measurement");
+    for (const event of events) {
+      if (
+        event.method === "agent/event" &&
+        event.params.event.type === "tool_end" &&
+        event.params.event.toolCallId === request.id
+      ) {
+        return event.params.event;
+      }
+    }
+    throw new Error("Missing read_result response");
+  }
   try {
     const threadId = await client.initAndStartThread(dir);
     const events = await client.sendTurnAndWait(threadId, "measure");
@@ -55,19 +80,19 @@ test("a direct result retains its last value across restart without rerunning or
     expect(live).toEqual([item.metadata.retainedResult]);
     expect(item.output).toContain("visible marker");
     expect(JSON.stringify([events, read])).not.toContain("x".repeat(8192));
-    expect(await client.request("result/read", { threadId, ref, pointer: "/last" })).toMatchObject({
-      complete: true,
-      value: "final value",
-    });
+    const last = await inspect(threadId, ref, "/last");
+    expect(last.isError).toBe(false);
+    expect(JSON.parse(last.output)).toMatchObject({ complete: true, value: "final value" });
     client.close();
     client = create();
     const other = await client.initAndStartThread(dir);
-    await expect(client.request("result/read", { threadId: other, ref })).rejects.toThrow("result_unavailable");
+    const denied = await inspect(other, ref, "/last");
+    expect(denied.isError).toBe(true);
+    expect(denied.output).toContain("result_unavailable");
     await client.request("thread/resume", { threadId });
-    expect(await client.request("result/read", { threadId, ref, pointer: "/first" })).toMatchObject({
-      complete: true,
-      value: "visible marker",
-    });
+    const first = await inspect(threadId, ref, "/first");
+    expect(first.isError).toBe(false);
+    expect(JSON.parse(first.output)).toMatchObject({ complete: true, value: "visible marker" });
     expect(calls).toBe(1);
   } finally {
     client.close();

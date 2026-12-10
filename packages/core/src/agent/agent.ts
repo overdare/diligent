@@ -109,9 +109,6 @@ export class Agent {
     this.compactionSummary = compactionSummary;
     this.loopHooks.restore(this.messages);
   }
-  hasRetainedResult(ref: string): boolean {
-    return this.branchAccess.resultRefs.has(ref);
-  }
 
   /** Get the current conversation messages. */
   getMessages(): Message[] {

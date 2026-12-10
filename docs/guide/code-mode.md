@@ -89,10 +89,6 @@ Use `const r = await tools.name.result(args)` for results that may exceed the gu
 
 Large direct results show a preview and a reference. Use `read_result({ref, pointer: "/samples/12"})` to see a specific value or pass the returned cursor with the same selector to continue. References are scoped to the active session branch. Quota failures and partial producer data do not imply the producer should be retried.
 
-In the TUI, `/result <ref> [JSON Pointer]` inspects a page and `/result <ref> --save <new local file>` downloads the original. The extension provides **Inspect result** and **Download original** on retained tool items. These actions use `result/read`; opening a page in a client does not send it to the model.
-
-![Measurement result preview with controls to inspect the result or download the original](assets/retained-result-preview.png)
-
 ## Output limits
 
 | Output | Limit |

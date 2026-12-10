@@ -3,7 +3,6 @@ import * as fs from "node:fs/promises";
 import * as os from "node:os";
 import * as path from "node:path";
 import { DILIGENT_SERVER_NOTIFICATION_METHODS } from "@diligent/protocol";
-import { downloadResult } from "@diligent/runtime/infrastructure";
 import * as vscode from "vscode";
 import {
   ACTIVE_THREAD_CONTEXT_KEY,
@@ -58,7 +57,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
         return;
       }
 
-      if (route.shouldReconcileThread && route.threadId && panelManager.hasPanel(route.threadId)) {
+      if (
+        route.shouldReconcileThread &&
+        route.threadId &&
+        panelManager.hasPanel(route.threadId)
+      ) {
         void reconcileThread(route.threadId);
       }
     },
@@ -85,24 +88,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     async interrupt(threadId) {
       await ensureStarted();
       await session.interrupt(threadId);
-    },
-    async inspectResult(threadId, ref, download) {
-      if (download) {
-        const uri = await vscode.window.showSaveDialog({ saveLabel: "Save retained result as a new file" });
-        if (uri) await downloadResult(uri.fsPath, (cursor) => session.readResult(threadId, ref, cursor, true));
-        return;
-      }
-      let cursor: string | undefined;
-      do {
-        const page = await session.readResult(threadId, ref, cursor);
-        const content = typeof page.value === "string" ? page.value : JSON.stringify(page.value, null, 2);
-        const doc = await vscode.workspace.openTextDocument({ content });
-        await vscode.window.showTextDocument(doc, { preview: true });
-        cursor = page.cursor;
-      } while (
-        cursor &&
-        (await vscode.window.showInformationMessage("More result content is available.", "Next page")) === "Next page"
-      );
     },
     async openLogs() {
       await openLogsDocument(logs);
@@ -268,3 +253,4 @@ async function openLogsDocument(lines: string[]): Promise<void> {
   const document = await vscode.workspace.openTextDocument(tempPath);
   await vscode.window.showTextDocument(document, { preview: false });
 }
+

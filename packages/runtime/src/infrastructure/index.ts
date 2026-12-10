@@ -6,7 +6,6 @@ export {
   resolveProjectDirName,
   resolveStorageNamespace,
 } from "./diligent-dir";
-export { downloadResult } from "./download-result";
 export {
   createLocalImageLoader,
   resolvePersistedLocalImagePath,

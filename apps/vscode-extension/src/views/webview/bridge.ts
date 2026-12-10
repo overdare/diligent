@@ -21,5 +21,4 @@ export type WebviewToHostMessage =
   | { type: "thread/select"; threadId: string }
   | { type: "thread/new" }
   | { type: "turn/interrupt" }
-  | { type: "result/open"; ref: string; download: boolean }
   | { type: "logs/open" };

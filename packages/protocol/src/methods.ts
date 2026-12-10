@@ -42,7 +42,6 @@ export const DILIGENT_CLIENT_REQUEST_METHODS = {
   THREAD_UNSUBSCRIBE: "thread/unsubscribe",
   IMAGE_UPLOAD: "image/upload",
   FILE_READ: "file/read",
-  RESULT_READ: "result/read",
   MCP_LIST: "mcp/list",
   MCP_LOGIN_START: "mcp/login/start",
   MCP_LOGOUT: "mcp/logout",

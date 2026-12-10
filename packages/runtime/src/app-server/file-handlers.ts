@@ -72,7 +72,7 @@ export async function readFilePreview(cwd: string, requestedPath: string): Promi
       fromStorage === "" ||
       (!fromStorage.startsWith(`..${sep}`) && fromStorage !== ".." && !isAbsolute(fromStorage))
     ) {
-      throw new Error("Use result/read to inspect retained tool results.");
+      throw new Error("Retained result storage is not a project file preview.");
     }
     assertInsideProject(project, canonicalPath);
     const base = { path: canonicalPath, name: basename(canonicalPath) };

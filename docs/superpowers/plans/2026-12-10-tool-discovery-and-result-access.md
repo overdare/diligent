@@ -29,7 +29,6 @@ The [executor](../../../packages/core/src/tool/executor.ts) caps model-facing te
 | Direct model call | Today's inline output. | Actual bounded preview, location within the original, total bytes and a `resultRef`. |
 | Existing `tools.name(args)` | Today's string, unchanged, up to the existing guest limit. | Preserve the truncation warning/string contract; include the reusable reference when retention succeeds. Never silently return an object instead of a string. |
 | New `tools.name.result(args)` | Always return a result reader. | Same reader. No payload copy into the worker at return time. |
-| Human inspecting a result | Show content immediately. | Show the preview immediately; offer further pages and download of the original. Expanding it does not add an agent message or spend model context. |
 
 `tools.name.result(args)` is a return option on the existing binding, not a tool with arbitrary dispatch privileges. It calls the implementation once. `results.open(ref)` opens an **existing** invocation and makes no producer call. `read_result` offers the same bounded reads as a direct model tool when code mode is off. Export is optional and is never a prerequisite for inspection or computation.
 
@@ -86,7 +85,7 @@ Distinguish `producer_failed`, `producer_succeeded_result_not_retained` (quota, 
 
 - **Core:** introduce the public-payload/retention contract next to `ToolResult` and `executeTool`. Keep provider discovery schemas and approval/control signals out of the data payload. Bound the model result, not the program's total sequential read volume.
 - **Runtime:** assemble discovery per agent; own the result store, selection, streaming parser and workspace export. Add reader operations to the worker bridge; do not expose host filesystem handles. Keep potentially large progress messages, render previews and nested-call history bounded as well. A producer duplicating public data into `metadata.result` must switch to the descriptor on the large-result path; do not strip unrelated control metadata.
-- **Protocol and clients:** add an optional result descriptor to the tool item, including preview kind, shown range and continuation. Live notifications and `thread/read` must yield the same descriptor. Add a thread-scoped, bounded `result/read` RPC for inspection, paging and download chunks. TUI, extension and external hosts use the same RPC; opening a page in a client is not a new conversation turn. Old clients still receive usable preview text. Do not raise the [workspace file preview limit](../../guide/file-links.md) or expose session storage through `file/read`.
+- **Protocol:** live tool notifications and `thread/read` carry the same preview and optional result descriptor. Agent tool calls provide paging and export; clients retain their existing tool-output presentation. Do not expose session storage through `file/read`.
 
 ## 5. Delivery order and acceptance tests
 
