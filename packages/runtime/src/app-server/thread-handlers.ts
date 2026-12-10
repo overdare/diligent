@@ -3,6 +3,7 @@
 import { toSerializableError } from "@diligent/core/agent";
 import { normalizeThinkingEffort, resolveModel, supportsThinkingEffort } from "@diligent/core/model-registry";
 import type { ProviderName } from "@diligent/core/provider-contract";
+import type { ToolOutputFileStore } from "@diligent/core/tool-contract";
 import type { RuntimeAgent } from "../agent/runtime-agent";
 import type { DiligentConfig } from "../config/schema";
 import { calculateUsageCost } from "../cost";
@@ -112,6 +113,7 @@ export interface ThreadHandlersContext {
   /** Collect lifecycle hook handlers exported by enabled plugins for the given cwd. */
   getPluginHooks: (cwd: string) => Promise<CollectedPluginHooks>;
   resolvePaths: (cwd: string) => Promise<DiligentPaths>;
+  toolOutputStore?: ToolOutputFileStore;
   createThreadRuntime: (
     threadId: string,
     cwd: string,

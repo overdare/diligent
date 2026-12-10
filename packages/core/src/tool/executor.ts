@@ -36,6 +36,8 @@ export interface RetainedResultStore {
     signal: AbortSignal,
   ): Promise<{ value: unknown; cursor?: string; complete: boolean }>;
   exportTo(sessionId: string, ref: string, cwd: string, relativePath: string, signal: AbortSignal): Promise<void>;
+  /** Optional when the host manages retention independently of thread deletion. */
+  removeSession?(sessionId: string): Promise<void>;
 }
 
 /** Filesystem adapter for persisting a full tool output when core truncates the returned payload. */

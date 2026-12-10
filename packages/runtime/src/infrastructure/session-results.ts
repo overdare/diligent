@@ -5,7 +5,7 @@ import { createResultStore, type ResultStore } from "./result-store";
 import { toolOutputStore } from "./tool-output-store";
 
 const stores = new Map<string, ResultStore>();
-export function sessionResults(sessionsDir: string): ResultStore {
+function sessionResults(sessionsDir: string): ResultStore {
   const root = resolve(sessionsDir, "results");
   let store = stores.get(root);
   if (!store) {
@@ -14,9 +14,6 @@ export function sessionResults(sessionsDir: string): ResultStore {
   }
   return store;
 }
-export function sessionOutputStore(
-  sessionsDir: string,
-  legacy: ToolOutputFileStore = toolOutputStore,
-): ToolOutputFileStore {
-  return { save: (output) => legacy.save(output), results: sessionResults(sessionsDir) };
+export function sessionOutputStore(sessionsDir: string, override?: ToolOutputFileStore): ToolOutputFileStore {
+  return override ?? { ...toolOutputStore, results: sessionResults(sessionsDir) };
 }

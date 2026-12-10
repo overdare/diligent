@@ -201,6 +201,7 @@ async function buildRuntimeAgentTools(
   const toolsResult = await buildDefaultTools({
     cwd,
     paths,
+    toolOutputStore: outputStore,
     collabDeps: {
       parentSystemPrompt,
       mode: mode ?? "default",
@@ -470,6 +471,7 @@ export function createAppServerConfig(opts: CreateAppServerConfigOptions): Dilig
 
   const config: DiligentAppServerConfig = {
     cwd,
+    toolOutputStore,
     pluginDiscovery,
     terminalSpawner: opts.terminalSpawner,
     defaultEffort: initialEffort,

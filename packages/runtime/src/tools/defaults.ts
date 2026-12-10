@@ -2,7 +2,7 @@
 
 import { dirname, join } from "node:path";
 import type { ImageGenerationFn, ProviderName } from "@diligent/core/provider-contract";
-import type { Tool } from "@diligent/core/tool-contract";
+import type { Tool, ToolOutputFileStore } from "@diligent/core/tool-contract";
 import { openBrowser } from "../auth";
 import type { AgentRegistry, CollabToolDeps } from "../collab";
 import { createCollabTools } from "../collab";
@@ -10,6 +10,7 @@ import { getGlobalConfigPath } from "../config";
 import type { DiligentConfig } from "../config/schema";
 import { createGoalTools, type GoalToolHost } from "../goals/tools";
 import type { DiligentPaths } from "../infrastructure";
+import { sessionOutputStore } from "../infrastructure/session-results";
 import { createApplyPatchTool } from "./apply-patch";
 import { createBashTools } from "./bash";
 import type { BundledToolProvider, TextGenerationFn } from "./bundled-provider";
@@ -25,6 +26,7 @@ import { createPlanTool } from "./plan";
 import type { PluginDiscoveryMode } from "./plugin-loader";
 import { createReadTool } from "./read";
 import { createReadImageTool } from "./read-image";
+import { createReadResultTool } from "./read-result";
 import { createRequestUserInputTool } from "./request-user-input";
 import { createSearchMemoryTool } from "./search-memory";
 import { ShellProcessRegistry } from "./shell-processes";
@@ -44,6 +46,7 @@ export interface BuildDefaultToolsOptions {
   goalHost?: GoalToolHost;
   cwd: string;
   paths?: DiligentPaths;
+  toolOutputStore?: ToolOutputFileStore;
   collabDeps?: Omit<CollabToolDeps, "cwd" | "paths" | "parentTools">;
   toolsConfig?: DiligentConfig["tools"];
   skills?: SkillCatalog;
@@ -84,9 +87,6 @@ export interface BuildDefaultToolsOptions {
   /** Expose MCP prompt proxy tools when supported (default true). */
   mcpPrompts?: boolean;
 }
-
-import { sessionResults } from "../infrastructure/session-results";
-import { createReadResultTool } from "./read-result";
 
 function createProviderEditTools(
   provider: ProviderName | undefined,
@@ -176,7 +176,8 @@ export async function buildDefaultTools(options: BuildDefaultToolsOptions): Prom
     }
 
     if (paths) {
-      builtinTools.push(createReadResultTool(sessionResults(paths.sessions)));
+      const { results } = sessionOutputStore(paths.sessions, options.toolOutputStore);
+      if (results) builtinTools.push(createReadResultTool(results));
       builtinTools.push(createSearchMemoryTool(paths.memory));
       builtinTools.push(createUpdateMemoryTool(paths.memory));
     }
