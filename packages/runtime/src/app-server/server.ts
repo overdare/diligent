@@ -11,7 +11,6 @@ import {
   type ProviderName,
   type StreamFunction,
 } from "@diligent/core/provider-contract";
-import type { ToolOutputFileStore } from "@diligent/core/tool-contract";
 import { createLogger } from "@diligent/logging";
 import type { RuntimeAgent } from "../agent/runtime-agent";
 import type { AgentEvent } from "../agent-event";
@@ -134,7 +133,6 @@ export interface DiligentAppServerConfig {
   terminalSpawner?: TerminalSpawner;
   getInitializeResult?: () => Record<string, unknown> | Promise<Record<string, unknown>>;
   resolvePaths: (cwd: string) => Promise<DiligentPaths>;
-  toolOutputStore?: ToolOutputFileStore;
   createAgent: (args: CreateAgentArgs) => RuntimeAgent | Promise<RuntimeAgent>;
   /** Refresh provider-dependent tools between turns without replacing the agent or its state. */
   refreshAgentTools?: (agent: RuntimeAgent, args: CreateAgentArgs) => void | Promise<void>;
@@ -1219,7 +1217,6 @@ export class DiligentAppServer {
         };
       },
       resolvePaths: this.config.resolvePaths,
-      toolOutputStore: this.config.toolOutputStore,
       createThreadRuntime: (
         threadId: string,
         cwd: string,

@@ -2,9 +2,12 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import type { ToolContext } from "@diligent/core/tool-contract";
-import { createReadTool } from "@diligent/runtime/tools";
+import { executeTool, type Tool } from "@diligent/core/tool-contract";
+import { toolOutputStore } from "@diligent/runtime/infrastructure";
+import { applyCodeMode, type CodeModeResultMetadata, CodeModeSession, createReadTool } from "@diligent/runtime/tools";
+import { z } from "zod";
 
 function makeCtx(): ToolContext {
   return {
@@ -110,5 +113,141 @@ describe("read tool", () => {
 
     const result = await tool.execute({ file_path: filePath }, makeCtx());
     expect(result.output).toContain("1\t");
+  });
+
+  test("UTF-8 cursor pages preserve a long line, even across a split code point", async () => {
+    const file_path = join(tmpDir, "out.txt");
+    const original = `${"x".repeat(16383)}\u{1f30d}${'"\\\t'.repeat(10000)}`;
+    await writeFile(file_path, original);
+    let text = "",
+      cursor: string | undefined;
+    do {
+      const result = await tool.execute({ file_path, page: { format: "text", cursor } }, makeCtx());
+      expect(result.metadata?.error).not.toBe(true);
+      expect(Buffer.byteLength(result.output)).toBeLessThan(17 * 1024);
+      const page = JSON.parse(result.output);
+      text += page.value;
+      cursor = page.cursor;
+      expect(page.complete).toBe(cursor === undefined);
+    } while (cursor);
+    expect(text).toBe(original);
+  });
+
+  test("reads the entire selected array from a real executor spill without rerunning its producer", async () => {
+    let calls = 0;
+    const samples = Array.from({ length: 1400 }, (_, i) => ({ id: i, value: i * 3 }));
+    const producer: Tool = {
+      name: "measure",
+      description: "Read measurements",
+      parameters: z.object({}),
+      async execute() {
+        calls++;
+        return { output: JSON.stringify({ padding: "x".repeat(9 * 1024 * 1024), "a/b": samples }) };
+      },
+    };
+    const result = await executeTool(
+      new Map([[producer.name, producer]]),
+      { type: "tool_call", name: "measure", id: "m", input: {} },
+      makeCtx(),
+      { outputStore: toolOutputStore },
+    );
+    const file_path = result.metadata?.fullOutputPath;
+    if (typeof file_path !== "string") throw Error("missing full output");
+    const session = new CodeModeSession();
+    try {
+      const exec = applyCodeMode([tool], { codeMode: "on", session, outputStore: toolOutputStore }).find(
+        (t) => t.name === "exec",
+      )!;
+      const output = await exec.execute(
+        {
+          code: `
+        let count = 0, maximum = -1, cursor;
+        do {
+          const page = JSON.parse(await tools.read({file_path:${JSON.stringify(file_path)},page:{format:"json",pointer:"/a~1b",cursor}}));
+          for (const child of page.value.children) {
+            if (child.value.id !== count++) throw Error("Skipped or repeated item");
+            maximum = Math.max(maximum,child.value.value);
+          }
+          cursor=page.cursor;
+        } while (cursor);
+        return [count,maximum];`,
+        },
+        makeCtx(),
+      );
+      expect(output.output).toBe("Script completed\n[1400,4197]");
+      expect(calls).toBe(1);
+      const metadata = output.metadata?.codeMode as CodeModeResultMetadata | undefined;
+      if (!metadata) throw Error("Missing exec history");
+      const records = metadata.nestedCalls;
+      expect(records.length).toBeGreaterThan(1);
+      for (const record of records) {
+        expect(record.output).toMatch(/^Read file page \(\d+ bytes\)$/);
+        expect(record.fullOutputPath).toBeUndefined();
+      }
+      const selected = await tool.execute(
+        { file_path, page: { format: "json", pointer: "/a~1b/1399/value" } },
+        makeCtx(),
+      );
+      expect(JSON.parse(selected.output)).toEqual({ value: 4197, complete: true });
+    } finally {
+      session.dispose();
+      await rm(dirname(file_path), { recursive: true, force: true });
+    }
+  });
+
+  test("rejects stale or mismatched cursors rather than continuing a different read", async () => {
+    const file_path = join(tmpDir, "samples.json");
+    const body = JSON.stringify({ a: Array(500).fill("x".repeat(100)), b: [5] });
+    await writeFile(file_path, body);
+    const query = { format: "json" as const, pointer: "/a" };
+    const { cursor } = JSON.parse((await tool.execute({ file_path, page: query }, makeCtx())).output);
+    expect(typeof cursor).toBe("string");
+    const other = join(tmpDir, "other.json");
+    await writeFile(other, body);
+    for (const args of [
+      { file_path: other, page: { ...query, cursor } },
+      { file_path, page: { ...query, pointer: "/b", cursor } },
+      { file_path, page: { ...query, cursor: `${cursor}x` } },
+    ]) {
+      expect((await tool.execute(args, makeCtx())).metadata?.error).toBe(true);
+    }
+    await writeFile(file_path, `${body} `);
+    expect((await tool.execute({ file_path, page: { ...query, cursor } }, makeCtx())).metadata?.error).toBe(true);
+  });
+
+  test("oversized JSON values have a preview; text paging still reconstructs the original", async () => {
+    const file_path = join(tmpDir, "long.json");
+    const input = JSON.stringify({ s: "a".repeat(50_000) });
+    await writeFile(file_path, input);
+    const selected = JSON.parse(
+      (await tool.execute({ file_path, page: { format: "json", pointer: "/s" } }, makeCtx())).output,
+    );
+    expect(selected.value.byteLength).toBe(50_002);
+    expect(selected.value.preview).toStartWith('"aaaa');
+    let text = "",
+      cursor: string | undefined;
+    do {
+      const page = JSON.parse((await tool.execute({ file_path, page: { format: "text", cursor } }, makeCtx())).output);
+      text += page.value;
+      cursor = page.cursor;
+    } while (cursor);
+    expect(text).toBe(input);
+  });
+
+  test("rejects malformed or binary input and does not report a partial JSON aggregate", async () => {
+    const file_path = join(tmpDir, "out.txt");
+    for (const contents of ['{"samples":[1,2],"truncated":', Buffer.from([123, 34, 120, 34, 58, 34, 0xff, 34, 125])]) {
+      await writeFile(file_path, contents);
+      expect(
+        (await tool.execute({ file_path, page: { format: "json", pointer: "/samples" } }, makeCtx())).metadata?.error,
+      ).toBe(true);
+    }
+    await writeFile(file_path, Buffer.from([0, 0, 0, 1]));
+    expect((await tool.execute({ file_path, page: { format: "text" } }, makeCtx())).metadata?.error).toBe(true);
+    const image = join(tmpDir, "shot.png");
+    await writeFile(image, "not a text result");
+    expect((await tool.execute({ file_path: image, page: { format: "text" } }, makeCtx())).output).toContain(
+      "read_image",
+    );
   });
 });

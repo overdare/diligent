@@ -1,14 +1,13 @@
-// @summary Bounded byte-oriented JSON Pointer selection and sequential child paging
+// @summary Bounded UTF-8 file slices and JSON Pointer selection without materializing the whole document
 import { setImmediate as yieldTurn } from "node:timers/promises";
 export const PAGE_BYTES = 16 * 1024;
 export const CHUNK_BYTES = 64 * 1024;
-const ITEM_BYTES = 8 * 1024 * 1024;
 const DEPTH = 128;
 const PREVIEW_BYTES = 512;
 
 export interface ByteSource {
   length: number;
-  read(start: number, length: number): Buffer;
+  read(start: number, length: number): Promise<Buffer>;
 }
 export interface Position {
   pos: number;
@@ -16,7 +15,7 @@ export interface Position {
   kind: "array" | "object" | "text";
 }
 export interface Slice {
-  value: unknown;
+  json: string;
   next?: Position;
 }
 export function invalid(message: string): never {
@@ -36,19 +35,19 @@ class Scanner {
   pos = 0;
   private base = 0;
   private buf: Buffer = Buffer.alloc(0);
-  scanLimit = Infinity;
   constructor(
     readonly src: ByteSource,
     readonly signal: AbortSignal,
+    private readonly utf8?: TextDecoder,
   ) {}
   private async fill() {
     await yieldTurn();
     this.signal.throwIfAborted();
     this.base = this.pos;
-    this.buf = this.src.read(this.base, Math.min(CHUNK_BYTES, this.src.length - this.base));
+    this.buf = await this.src.read(this.base, Math.min(CHUNK_BYTES, this.src.length - this.base));
+    this.utf8?.decode(this.buf, { stream: this.base + this.buf.length < this.src.length });
   }
   async peek(): Promise<number> {
-    if (this.pos >= this.scanLimit) throw beyondPage;
     if (this.pos >= this.src.length) return -1;
     if (this.pos < this.base || this.pos >= this.base + this.buf.length) await this.fill();
     return this.buf[this.pos - this.base]!;
@@ -57,10 +56,9 @@ class Scanner {
     while (this.pos < this.src.length) {
       await this.peek();
       let i = this.pos - this.base;
-      const end = Math.min(this.buf.length, this.scanLimit - this.base);
+      const end = this.buf.length;
       while (i < end && match[this.buf[i]!]) i++;
       this.pos = this.base + i;
-      if (this.pos >= this.scanLimit) throw beyondPage;
       if (i < this.buf.length) break;
     }
   }
@@ -145,7 +143,7 @@ class Scanner {
     const start = this.pos;
     await this.string();
     const len = this.pos - start;
-    const key: string | undefined = len > max ? undefined : JSON.parse(this.src.read(start, len).toString());
+    const key: string | undefined = len > max ? undefined : JSON.parse((await this.src.read(start, len)).toString());
     await this.ws();
     await this.take(58);
     await this.ws();
@@ -182,57 +180,26 @@ class Scanner {
 }
 
 export async function validateJson(src: ByteSource, signal: AbortSignal) {
-  const scanner = new Scanner(src, signal);
+  const scanner = new Scanner(src, signal, new TextDecoder("utf-8", { fatal: true }));
   await scanner.value();
   if ((await scanner.ws()) !== -1) invalid(malformed);
 }
 
 // Return the largest complete UTF-8 prefix within the requested byte budget.
-export function textSlice(src: ByteSource, start: number, limit: number) {
-  const buf = src.read(start, Math.min(limit + 1, src.length - start));
+export async function textSlice(src: ByteSource, start: number, limit: number) {
+  const buf = await src.read(start, Math.min(limit + 1, src.length - start));
   let end = Math.min(limit, buf.length);
   while (end > 0 && end < buf.length && (buf[end]! & 0xc0) === 0x80) end--;
+  if (!end && buf.length) invalid("invalid UTF-8 text");
   return {
     text: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(buf.subarray(0, end)),
     end: start + end,
   };
 }
 
-const beyondPage = Symbol("JSON subtree exceeds one page");
-
-// JSON numbers can grow on serialization (1e20 -> 21 digits); source length
-// alone does not bound a worker message. Count its wire size without building
-// another potentially multi-megabyte JSON string.
-function wireBytes(value: unknown): number {
-  if (typeof value === "string") {
-    let bytes = 2 + Buffer.byteLength(value);
-    const escapes = /["\\\u0000-\u001f\ud800-\udfff]/gu;
-    for (let m = escapes.exec(value); m; m = escapes.exec(value)) {
-      const c = m[0].charCodeAt(0);
-      if (c >= 0xd800) bytes += 3;
-      else if (c < 32 && c !== 8 && c !== 9 && c !== 10 && c !== 12 && c !== 13) bytes += 5;
-      else bytes++;
-    }
-    return bytes;
-  }
-  if (typeof value === "number" && !Number.isFinite(value))
-    invalid("number exceeds the JSON reader's numeric range; export the original JSON");
-  if (value === null || typeof value !== "object") return String(value).length;
-  let bytes = 2;
-  if (Array.isArray(value)) {
-    for (const item of value) bytes += wireBytes(item) + 1;
-    return bytes - Number(value.length > 0);
-  }
-  for (const key in value) {
-    if (Object.hasOwn(value, key)) bytes += wireBytes(key) + 2 + wireBytes((value as Record<string, unknown>)[key]);
-  }
-  return bytes - Number(bytes > 2);
-}
-
 export async function jsonSlice(
   src: ByteSource,
   pointer: string,
-  items: boolean,
   cursor: Position | undefined,
   signal: AbortSignal,
 ): Promise<Slice> {
@@ -243,23 +210,12 @@ export async function jsonSlice(
     await s.locate(pointer);
     const start = s.pos;
     const c = await s.peek();
-    if (items && c !== 91) invalid("items requires an array");
-    if (!items) {
-      const container = c === 91 || c === 123;
-      if (container) s.scanLimit = start + PAGE_BYTES + 1;
-      try {
-        await s.value();
-        const len = s.pos - start;
-        if (len <= PAGE_BYTES) {
-          const value: unknown = JSON.parse(src.read(start, len).toString());
-          if (wireBytes(value) <= PAGE_BYTES) return { value };
-        }
-        if (!container)
-          return { value: { pointer, preview: textSlice(src, start, PREVIEW_BYTES).text, byteLength: len } };
-      } catch (e) {
-        if (e !== beyondPage) throw e;
-      }
-      s.scanLimit = Infinity;
+    if (c !== 91 && c !== 123) {
+      await s.value();
+      const byteLength = s.pos - start;
+      if (byteLength <= PAGE_BYTES) return { json: (await src.read(start, byteLength)).toString() };
+      const { text: preview } = await textSlice(src, start, PREVIEW_BYTES);
+      return { json: JSON.stringify({ preview, byteLength }) };
     }
     kind = c === 91 ? "array" : "object";
     s.pos = start + 1;
@@ -269,45 +225,41 @@ export async function jsonSlice(
     s.pos = cursor.pos;
     index = cursor.index;
   }
-  const children: unknown[] = [];
-  let used = items ? 2 : 40;
-  const result = items ? children : { kind, children };
-  const budget = items ? CHUNK_BYTES : PAGE_BYTES;
+  const children: string[] = [];
+  let used = 40;
+  let next: Position | undefined;
   while ((await s.ws()) !== (kind === "array" ? 93 : 125)) {
     const pos = s.pos;
     // Escaped JSON keys may occupy six source bytes per decoded character.
     const key = kind === "array" ? String(index) : await s.key(PAGE_BYTES * 6 + 2);
-    if (key === undefined) invalid("object key exceeds page budget; export the original JSON");
-    const path = items ? "" : `${pointer}/${key.replace(/~/g, "~0").replace(/\//g, "~1")}`;
+    if (key === undefined) invalid("object key exceeds page budget; read in text mode");
+    const path = `${pointer}/${key.replaceAll("~", "~0").replaceAll("/", "~1")}`;
     const start = s.pos;
     await s.value();
     const len = s.pos - start;
-    if (items && len > ITEM_BYTES)
-      invalid("array element exceeds guest budget; select a field or export the original JSON");
-    const overhead = items ? 1 : 50 + Buffer.byteLength(JSON.stringify(path));
-    let preview = !items && overhead + len > PAGE_BYTES - 40;
-    if (items && children.length && used + len > budget) return { value: result, next: { pos, index, kind } };
-    let value: unknown;
-    let cost = overhead;
-    if (!preview) {
-      value = JSON.parse(src.read(start, len).toString());
-      const size = wireBytes(value);
-      if (items && size + 2 > ITEM_BYTES)
-        invalid("array element exceeds guest budget; select a field or export the original JSON");
-      if (!items && overhead + size > PAGE_BYTES - 40) preview = true;
-      else cost += size;
+    const member = `{"pointer":${JSON.stringify(path)},`;
+    let child: string;
+    if (Buffer.byteLength(member) + len + 10 <= PAGE_BYTES - 40) {
+      child = `${member}"value":${(await src.read(start, len)).toString()}}`;
+    } else {
+      const { text: preview } = await textSlice(src, start, Math.min(PREVIEW_BYTES, len));
+      child = `${member}"byteLength":${len},"preview":${JSON.stringify(preview)}}`;
     }
-    const snippet = preview ? textSlice(src, start, Math.min(PREVIEW_BYTES, len)).text : undefined;
-    if (snippet !== undefined) cost += Buffer.byteLength(JSON.stringify(snippet));
-    if (children.length && used + cost > budget) return { value: result, next: { pos, index, kind } };
-    if (!items && used + cost > budget) invalid("child pointer exceeds page budget; export the original JSON");
-    if (snippet !== undefined) children.push({ pointer: path, preview: snippet, byteLength: len });
-    else children.push(items ? value : { pointer: path, value });
+    const cost = Buffer.byteLength(child) + 1;
+    if (used + cost > PAGE_BYTES) {
+      if (!children.length) invalid("child pointer exceeds page budget; read in text mode");
+      next = { pos, index, kind };
+      break;
+    }
+    children.push(child);
     used += cost;
     index++;
     if ((await s.ws()) !== 44) break;
     s.pos++;
-    if (used >= budget) return { value: result, next: { pos: s.pos, index, kind } };
+    if (used >= PAGE_BYTES) {
+      next = { pos: s.pos, index, kind };
+      break;
+    }
   }
-  return { value: result };
+  return { json: `{"kind":"${kind}","children":[${children.join(",")}]}`, next };
 }

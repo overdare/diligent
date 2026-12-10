@@ -20,21 +20,7 @@ export type CodeModeHostMessage =
 
 /** Messages the worker sends to the host. */
 export type CodeModeWorkerMessage =
-  | {
-      type: "tool_call";
-      id: number;
-      name: string;
-      input: unknown;
-      moduleSource?: true;
-      returnReader?: true;
-      reader?: {
-        ref: string;
-        operation: "items" | "export";
-        cursor?: string;
-        pointer?: string;
-        path?: string;
-      };
-    }
+  | { type: "tool_call"; id: number; name: string; input: unknown; moduleSource?: true }
   | { type: "text"; text: string }
   | { type: "image"; imageUrl: string }
   | { type: "store"; key: string; value: string }
@@ -161,55 +147,27 @@ export function codeModeWorkerMain(): void {
     const timers = new Map<number, Timer>();
     let nextTimerId = 0;
 
-    type Call = Extract<CodeModeWorkerMessage, { type: "tool_call" }>;
-    const requestTool = (
-      name: string,
-      input: unknown,
-      moduleSource?: true,
-      returnReader?: true,
-      reader?: Call["reader"],
-    ): Promise<string> => {
+    const requestTool = (name: string, input: unknown, moduleSource?: true): Promise<string> => {
       if (finished) return GuestPromise.reject(new GuestError("exec cell has finished"));
       // Promises and errors are guest-realm objects, including when a nested call fails.
       const { promise, resolve, reject } = GuestPromise.withResolvers<string>();
       const id = nextCallId++;
       pending.set(id, { resolve, reject: (message) => reject(new GuestError(String(message))) });
-      postMessage({ type: "tool_call", id, name, input, moduleSource, returnReader, reader });
+      postMessage({ type: "tool_call", id, name, input, moduleSource });
       return promise;
     };
-    const openResult = (ref: string) => {
-      const read = (options: Omit<NonNullable<Call["reader"]>, "ref">) =>
-        requestTool("read_result", {}, undefined, undefined, { ...options, ref }).then((value) =>
-          guestJson.parse(value),
-        );
-      return Object.freeze({
-        ref,
-        async *items(pointer = "") {
-          let cursor: string | undefined;
-          do {
-            const page = await read({ operation: "items", pointer, cursor });
-            yield* page.value;
-            cursor = page.cursor;
-          } while (cursor);
-        },
-        saveAs: (path: string) => read({ operation: "export", path }),
-      });
-    };
-    const createToolFunction = (tool: (typeof start.tools)[number]) => {
-      const invoke = (input?: unknown, returnReader?: true): Promise<string> => {
+    const createToolFunction =
+      (tool: (typeof start.tools)[number]) =>
+      (input?: unknown): Promise<string> => {
         try {
           const wireInput = input === undefined ? {} : JSON.parse(JSON.stringify(input));
-          return requestTool(tool.name, wireInput, undefined, returnReader);
+          return requestTool(tool.name, wireInput);
         } catch (error) {
           return GuestPromise.reject(
             new GuestError(`tools.${tool.globalName}: input must be JSON-serializable (${String(error)})`),
           );
         }
       };
-      return Object.assign((input?: unknown) => invoke(input), {
-        result: (input?: unknown) => invoke(input, true).then(openResult),
-      });
-    };
     // Built from entries rather than `tools[name] = fn`, which CodeQL reports as a write keyed by message data
     // (js/remote-property-injection). The names come from the host; the object keeps a null prototype.
     const tools: Record<string, (input?: unknown) => Promise<string>> = Object.setPrototypeOf(
@@ -275,7 +233,6 @@ export function codeModeWorkerMain(): void {
 
     Object.assign(context, {
       tools: Object.freeze(tools),
-      results: Object.freeze({ open: openResult }),
       importModule: (specifier: string) => GuestPromise.resolve(importModule(specifier)),
       ALL_TOOLS: guestJson.parse(
         JSON.stringify(start.tools.map(({ globalName, description }) => ({ name: globalName, description }))),

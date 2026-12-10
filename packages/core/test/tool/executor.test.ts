@@ -71,32 +71,6 @@ describe("executeTool", () => {
     }).toThrow("Duplicate tool name: echo");
   });
 
-  test("progress retains the producer's message even when the final output has a byte budget", async () => {
-    const update = JSON.stringify({ details: "measurement ".repeat(600) });
-    let received: string | undefined;
-    const registry = new ToolRegistryBuilder()
-      .register({
-        ...echoTool,
-        async execute(_, ctx) {
-          ctx.onUpdate?.(update);
-          return { output: "complete" };
-        },
-      })
-      .build();
-    await executeTool(
-      registry,
-      { type: "tool_call", id: "progress", name: "echo", input: { message: "measure" } },
-      {
-        ...makeCtx(),
-        onUpdate: (partial) => {
-          received = partial;
-        },
-      },
-      { maxOutputBytes: 64 },
-    );
-    expect(received).toBe(update);
-  });
-
   test("auto-truncates large output with WARNING marker", async () => {
     const bigTool: Tool = {
       name: "big",

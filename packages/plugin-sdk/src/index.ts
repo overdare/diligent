@@ -23,12 +23,6 @@ export interface ToolContext {
 
 export interface ToolResult {
   output: string;
-  /** Public UTF-8 text or JSON for retained-result readers, not binary attachments. */
-  publicPayload?: {
-    source: string | AsyncIterable<Uint8Array>;
-    mediaType: "text/plain" | "application/json";
-    sourceCompleteness?: "complete" | "partial";
-  };
   render?: ToolRenderPayload;
   metadata?: Record<string, unknown>;
 }

@@ -5,8 +5,6 @@ import type { ProviderName } from "@diligent/core/provider-contract";
 import type { Tool, ToolOutputFileStore, ToolResult } from "@diligent/core/tool-contract";
 import { z } from "zod";
 import { hasBuiltinBashWait, isYieldingBash, restrictBash, supportsPrivateBash } from "../bash";
-import type { RuntimeToolHost } from "../capabilities";
-import { bindResultReader } from "../read-result";
 import { createToolEndRenderPayloadFromInput } from "../render-strategies";
 import { TOOL_CAPABILITIES } from "../tool-metadata";
 import { applyToolSearch, type ToolSearchPolicy } from "../tool-search";
@@ -72,7 +70,6 @@ export interface CodeModeAssemblyOptions {
   codeMode: CodeMode;
   session: CodeModeSession;
   outputStore?: ToolOutputFileStore;
-  host?: RuntimeToolHost;
 }
 
 /**
@@ -88,11 +85,6 @@ export function assembleModelTools(
   provider?: ProviderName,
   policy?: ToolSearchPolicy,
 ): Tool[] {
-  if (tools.some((tool) => tool.name === "read_result")) {
-    tools = tools.map((tool) =>
-      tool.name === "read_result" ? bindResultReader(tool, () => options.session.readableResults) : tool,
-    );
-  }
   if (options.codeMode !== "off") {
     tools = tools.filter((tool) => tool.name !== EXEC_TOOL_NAME && tool.name !== EXEC_WAIT_TOOL_NAME);
   }
@@ -120,12 +112,6 @@ export function assembleModelTools(
     return { bindings, registry: new Map(bindings.map((binding) => [binding.name, catalog.get(binding.name)!])) };
   }
   const initial = snapshot(nestedTools);
-  const readerOptions = {
-    outputStore: options.outputStore,
-    host: options.host,
-    canReadResult: catalog.has("read_result"),
-    canExport: catalog.has("write") || catalog.has("apply_patch"),
-  };
   function visibleTools() {
     const found = deferredNested.filter((tool) => options.session.discoveredTools.has(tool.name));
     return found.length ? snapshot([...nestedTools, ...found]) : initial;
@@ -158,7 +144,7 @@ export function assembleModelTools(
       const snapshot = await options.session.exec(
         args.code,
         bindings,
-        { ctx, registry, ...readerOptions, readableResults: options.session.readableResults },
+        { ctx, registry, outputStore: options.outputStore },
         args.yield_time_ms,
       );
       return toToolResult(snapshot, args.max_output_tokens ?? DEFAULT_MAX_OUTPUT_TOKENS, EXEC_TOOL_NAME, args);
@@ -170,12 +156,7 @@ export function assembleModelTools(
     description: EXEC_WAIT_DESCRIPTION,
     parameters: ExecWaitParams,
     async execute(args, ctx) {
-      const driver = {
-        ctx,
-        registry: visibleTools().registry,
-        ...readerOptions,
-        readableResults: options.session.readableResults,
-      };
+      const driver = { ctx, registry: visibleTools().registry, outputStore: options.outputStore };
       const snapshot = await options.session.wait(args.cell_id, driver, {
         yieldTimeMs: args.yield_time_ms,
         terminate: args.terminate === true,

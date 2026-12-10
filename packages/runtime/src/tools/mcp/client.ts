@@ -595,19 +595,11 @@ function normalizeCallResult(result: McpToolResult): McpCallResult {
     }
   }
 
-  let structuredJson: string | undefined;
   if (rawResult.structuredContent && Object.keys(rawResult.structuredContent).length > 0) {
-    structuredJson = JSON.stringify(withoutPrivateMeta(rawResult.structuredContent), null, 2);
-    textParts.push(`Structured output:\n${structuredJson}`);
+    textParts.push(`Structured output:\n${JSON.stringify(withoutPrivateMeta(rawResult.structuredContent), null, 2)}`);
   }
 
-  return {
-    rawResult,
-    text: textParts.join("\n"),
-    ...(structuredJson !== undefined && { structuredJson }),
-    images,
-    isError: rawResult.isError === true,
-  };
+  return { rawResult, text: textParts.join("\n"), images, isError: rawResult.isError === true };
 }
 
 /** Only identifying fields belong in fallbacks; never serialize arbitrary private or binary data. */

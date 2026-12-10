@@ -26,7 +26,7 @@ Direct-only tools never become nested: tools flagged `codeModeDirect` in `packag
 
 The `exec` description lists the direct-only tools and tells the model to call them directly. In `on` mode, `ALL_TOOLS` identifies which tools are callable inside `exec`; a tool's presence in the direct tool list does not imply it is nested-callable.
 
-After a successful tool search, the next cell includes the newly discovered nested-eligible tools. A running cell does not acquire new tool names, and a tool disabled or replaced since cell creation cannot be called through its old binding.
+After a successful tool search, the next cell includes the newly discovered nested-eligible tools. A running cell does not acquire new names. A disabled or replaced tool cannot run through an old cell binding.
 
 Use direct `bash` with `yield_time_ms` and direct `bash_wait` for shell processes that must outlive a turn.
 For a private foreground terminal, call `bash` directly with `interactive: true` and omit `yield_time_ms`.
@@ -83,21 +83,35 @@ Give explicit paths, including the filename. Relative paths use forward slashes:
 
 Every file in the graph must be readable through the session's registered `read` tool and fit the 8 MiB nested result limit. Successful module reads report the path and byte count in tool events and history, not the source. A disabled or denied read, incomplete source, or module error fails the import; it never falls back to host filesystem access.
 
-### Inspect or compute over a retained result
+### Page through saved output
 
-Use `const r = await tools.name.result(args)` for text or JSON that may exceed the guest text limit. It invokes the tool once. `for await (const item of r.items("/samples"))` computes over a JSON array without adding its elements to the conversation. `await r.saveAs("measurements/run.json")` exports the original text to a new workspace file with write approval. Opening `results.open(ref)` in a later cell does not invoke the producer again. Images use the existing attachment path; a result cursor does not read image data.
+If a tool result was truncated and reports `Full output at: <path>`, use that absolute path with `read`. The original tool is not called again. Ordinary reads still return numbered lines; `page` returns a JSON envelope instead.
 
-Large direct results show a preview and a reference. Use `read_result({ref, pointer: "/samples/12"})` to see a specific value or pass the returned cursor with the same selector to continue. References are scoped to the active session branch. Quota failures and partial producer data do not imply the producer should be retried.
+- `page: { format: "text" }` returns a UTF-8 string without breaking a character. This also works for one long line or for reading the exact spelling of a JSON number.
+- `page: { format: "json", pointer: "/samples" }` selects a JSON value. Scalars fit inline or return a bounded preview. Arrays and objects return `{kind, children}` with each child's pointer and either its value or a preview and byte length. Use a narrower pointer or text mode when a single child is too large.
+- Continue with the **same file, format, and pointer** and the returned `cursor` until `complete` is true. Cursors expire when the file changes or the runtime restarts. Start again if the file still exists. Paging does not extend the lifetime of a temporary file or recover data omitted by the producer.
+
+Inside `exec`, the script receives the requested page, while nested history and live tool events record the path, page arguments and byte count, not another copy of the page. For example, to count records:
+
+```js
+let cursor, count = 0;
+do {
+  const page = JSON.parse(await tools.read({ file_path: path, page: { format: "json", pointer: "/samples", cursor } }));
+  count += page.value.children.length;
+  cursor = page.cursor;
+} while (cursor);
+return count;
+```
 
 ## Output limits
 
 | Output | Limit |
 |---|---|
-| Nested result handed to the script | 8 MiB for string calls. Larger session-backed text results have a preview and reference; use `read_result` to page through text or `.result()` to iterate a JSON array. |
-| `exec`/`exec_wait` result the model sees | `max_output_tokens`/`max_tokens` × 4 bytes; oversized session-backed results include a bounded prefix and a reference. |
-| Nested output in history and live `tool_end` events | 8000 characters before capping. Retained results reuse one descriptor; hosts supplying only a legacy spill store use `fullOutputPath`. |
+| Nested result handed to the script | 8 MiB (`MAX_GUEST_TOOL_OUTPUT_BYTES`). The model-facing 50 KB cap does not apply, so `JSON.parse(await tools.x())` sees the complete output. Larger results are truncated head+tail and the full text is saved through the output store. |
+| `exec`/`exec_wait` result the model sees | `max_output_tokens`/`max_tokens` × 4 bytes, head+tail, full text saved through the output store. |
+| Nested output in history and live `tool_end` events | 8000 characters. A longer output is saved through the output store (or the executor's spill file is reused); the record's `fullOutputPath` and a `full output at: <path>` marker point at the complete text. |
 
-`max_output_tokens` on foreground `bash` limits its direct model-facing result. Inside `exec`, `tools.bash` accepts the same argument but the script receives the output up to the guest limit; set `max_output_tokens` on `exec` to limit what the model sees.
+`max_output_tokens` on foreground `bash` limits its direct model-facing result. Inside `exec`, `tools.bash` accepts the same argument but the script receives the output up to the guest limit; set `max_output_tokens` on `exec` to limit what the model sees. The executor keeps the head and tail of truncated results and saves the full output through the output store; the bash render payload keeps the last 50 KB.
 
 ## `exec_wait`
 
