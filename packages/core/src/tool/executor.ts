@@ -17,7 +17,6 @@ import type { ToolContext, ToolRegistry, ToolResult } from "./types";
 export interface ResultPageOptions {
   pointer?: string;
   cursor?: string;
-  byteMode?: boolean;
   items?: boolean;
 }
 
@@ -35,6 +34,8 @@ export interface RetainedResultStore {
     options: ResultPageOptions,
     signal: AbortSignal,
   ): Promise<{ value: unknown; cursor?: string; complete: boolean }>;
+  /** Bounded UTF-8 prefix for the executor's inline presentation, not a guest operation. */
+  textPrefix(sessionId: string, ref: string, maxBytes: number, signal: AbortSignal): Promise<string>;
   exportTo(sessionId: string, ref: string, cwd: string, relativePath: string, signal: AbortSignal): Promise<void>;
   /** Optional when the host manages retention independently of thread deletion. */
   removeSession?(sessionId: string): Promise<void>;

@@ -126,12 +126,38 @@ test("denied export leaves the result readable without creating the file", async
     .find((t) => t.name === "exec")!
     .execute(
       {
-        code: `const r=await tools.sample.result({});try{await r.saveAs('denied.txt')}catch(e){text(e.message)};for await(const bytes of r.chunks()) text([...bytes])`,
+        code: `const r=await tools.sample.result({});try{await r.saveAs('denied.txt')}catch(e){text(e.message)};text(JSON.parse(await tools.read_result({ref:r.ref})).value)`,
         yield_time_ms: 1000,
       },
       ctx,
     );
   expect(result.output).toContain("Rejected by user");
-  expect(result.output).toContain("[111,114,105,103,105,110,97,108]");
+  expect(result.output).toEndWith("\noriginal");
   expect(await Bun.file(join(dir, "denied.txt")).exists()).toBe(false);
+});
+
+test("a screenshot remains an image attachment; its reader accesses only the tool's text", async () => {
+  const { session, ctx, store } = await setup();
+  const shot = {
+    type: "image" as const,
+    source: { type: "base64" as const, media_type: "image/png" as const, data: "aW1hZ2U=" },
+  };
+  const tools = assembleModelTools(
+    [
+      createReadResultTool(store.results!),
+      tool("screenshot", async () => ({ output: "Captured preview", outputImages: [shot] })),
+    ],
+    { session, codeMode: "on", outputStore: store },
+  );
+  const result = await tools
+    .find((t) => t.name === "exec")!
+    .execute(
+      {
+        code: `const r=await tools.screenshot.result({}); return [typeof r.chunks,JSON.parse(await tools.read_result({ref:r.ref})).value];`,
+        yield_time_ms: 1000,
+      },
+      ctx,
+    );
+  expect(result.outputImages).toEqual([shot]);
+  expect(result.output).toEndWith('["undefined","Captured preview"]');
 });

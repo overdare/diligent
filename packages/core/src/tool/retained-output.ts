@@ -23,10 +23,13 @@ export async function deliverRetained(
   if (result.metadata?.error) return;
   const source = result.publicPayload?.source ?? result.output;
   const mediaType = result.publicPayload?.mediaType ?? "text/plain";
-  const textLike = mediaType.startsWith("text/") || /(?:\/|\+)json(?:;|$)/i.test(mediaType);
+  if (mediaType !== "text/plain" && mediaType !== "application/json") {
+    if (options?.returnReader)
+      return { output: "result_unavailable: result readers support only text and JSON", metadata: { error: true } };
+    return;
+  }
   if (
     typeof source === "string" &&
-    textLike &&
     !options?.returnReader &&
     bytes <= maxBytes &&
     !historyOnly &&
@@ -54,27 +57,15 @@ export async function deliverRetained(
     );
     const inlineStream =
       typeof source !== "string" &&
-      textLike &&
       !options?.returnReader &&
       descriptor.sourceCompleteness === "complete" &&
       descriptor.byteLength <= maxBytes &&
       bytes <= maxBytes;
-    if (publicPayload && textLike) {
+    if (publicPayload) {
       if (typeof source === "string") preview = prefix(source, Math.min(4096, maxBytes));
       else {
         const limit = inlineStream ? descriptor.byteLength : Math.min(4096, maxBytes, descriptor.byteLength);
-        const decoder = new TextDecoder();
-        preview = "";
-        let cursor: string | undefined;
-        for (let offset = 0; offset < limit; ) {
-          const page = await store.page(ctx.sessionId, descriptor.ref, { byteMode: true, cursor }, ctx.signal);
-          if (typeof page.value !== "string") throw new Error("Invalid byte page");
-          const part = Buffer.from(page.value, "base64").subarray(0, limit - offset);
-          offset += part.length;
-          preview += decoder.decode(part, { stream: offset < descriptor.byteLength });
-          if (page.complete) break;
-          cursor = page.cursor;
-        }
+        preview = await store.textPrefix(ctx.sessionId, descriptor.ref, limit, ctx.signal);
       }
     }
     const notice = `Result ${descriptor.ref} (${descriptor.byteLength} bytes, ${mediaType}, ${descriptor.sourceCompleteness}). Inspect with read_result.`;

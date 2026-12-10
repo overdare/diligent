@@ -23,10 +23,10 @@ export interface ToolContext {
 
 export interface ToolResult {
   output: string;
-  /** Public original for retained-result readers; do not place private transport data here. */
+  /** Public UTF-8 text or JSON for retained-result readers, not binary attachments. */
   publicPayload?: {
     source: string | AsyncIterable<Uint8Array>;
-    mediaType: string;
+    mediaType: "text/plain" | "application/json";
     sourceCompleteness?: "complete" | "partial";
   };
   render?: ToolRenderPayload;

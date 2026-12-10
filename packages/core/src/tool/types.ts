@@ -83,10 +83,10 @@ export type NestedToolEvent =
 
 // D020: Tool result
 export interface ToolResult {
-  /** Public bytes for consumers; `output` can be a short human-readable preview. */
+  /** Public UTF-8 text or JSON; images use outputImages instead. */
   publicPayload?: {
     source: string | AsyncIterable<Uint8Array>;
-    mediaType: string;
+    mediaType: "text/plain" | "application/json";
     sourceCompleteness?: "complete" | "partial";
   };
   output: string;

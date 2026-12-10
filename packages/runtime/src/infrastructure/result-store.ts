@@ -209,7 +209,8 @@ export function createResultStore(
     const row = db
       .query<Stored, [string, string]>("SELECT * FROM results WHERE session=? AND ref=? AND owner IS NULL")
       .get(session, ref);
-    if (!row) throw new Error(unavailable);
+    if (!row?.utf8 || (row.mediaType !== "text/plain" && row.mediaType !== "application/json"))
+      throw new Error(unavailable);
     return row;
   }
   return {
@@ -221,6 +222,9 @@ export function createResultStore(
       sourceCompleteness: Completeness,
     ) {
       signal.throwIfAborted();
+      if (mediaType !== "text/plain" && mediaType !== "application/json") {
+        throw new Error("producer_succeeded_result_not_retained: result readers support only text and JSON");
+      }
       const ref = `result_${randomUUID()}`;
       let db: Database | undefined;
       let staged = false;
@@ -234,9 +238,7 @@ export function createResultStore(
         staged = true;
         let byteLength = 0;
         let block = 0;
-        let utf8 = true;
-        const textual = /^(?:text\/|application\/json(?:\s*;|$)|[^;]+\+json(?:\s*;|$))/i.test(mediaType.trim());
-        const decoder = typeof source !== "string" && textual ? new TextDecoder("utf-8", { fatal: true }) : undefined;
+        const decoder = typeof source === "string" ? undefined : new TextDecoder("utf-8", { fatal: true });
         const reserve = conn.query("UPDATE quota SET bytes=bytes+? WHERE id=1 AND bytes+?<=?");
         const insert = conn.query("INSERT INTO blocks VALUES(?,?,?)");
         const extend = conn.query("UPDATE results SET byteLength=byteLength+? WHERE ref=?");
@@ -257,13 +259,7 @@ export function createResultStore(
           for (let i = 0; i < bytes.length; ) {
             const count = Math.min(CHUNK_BYTES - used, bytes.length - i);
             const slice = bytes.subarray(i, i + count);
-            if (utf8 && decoder) {
-              try {
-                decoder.decode(slice, { stream: true });
-              } catch {
-                utf8 = false;
-              }
-            }
+            decoder?.decode(slice, { stream: true });
             if (!used && count === CHUNK_BYTES) append.immediate(slice);
             else {
               pending ??= Buffer.allocUnsafe(CHUNK_BYTES);
@@ -284,14 +280,8 @@ export function createResultStore(
         }
         signal.throwIfAborted();
         if (used) append.immediate(pending!.subarray(0, used));
-        if (utf8 && decoder) {
-          try {
-            decoder.decode();
-          } catch {
-            utf8 = false;
-          }
-        }
-        if (!conn.query("UPDATE results SET utf8=?,owner=NULL WHERE ref=?").run(Number(utf8), ref).changes)
+        decoder?.decode();
+        if (!conn.query("UPDATE results SET owner=NULL WHERE ref=?").run(ref).changes)
           throw new Error("session deleted");
         staged = false;
         return { ref, byteLength, mediaType, sourceCompleteness };
@@ -309,6 +299,16 @@ export function createResultStore(
         }
       }
     },
+    async textPrefix(sessionId, ref, maxBytes, signal) {
+      signal.throwIfAborted();
+      const db = await connect();
+      try {
+        const src = sourceFor(db, lookup(db, sessionId, ref));
+        return textSlice(src, 0, Math.min(maxBytes, src.length)).text;
+      } finally {
+        db.close();
+      }
+    },
     async page(
       sessionId: string,
       ref: string,
@@ -320,19 +320,13 @@ export function createResultStore(
       try {
         const row = lookup(db, sessionId, ref);
         const src = sourceFor(db, row);
-        const { pointer, items = false, byteMode = false, cursor } = options;
+        const { pointer, items = false, cursor } = options;
         if (pointer !== undefined && (typeof pointer !== "string" || Buffer.byteLength(pointer) > PAGE_BYTES))
           invalid("invalid pointer");
-        if (byteMode && (items || pointer !== undefined)) invalid("byte mode does not accept a selector");
         if (items && row.sourceCompleteness === "partial") invalid("cannot iterate a partial source");
-        const type = row.mediaType.split(";", 1)[0]!.trim().toLowerCase();
-        const json = type === "application/json" || type.endsWith("+json");
-        const text = type.startsWith("text/");
-        let mode = "binary";
-        if (byteMode) mode = "bytes";
-        else if (items) mode = "items";
-        else if (json || (pointer !== undefined && text)) mode = "json";
-        else if (text) mode = "text";
+        let mode = "text";
+        if (items) mode = "items";
+        else if (row.mediaType === "application/json" || pointer !== undefined) mode = "json";
         const sign = (body: string) =>
           createHmac("sha256", row.secret)
             .update(JSON.stringify([ref, mode, pointer ?? null, body]))
@@ -340,23 +334,14 @@ export function createResultStore(
         let position: Position | undefined;
         if (cursor !== undefined) {
           if (typeof cursor !== "string" || cursor.length > 128) invalid("invalid continuation");
-          const m = /^(array|object|bytes|text)\.(\d{1,16})\.(\d{1,16}):([A-Za-z0-9_-]{43})$/.exec(cursor);
+          const m = /^(array|object|text)\.(\d{1,16})\.(\d{1,16}):([A-Za-z0-9_-]{43})$/.exec(cursor);
           if (!m || !timingSafeEqual(Buffer.from(sign(cursor.split(":")[0]!)), Buffer.from(m[4]!)))
             invalid("invalid continuation");
           position = { kind: m[1] as Position["kind"], pos: Number(m[2]), index: Number(m[3]) };
         }
         const start = position?.pos ?? 0;
         let slice: Slice;
-        if (byteMode) {
-          const bytes = src.read(start, Math.min(CHUNK_BYTES, src.length - start));
-          const pos = start + bytes.length;
-          slice = {
-            value: bytes.toString("base64"),
-            next: pos < src.length ? { kind: "bytes", pos, index: 0 } : undefined,
-          };
-        } else if (mode === "json" || items) {
-          if (!json && !text) invalid("binary data does not support JSON selection");
-          if (!row.utf8) invalid("invalid UTF-8 in JSON");
+        if (mode !== "text") {
           // Verify the whole document, not just the selected array: bad trailing data
           // must never turn a partial aggregation into apparent success. Cache validity,
           // not an unbounded index; the next page starts at its signed byte offset.
@@ -372,13 +357,9 @@ export function createResultStore(
           }
           if (row.validation !== "valid") throw new Error(row.validation);
           slice = await jsonSlice(src, pointer ?? "", items, position, signal);
-        } else if (mode === "text") {
-          if (!row.utf8) invalid("invalid UTF-8 text; use byte chunks");
+        } else {
           const { text: value, end } = textSlice(src, start, PAGE_BYTES);
           slice = { value, next: end < src.length ? { kind: "text", pos: end, index: 0 } : undefined };
-        } else {
-          if (pointer !== undefined) invalid("binary data does not support JSON selection");
-          slice = { value: { mediaType: row.mediaType, byteLength: row.byteLength } };
         }
         signal.throwIfAborted();
         if (!slice.next) return { value: slice.value, complete: true };

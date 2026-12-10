@@ -18,36 +18,31 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-test("retains exact streamed bytes, scopes access by session, and exports once without clobber", async () => {
-  const bytes = Buffer.alloc(160_000);
-  for (let i = 0; i < bytes.length; i++) bytes[i] = i % 251;
+test("retains exact UTF-8 text, scopes access by session, and exports once without clobber", async () => {
+  const original = "measurement \u{1f30d}\n".repeat(12_000);
+  const bytes = Buffer.from(original);
   async function* source() {
     yield bytes.subarray(0, 17);
     yield bytes.subarray(17);
   }
-  const descriptor = await store.retain("../one", source(), "image/png", signal, "partial");
+  const descriptor = await store.retain("../one", source(), "text/plain", signal, "partial");
   expect(descriptor.byteLength).toBe(bytes.length);
   expect(descriptor.sourceCompleteness).toBe("partial");
   const reopened = createResultStore(root);
   const { ref } = descriptor;
   await expect(reopened.page("two", ref, {}, signal)).rejects.toThrow("result_unavailable");
-  expect((await reopened.page("../one", ref, {}, signal)).value).toEqual({
-    mediaType: "image/png",
-    byteLength: bytes.length,
-  });
+  expect((await reopened.page("../one", ref, {}, signal)).complete).toBe(false);
   let cursor: string | undefined;
-  const blocks: Buffer[] = [];
+  const pages: string[] = [];
   do {
-    const page = await reopened.page("../one", ref, { byteMode: true, cursor }, signal);
-    const bytes = Buffer.from(page.value as string, "base64");
-    expect(bytes.length).toBeLessThanOrEqual(65_536);
-    blocks.push(bytes);
+    const page = await reopened.page("../one", ref, { cursor }, signal);
+    pages.push(page.value as string);
     cursor = page.cursor;
   } while (cursor);
-  expect(Buffer.concat(blocks)).toEqual(bytes);
-  await reopened.exportTo("../one", ref, dir, "out/picture.png", signal);
-  expect(await readFile(join(dir, "out/picture.png"))).toEqual(bytes);
-  await expect(reopened.exportTo("../one", ref, dir, "out/picture.png", signal)).rejects.toThrow("export_failed");
+  expect(pages.join("")).toBe(original);
+  await reopened.exportTo("../one", ref, dir, "out/measurements.txt", signal);
+  expect(await readFile(join(dir, "out/measurements.txt"))).toEqual(bytes);
+  await expect(reopened.exportTo("../one", ref, dir, "out/measurements.txt", signal)).rejects.toThrow("export_failed");
   await symlink(tmpdir(), join(dir, "escape"), "dir");
   await symlink(root, join(dir, "store-link"), "dir");
   for (const path of [
@@ -59,10 +54,23 @@ test("retains exact streamed bytes, scopes access by session, and exports once w
   ]) {
     await expect(reopened.exportTo("../one", ref, dir, path, signal)).rejects.toThrow("export_failed");
   }
-  expect(await readdir(join(dir, "out"))).toEqual(["picture.png"]);
+  expect(await readdir(join(dir, "out"))).toEqual(["measurements.txt"]);
   await reopened.removeSession("../one");
   await expect(store.page("../one", ref, {}, signal)).rejects.toThrow("result_unavailable");
 });
+
+test.each(["image/png", "application/octet-stream"])(
+  "rejects %s before consuming or retaining it",
+  async (mediaType) => {
+    let consumed = false;
+    async function* binary() {
+      consumed = true;
+      yield Buffer.from([137, 80, 78, 71]);
+    }
+    await expect(store.retain("s", binary(), mediaType, signal, "complete")).rejects.toThrow("only text and JSON");
+    expect(consumed).toBe(false);
+  },
+);
 
 test("text pages respect multibyte boundaries, and cursors cannot switch payload or representation", async () => {
   const input = `${"a".repeat(16383)}🪐${"𐀀".repeat(9000)}tail`;
@@ -72,7 +80,7 @@ test("text pages respect multibyte boundaries, and cursors cannot switch payload
   expect(page.value).toBe("a".repeat(16383));
   const cursor = page.cursor!;
   await expect(store.page("s", other.ref, { cursor }, signal)).rejects.toThrow("invalid continuation");
-  await expect(store.page("s", ref, { cursor, byteMode: true }, signal)).rejects.toThrow("invalid continuation");
+  await expect(store.page("s", ref, { cursor, pointer: "" }, signal)).rejects.toThrow("invalid continuation");
   await expect(store.page("s", ref, { cursor: `text.0.0:${cursor.split(":")[1]}` }, signal)).rejects.toThrow(
     "invalid continuation",
   );
@@ -145,13 +153,14 @@ test("stream larger than guest memory yields a final maximum without a whole-doc
   expect((await store.page("s", ref, { pointer: "/samples/132/val" }, signal)).value).toBe(9001);
 });
 
-test("one unmaterializable array element fails explicitly but remains accessible as bytes", async () => {
+test("one unmaterializable array element still has a preview and can be exported as JSON", async () => {
   const input = `["${"x".repeat(8 * 1024 * 1024)}"]`;
   const { ref } = await store.retain("s", input, "application/json", signal, "complete");
   await expect(store.page("s", ref, { items: true }, signal)).rejects.toThrow("element exceeds guest budget");
   const { value } = await store.page("s", ref, { pointer: "/0" }, signal);
   expect(value).toMatchObject({ pointer: "/0", byteLength: input.length - 2 });
-  expect((await store.page("s", ref, { byteMode: true }, signal)).complete).toBe(false);
+  await store.exportTo("s", ref, dir, "large.json", signal);
+  expect(await readFile(join(dir, "large.json"), "utf8")).toBe(input);
 });
 
 test("a malformed tail, invalid UTF-8, or excess nesting cannot certify a complete array", async () => {
@@ -171,11 +180,7 @@ test("a malformed tail, invalid UTF-8, or excess nesting cannot certify a comple
   async function* badUtf8() {
     yield Buffer.from([91, 34, 0xc0, 0xff, 34, 93]);
   }
-  const { ref } = await store.retain("s", badUtf8(), "application/json", signal, "complete");
-  await expect(store.page("s", ref, { items: true }, signal)).rejects.toThrow("invalid UTF-8");
-  expect((await store.page("s", ref, { byteMode: true }, signal)).value).toBe(
-    Buffer.from([91, 34, 0xc0, 0xff, 34, 93]).toString("base64"),
-  );
+  await expect(store.retain("s", badUtf8(), "application/json", signal, "complete")).rejects.toThrow();
 });
 
 test("quotas cover concurrent writers, roll back on error, and survive reopening", async () => {
@@ -271,7 +276,7 @@ test("aborting a stalled producer promptly releases staged quota", async () => {
     parked.resolve();
     await unblock.promise;
   }
-  const writing = a.retain("s", stalls(), "application/octet-stream", ctl.signal, "complete");
+  const writing = a.retain("s", stalls(), "text/plain", ctl.signal, "complete");
   await parked.promise;
   ctl.abort(new Error("stopped"));
   try {

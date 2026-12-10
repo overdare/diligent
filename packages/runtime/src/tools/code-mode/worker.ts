@@ -29,7 +29,7 @@ export type CodeModeWorkerMessage =
       returnReader?: true;
       reader?: {
         ref: string;
-        operation: "items" | "chunks" | "export";
+        operation: "items" | "export";
         cursor?: string;
         pointer?: string;
         path?: string;
@@ -177,7 +177,6 @@ export function codeModeWorkerMain(): void {
       postMessage({ type: "tool_call", id, name, input, moduleSource, returnReader, reader });
       return promise;
     };
-    const GuestBytes = vm.runInContext("Uint8Array", context) as Uint8ArrayConstructor;
     const openResult = (ref: string) => {
       const read = (options: Omit<NonNullable<Call["reader"]>, "ref">) =>
         requestTool("read_result", {}, undefined, undefined, { ...options, ref }).then((value) =>
@@ -190,14 +189,6 @@ export function codeModeWorkerMain(): void {
           do {
             const page = await read({ operation: "items", pointer, cursor });
             yield* page.value;
-            cursor = page.cursor;
-          } while (cursor);
-        },
-        async *chunks() {
-          let cursor: string | undefined;
-          do {
-            const page = await read({ operation: "chunks", cursor });
-            yield GuestBytes.from(Buffer.from(page.value, "base64"));
             cursor = page.cursor;
           } while (cursor);
         },

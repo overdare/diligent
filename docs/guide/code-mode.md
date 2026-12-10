@@ -85,7 +85,7 @@ Every file in the graph must be readable through the session's registered `read`
 
 ### Inspect or compute over a retained result
 
-Use `const r = await tools.name.result(args)` for results that may exceed the guest text limit. It invokes the tool once. `for await (const item of r.items("/samples"))` computes over a JSON array without adding its elements to the conversation. `r.chunks()` yields original byte chunks; `await r.saveAs("measurements/run.json")` exports a new workspace file with write approval. Opening `results.open(ref)` in a later cell does not invoke the producer again.
+Use `const r = await tools.name.result(args)` for text or JSON that may exceed the guest text limit. It invokes the tool once. `for await (const item of r.items("/samples"))` computes over a JSON array without adding its elements to the conversation. `await r.saveAs("measurements/run.json")` exports the original text to a new workspace file with write approval. Opening `results.open(ref)` in a later cell does not invoke the producer again. Images use the existing attachment path; a result cursor does not read image data.
 
 Large direct results show a preview and a reference. Use `read_result({ref, pointer: "/samples/12"})` to see a specific value or pass the returned cursor with the same selector to continue. References are scoped to the active session branch. Quota failures and partial producer data do not imply the producer should be retried.
 
@@ -93,7 +93,7 @@ Large direct results show a preview and a reference. Use `read_result({ref, poin
 
 | Output | Limit |
 |---|---|
-| Nested result handed to the script | 8 MiB for string calls. Larger session-backed results have a preview and reference; use `.result()` to consume original bytes or iterate a JSON array. |
+| Nested result handed to the script | 8 MiB for string calls. Larger session-backed text results have a preview and reference; use `read_result` to page through text or `.result()` to iterate a JSON array. |
 | `exec`/`exec_wait` result the model sees | `max_output_tokens`/`max_tokens` × 4 bytes; oversized session-backed results include a bounded prefix and a reference. |
 | Nested output in history and live `tool_end` events | 8000 characters before capping. Retained results reuse one descriptor; hosts supplying only a legacy spill store use `fullOutputPath`. |
 

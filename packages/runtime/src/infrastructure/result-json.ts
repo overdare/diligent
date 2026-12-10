@@ -13,7 +13,7 @@ export interface ByteSource {
 export interface Position {
   pos: number;
   index: number;
-  kind: "array" | "object" | "bytes" | "text";
+  kind: "array" | "object" | "text";
 }
 export interface Slice {
   value: unknown;
@@ -216,7 +216,7 @@ function wireBytes(value: unknown): number {
     return bytes;
   }
   if (typeof value === "number" && !Number.isFinite(value))
-    invalid("number exceeds the JSON reader's numeric range; use byte chunks");
+    invalid("number exceeds the JSON reader's numeric range; export the original JSON");
   if (value === null || typeof value !== "object") return String(value).length;
   let bytes = 2;
   if (Array.isArray(value)) {
@@ -277,12 +277,13 @@ export async function jsonSlice(
     const pos = s.pos;
     // Escaped JSON keys may occupy six source bytes per decoded character.
     const key = kind === "array" ? String(index) : await s.key(PAGE_BYTES * 6 + 2);
-    if (key === undefined) invalid("object key exceeds page budget; use byte chunks");
+    if (key === undefined) invalid("object key exceeds page budget; export the original JSON");
     const path = items ? "" : `${pointer}/${key.replace(/~/g, "~0").replace(/\//g, "~1")}`;
     const start = s.pos;
     await s.value();
     const len = s.pos - start;
-    if (items && len > ITEM_BYTES) invalid("array element exceeds guest budget; use byte chunks");
+    if (items && len > ITEM_BYTES)
+      invalid("array element exceeds guest budget; select a field or export the original JSON");
     const overhead = items ? 1 : 50 + Buffer.byteLength(JSON.stringify(path));
     let preview = !items && overhead + len > PAGE_BYTES - 40;
     if (items && children.length && used + len > budget) return { value: result, next: { pos, index, kind } };
@@ -291,14 +292,15 @@ export async function jsonSlice(
     if (!preview) {
       value = JSON.parse(src.read(start, len).toString());
       const size = wireBytes(value);
-      if (items && size + 2 > ITEM_BYTES) invalid("array element exceeds guest budget; use byte chunks");
+      if (items && size + 2 > ITEM_BYTES)
+        invalid("array element exceeds guest budget; select a field or export the original JSON");
       if (!items && overhead + size > PAGE_BYTES - 40) preview = true;
       else cost += size;
     }
     const snippet = preview ? textSlice(src, start, Math.min(PREVIEW_BYTES, len)).text : undefined;
     if (snippet !== undefined) cost += Buffer.byteLength(JSON.stringify(snippet));
     if (children.length && used + cost > budget) return { value: result, next: { pos, index, kind } };
-    if (!items && used + cost > budget) invalid("child pointer exceeds page budget; use byte chunks");
+    if (!items && used + cost > budget) invalid("child pointer exceeds page budget; export the original JSON");
     if (snippet !== undefined) children.push({ pointer: path, preview: snippet, byteLength: len });
     else children.push(items ? value : { pointer: path, value });
     used += cost;

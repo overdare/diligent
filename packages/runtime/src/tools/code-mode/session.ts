@@ -393,12 +393,7 @@ class CodeModeCell {
           response = { path };
           reportExport(`Saved result to ${path}`, false);
         } else {
-          response = await store.page(
-            sessionId,
-            ref,
-            { pointer, cursor, items: operation === "items", byteMode: operation === "chunks" },
-            signal,
-          );
+          response = await store.page(sessionId, ref, { pointer, cursor, items: true }, signal);
         }
         this.post({ type: "tool_result", id: call.id, ok: true, value: JSON.stringify(response) });
       } catch (error) {
