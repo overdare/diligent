@@ -110,6 +110,10 @@ export class ThreadSession {
     return this.rpc.request(DILIGENT_CLIENT_REQUEST_METHODS.THREAD_READ, { threadId });
   }
 
+  readResult(threadId: string, ref: string, cursor?: string, byteMode?: boolean) {
+    return this.rpc.request(DILIGENT_CLIENT_REQUEST_METHODS.RESULT_READ, { threadId, ref, cursor, byteMode });
+  }
+
   async sendPrompt(threadId: string, text: string): Promise<void> {
     await this.ensureSubscribed(threadId);
     await this.rpc.request(DILIGENT_CLIENT_REQUEST_METHODS.TURN_START, { threadId, message: text });

@@ -13,6 +13,7 @@ export interface ConversationPanelActions {
   focusThread(threadId: string | null): void;
   interrupt(threadId: string): Promise<void>;
   openLogs(): Promise<void>;
+  inspectResult(threadId: string, ref: string, download: boolean): Promise<void>;
 }
 
 interface ConversationPanelEntry {
@@ -188,6 +189,13 @@ export class ConversationPanelManager implements vscode.Disposable {
         return;
       case "turn/interrupt":
         await this.actions.interrupt(threadId);
+        return;
+      case "result/open":
+        try {
+          await this.actions.inspectResult(threadId, message.ref, message.download);
+        } catch (error) {
+          await vscode.window.showErrorMessage(error instanceof Error ? error.message : String(error));
+        }
         return;
       case "logs/open":
         await this.actions.openLogs();

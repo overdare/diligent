@@ -26,6 +26,8 @@ Direct-only tools never become nested: tools flagged `codeModeDirect` in `packag
 
 The `exec` description lists the direct-only tools and tells the model to call them directly. In `on` mode, `ALL_TOOLS` identifies which tools are callable inside `exec`; a tool's presence in the direct tool list does not imply it is nested-callable.
 
+After a successful tool search, the next cell includes the newly discovered nested-eligible tools. A running cell does not acquire new tool names, and a tool disabled or replaced since cell creation cannot be called through its old binding.
+
 Use direct `bash` with `yield_time_ms` and direct `bash_wait` for shell processes that must outlive a turn.
 For a private foreground terminal, call `bash` directly with `interactive: true` and omit `yield_time_ms`.
 This works in `only` mode with a PTY backend and a client that supports private input. Nested `tools.bash` remains
@@ -81,15 +83,25 @@ Give explicit paths, including the filename. Relative paths use forward slashes:
 
 Every file in the graph must be readable through the session's registered `read` tool and fit the 8 MiB nested result limit. Successful module reads report the path and byte count in tool events and history, not the source. A disabled or denied read, incomplete source, or module error fails the import; it never falls back to host filesystem access.
 
+### Inspect or compute over a retained result
+
+Use `const r = await tools.name.result(args)` for results that may exceed the guest text limit. It invokes the tool once. `for await (const item of r.items("/samples"))` computes over a JSON array without adding its elements to the conversation. `r.chunks()` yields original byte chunks; `await r.saveAs("measurements/run.json")` exports a new workspace file with write approval. Opening `results.open(ref)` in a later cell does not invoke the producer again.
+
+Large direct results show a preview and a reference. Use `read_result({ref, pointer: "/samples/12"})` to see a specific value or pass the returned cursor with the same selector to continue. References are scoped to the active session branch. Quota failures and partial producer data do not imply the producer should be retried.
+
+In the TUI, `/result <ref> [JSON Pointer]` inspects a page and `/result <ref> --save <new local file>` downloads the original. The extension provides **Inspect result** and **Download original** on retained tool items. These actions use `result/read`; opening a page in a client does not send it to the model.
+
+![Measurement result preview with controls to inspect the result or download the original](assets/retained-result-preview.png)
+
 ## Output limits
 
 | Output | Limit |
 |---|---|
-| Nested result handed to the script | 8 MiB (`MAX_GUEST_TOOL_OUTPUT_BYTES`). The model-facing 50 KB cap does not apply, so `JSON.parse(await tools.x())` sees the complete output. Larger results are truncated head+tail and the full text is saved through the output store. |
-| `exec`/`exec_wait` result the model sees | `max_output_tokens`/`max_tokens` × 4 bytes, head+tail, full text saved through the output store. |
-| Nested output in history and live `tool_end` events | 8000 characters. A longer output is saved through the output store (or the executor's spill file is reused); the record's `fullOutputPath` and a `full output at: <path>` marker point at the complete text. |
+| Nested result handed to the script | 8 MiB for string calls. Larger session-backed results have a preview and reference; use `.result()` to consume original bytes or iterate a JSON array. |
+| `exec`/`exec_wait` result the model sees | `max_output_tokens`/`max_tokens` × 4 bytes; oversized session-backed results include a bounded prefix and a reference. |
+| Nested output in history and live `tool_end` events | 8000 characters before capping. Retained results reuse one descriptor; hosts supplying only a legacy spill store use `fullOutputPath`. |
 
-`max_output_tokens` on foreground `bash` limits its direct model-facing result. Inside `exec`, `tools.bash` accepts the same argument but the script receives the output up to the guest limit; set `max_output_tokens` on `exec` to limit what the model sees. The executor keeps the head and tail of truncated results and saves the full output through the output store; the bash render payload keeps the last 50 KB.
+`max_output_tokens` on foreground `bash` limits its direct model-facing result. Inside `exec`, `tools.bash` accepts the same argument but the script receives the output up to the guest limit; set `max_output_tokens` on `exec` to limit what the model sees.
 
 ## `exec_wait`
 

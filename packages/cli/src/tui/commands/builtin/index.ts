@@ -12,6 +12,7 @@ import { modeCommands } from "./mode";
 import { modelCommand } from "./model";
 import { providerCommand } from "./provider";
 import { reloadCommand } from "./reload";
+import { resultCommand } from "./result";
 import { deleteCommand, newCommand, olderCommand, resumeCommand, statusCommand } from "./session";
 import { createSkillInvokeCommand, skillsPickerCommand } from "./skills";
 import { toolsCommand } from "./tools";
@@ -25,6 +26,7 @@ export function registerBuiltinCommands(
   registry.register(effortCommand);
   registry.register(fastCommand);
   registry.register(fileCommand);
+  registry.register(resultCommand);
   registry.register({ ...goalCommand, hidden: capabilities.goals !== true });
   for (const command of modeCommands) registry.register(command);
   registry.register(modelCommand);

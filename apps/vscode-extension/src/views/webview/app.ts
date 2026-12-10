@@ -233,13 +233,21 @@ function renderThreadItem(item: ThreadItem): string {
     }
     case "agentMessage":
       return renderAssistantMessageRows(item.message.content).join("");
-    case "toolCall":
-      return renderBulletMessage(
-        item.toolName === "request_user_input"
-          ? renderRequestUserInputToolCall(item)
-          : renderExpandableRow(getToolSummary(item), item.output ?? JSON.stringify(item.input, null, 2), false),
-        "message-tool",
+    case "toolCall": {
+      if (item.toolName === "request_user_input")
+        return renderBulletMessage(renderRequestUserInputToolCall(item), "message-tool");
+      const reader = item.metadata?.retainedResult;
+      let body = renderExpandableRow(
+        getToolSummary(item),
+        item.output ?? JSON.stringify(item.input, null, 2),
+        !!reader,
       );
+      if (reader) {
+        const ref = escapeHtml(reader.ref);
+        body += `<button data-result-ref="${ref}">Inspect result</button> <button data-result-ref="${ref}" data-download="true">Download original</button>`;
+      }
+      return renderBulletMessage(body, "message-tool");
+    }
     case "memory":
       return `<section class="message message-meta"><div class="message-label">Memory</div><div class="message-body markdown-body">${renderMarkdown(
         item.content,
@@ -399,6 +407,16 @@ export function createConversationApp(root: HTMLElement): void {
     root.querySelector<HTMLButtonElement>("#logs")?.addEventListener("click", () => {
       vscode.postMessage({ type: "logs/open" });
     });
+
+    for (const button of root.querySelectorAll<HTMLButtonElement>("[data-result-ref]")) {
+      button.addEventListener("click", () => {
+        vscode.postMessage({
+          type: "result/open",
+          ref: button.dataset.resultRef!,
+          download: button.dataset.download === "true",
+        });
+      });
+    }
 
     const messages = root.querySelector<HTMLElement>(".messages");
     if (messages && pendingInitialScroll && state.items.length > 0) {
