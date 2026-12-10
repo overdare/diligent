@@ -8,6 +8,7 @@ import { executeTool, type Tool } from "@diligent/core/tool-contract";
 import { toolOutputStore } from "@diligent/runtime/infrastructure";
 import { applyCodeMode, type CodeModeResultMetadata, CodeModeSession, createReadTool } from "@diligent/runtime/tools";
 import { z } from "zod";
+import { CHUNK_BYTES, jsonSlice } from "../../src/tools/read-json-page";
 
 function makeCtx(): ToolContext {
   return {
@@ -234,9 +235,92 @@ describe("read tool", () => {
     expect(text).toBe(input);
   });
 
+  test("resumes object pages at a byte offset without rereading the prefix or splitting escaped keys", async () => {
+    const entries = Object.fromEntries(Array.from({ length: 900 }, (_, i) => [`눈/~${i}`, `🌍 ${i}`]));
+    const bytes = Buffer.from(
+      JSON.stringify({ skip: "x".repeat(CHUNK_BYTES * 3), entries }, null, 1).replaceAll("눈", "\\uB208"),
+    );
+    let earliest = 0;
+    const source = {
+      length: bytes.length,
+      async read(start: number, length: number) {
+        if (start < earliest || length > CHUNK_BYTES) throw Error("Read outside the cursor window");
+        return bytes.subarray(start, start + length);
+      },
+    };
+    let page = await jsonSlice(source, "/entries", undefined, makeCtx().signal);
+    const seen = [];
+    for (;;) {
+      seen.push(...JSON.parse(page.json).children);
+      if (!page.next) break;
+      expect(page.next.pos).toBeGreaterThan(earliest);
+      earliest = page.next.pos;
+      page = await jsonSlice(source, "/entries", page.next, makeCtx().signal);
+    }
+    expect(earliest).toBeGreaterThan(CHUNK_BYTES * 3);
+    expect(seen).toEqual(Object.values(entries).map((value, i) => ({ pointer: `/entries/눈~1~0${i}`, value })));
+  });
+
+  test("preserves numeric source bytes and skips oversized keys, strings and numbers", async () => {
+    const file_path = join(tmpDir, "scalars.json");
+    const digits = "7".repeat(CHUNK_BYTES * 4);
+    for (const raw of [digits, JSON.stringify("큰".repeat(CHUNK_BYTES)), `{"${digits}":${digits}}`]) {
+      await writeFile(file_path, `{"skip":${raw},"keep":-0.100e+002}`);
+      expect((await tool.execute({ file_path, page: { format: "json", pointer: "/keep" } }, makeCtx())).output).toBe(
+        '{"value":-0.100e+002,"complete":true}',
+      );
+    }
+    await writeFile(file_path, digits);
+    const page = JSON.parse((await tool.execute({ file_path, page: { format: "json" } }, makeCtx())).output);
+    expect(page.value.byteLength).toBe(digits.length);
+    expect(page.value.preview).toBe(digits.slice(0, 512));
+  });
+
+  test("does not end a value on a quoted delimiter or an escaped quote across file blocks", async () => {
+    const file_path = join(tmpDir, "delimiters.json");
+    const key = 'a"b';
+    const value = { nested: [{ text: '} ] \\"' }], last: true };
+    for (const pad of [CHUNK_BYTES - 7, CHUNK_BYTES - 11]) {
+      const input = JSON.stringify({ x: `${"x".repeat(pad)}🎁\\"]}`, [key]: value });
+      await writeFile(file_path, input);
+      const page = await tool.execute(
+        { file_path, page: { format: "json", pointer: `/${key}/nested/0/text` } },
+        makeCtx(),
+      );
+      expect(JSON.parse(page.output)).toEqual({ value: value.nested[0]!.text, complete: true });
+    }
+  });
+
+  test("requires exactly one strict JSON value even if the requested part is valid", async () => {
+    const file_path = join(tmpDir, "invalid.json");
+    for (const input of [
+      "",
+      " \t",
+      "1 2",
+      "1,2",
+      "01",
+      "true:3",
+      "0x10",
+      "[1,]",
+      '{"a":"\\x00"}',
+      `{"a":0,"b":${"[".repeat(129)}0${"]".repeat(129)}}`,
+      '{"a":1}[]',
+      '{"a":1,"a":2}',
+    ]) {
+      await writeFile(file_path, input);
+      const query = { format: "json" as const, ...(input === '{"a":1,"a":2}' ? { pointer: "/a" } : {}) };
+      expect((await tool.execute({ file_path, page: query }, makeCtx())).metadata?.error).toBe(true);
+    }
+  });
+
   test("rejects malformed or binary input and does not report a partial JSON aggregate", async () => {
     const file_path = join(tmpDir, "out.txt");
-    for (const contents of ['{"samples":[1,2],"truncated":', Buffer.from([123, 34, 120, 34, 58, 34, 0xff, 34, 125])]) {
+    const invalidUtf8 = Buffer.concat([
+      Buffer.from('{"samples":[1,2],"tail":"'),
+      Buffer.from([0xff]),
+      Buffer.from('"}'),
+    ]);
+    for (const contents of ['{"samples":[1,2],"truncated":', invalidUtf8]) {
       await writeFile(file_path, contents);
       expect(
         (await tool.execute({ file_path, page: { format: "json", pointer: "/samples" } }, makeCtx())).metadata?.error,

@@ -10,7 +10,6 @@ import {
   type Position,
   type Slice,
   textSlice,
-  validateJson,
 } from "./read-json-page";
 
 interface PageOptions {
@@ -92,7 +91,6 @@ export async function readFilePage(path: string, options: PageOptions, signal: A
     const src = fileSource(file, Number(stat.size), signal);
     let page: Slice;
     if (options.format === "json") {
-      if (!cursor.position) await validateJson(src, signal);
       page = await jsonSlice(src, options.pointer ?? "", cursor.position, signal);
     } else {
       page = await textPage(src, cursor.position?.pos ?? 0);
