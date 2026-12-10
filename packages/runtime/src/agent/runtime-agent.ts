@@ -28,7 +28,7 @@ export class RuntimeAgent extends Agent {
     this.codeModeSession = codeModeSession;
     this.subscribe((event) => {
       if (event.type === "message_end") this.codeModeSession.observeAssistant(event.message);
-      if (event.type === "tool_end") this.codeModeSession.observeSearch(event);
+      if (event.type === "tool_end" && !event.parentToolCallId) this.codeModeSession.observeToolResult(event);
       if (event.type !== "context_injected") return;
       for (const injection of event.injections) acceptContextInjectionMetadata(injection.metadata);
     });

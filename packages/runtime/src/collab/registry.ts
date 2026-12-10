@@ -444,6 +444,7 @@ export class AgentRegistry {
             codeMode: this.deps.codeMode ?? "on",
             session: childCodeModeSession,
             outputStore: this.deps.toolOutputStore ?? toolOutputStore,
+            host: createRuntimeToolHost(this.deps.approve, childAsk),
           },
           childModel.provider,
           this.deps.toolSearchPolicy,
