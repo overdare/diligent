@@ -186,12 +186,6 @@ export const RetainedResultSchema = z.object({
   byteLength: z.number().int().nonnegative(),
   mediaType: z.string(),
   sourceCompleteness: z.enum(["complete", "partial"]),
-  preview: z
-    .discriminatedUnion("kind", [
-      z.object({ kind: z.literal("prefix"), byteLength: z.number().int().nonnegative() }),
-      z.object({ kind: z.literal("description") }),
-    ])
-    .optional(),
 });
 export type RetainedResult = z.infer<typeof RetainedResultSchema>;
 

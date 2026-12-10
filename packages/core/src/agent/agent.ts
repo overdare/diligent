@@ -102,7 +102,7 @@ export class Agent {
   restoreCompactionState(
     messages: Message[],
     compactionSummary?: Record<string, unknown>,
-    branchHistory = messages,
+    branchHistory: Iterable<Message> = messages,
   ): void {
     this.branchAccess = new BranchToolAccess(branchHistory);
     this.messages = [...messages];

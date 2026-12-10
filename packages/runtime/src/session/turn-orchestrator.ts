@@ -368,9 +368,11 @@ export class TurnOrchestrator {
   }
 
   private restoreBranch(agent: Agent, context: SessionContext): void {
-    const history = buildSessionContext(this.ctx.state.getCommittedEntries(), this.ctx.state.getCommittedLeafId(), {
-      includeCompactionSummary: false,
-    }).providerMessages;
+    const history = this.ctx.state
+      .getPathEntries()
+      .values()
+      .filter((entry) => entry.type === "message")
+      .map((entry) => entry.message);
     agent.restoreCompactionState(context.providerMessages, context.compactionSummary, history);
   }
 

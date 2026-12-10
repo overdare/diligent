@@ -96,9 +96,6 @@ export async function executeTool(
 
   let result: ToolResult;
   try {
-    const onUpdate = ctx.onUpdate;
-    if (onUpdate)
-      ctx = { ...ctx, onUpdate: (partial) => onUpdate(partial.length > 4000 ? `${partial.slice(0, 4000)}…` : partial) };
     result = await tool.execute(args, ctx);
     if (result.abortRequested) ctx.abort();
   } catch (err) {

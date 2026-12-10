@@ -6,7 +6,8 @@ import { type BigIntStats, closeSync, constants, fstatSync, openSync } from "nod
 import { type FileHandle, link, lstat, mkdir, open, realpath, stat, unlink } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep, win32 } from "node:path";
 import { setImmediate as yieldTurn } from "node:timers/promises";
-import { interruptibleBytes, type ResultPageOptions, type RetainedResultStore } from "@diligent/core/tool-contract";
+import type { ResultPageOptions, RetainedResultStore } from "@diligent/core/tool-contract";
+import { interruptibleBytes } from "./result-bytes";
 import {
   type ByteSource,
   CHUNK_BYTES,

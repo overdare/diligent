@@ -3,6 +3,7 @@ import { mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { BranchToolAccess, executeTool, type Tool, type ToolContext } from "@diligent/core/tool-contract";
+import { RetainedResultSchema } from "@diligent/protocol";
 import { z } from "zod";
 import { sessionOutputStore } from "../../../src/infrastructure/session-results";
 import { CodeModeSession } from "../../../src/tools/code-mode/session";
@@ -76,6 +77,35 @@ test.each(["on", "only"] as const)("only discovered eligible tools enter new cel
   expect(result.output).toBe('Script completed\n[true,"undefined",42]');
   expect(count).toBe(1);
 });
+
+test.each([0, 65_535 - '{"padding":"'.length])(
+  "streamed text stays intact across byte boundaries (padding: %i)",
+  async (padding) => {
+    const { ctx, store } = await setup();
+    const marker = "\u{1f30d}";
+    const text = JSON.stringify({ padding: "a".repeat(padding) + marker, last: 42 });
+    const bytes = Buffer.from(text);
+    const split = bytes.indexOf(Buffer.from(marker)) + 2;
+    const source = (async function* () {
+      yield bytes.subarray(0, split);
+      yield bytes.subarray(split);
+    })();
+    const measure = tool("measure", async () => ({
+      output: "status only",
+      publicPayload: { source, mediaType: "application/json" },
+    }));
+    const result = await executeTool(
+      new Map([[measure.name, measure]]),
+      { type: "tool_call", id: "measure", name: "measure", input: {} },
+      ctx,
+      { outputStore: store, maxOutputBytes: 100_000 },
+    );
+    expect(result.output).toBe(text);
+    const { ref } = RetainedResultSchema.parse(result.metadata?.retainedResult);
+    const page = await createReadResultTool(store.results!).execute({ ref, pointer: "/last" }, ctx);
+    expect(JSON.parse(page.output)).toEqual({ value: 42, complete: true });
+  },
+);
 
 test("one invocation supports a bounded aggregate, a selected value and exact export", async () => {
   const { dir, session, ctx, store } = await setup();
