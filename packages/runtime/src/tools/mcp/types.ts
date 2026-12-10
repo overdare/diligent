@@ -140,8 +140,6 @@ export interface McpCallResult {
   /** Canonical MCP result, retained outside model text. Absent only for legacy adapters. */
   rawResult?: McpToolResult;
   text: string;
-  /** Public JSON representation, without private transport metadata. */
-  structuredJson?: string;
   images: { data: string; mimeType: string }[];
   isError: boolean;
 }

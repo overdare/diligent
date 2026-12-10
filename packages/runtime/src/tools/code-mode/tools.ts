@@ -2,10 +2,9 @@
 
 import type { ToolGate } from "@diligent/core/agent";
 import type { ProviderName } from "@diligent/core/provider-contract";
-import type { Tool, ToolContext, ToolOutputFileStore, ToolResult } from "@diligent/core/tool-contract";
+import type { Tool, ToolOutputFileStore, ToolResult } from "@diligent/core/tool-contract";
 import { z } from "zod";
 import { hasBuiltinBashWait, isYieldingBash, restrictBash, supportsPrivateBash } from "../bash";
-import type { RuntimeToolHost } from "../capabilities";
 import { createToolEndRenderPayloadFromInput } from "../render-strategies";
 import { TOOL_CAPABILITIES } from "../tool-metadata";
 import { applyToolSearch, type ToolSearchPolicy } from "../tool-search";
@@ -71,7 +70,6 @@ export interface CodeModeAssemblyOptions {
   codeMode: CodeMode;
   session: CodeModeSession;
   outputStore?: ToolOutputFileStore;
-  host?: RuntimeToolHost;
 }
 
 /**
@@ -104,30 +102,19 @@ export function assembleModelTools(
   const nestedTools = eagerTools
     .filter(isNested)
     .map((tool) => (isYieldingBash(tool) ? restrictBash(tool, "foreground") : tool));
-  const eligibleDeferred = deferredTools
+  const deferredNested = deferredTools
     .filter(isNested)
     .map((tool) => (isYieldingBash(tool) ? restrictBash(tool, "foreground") : tool));
-  const allNested = new Map([...nestedTools, ...eligibleDeferred].map((tool) => [tool.name, tool]));
-  options.session.refreshCatalog(allNested);
-  const eagerBindings = bindNestedTools(nestedTools);
-  const eagerRegistry = new Map(eagerBindings.map((binding) => [binding.name, allNested.get(binding.name)!]));
-  function driver(ctx: ToolContext) {
-    const loaded = eligibleDeferred.filter((tool) => ctx.branchAccess?.discovered.has(tool.name));
-    let bindings = eagerBindings;
-    let registry = eagerRegistry;
-    if (loaded.length) {
-      bindings = bindNestedTools([...nestedTools, ...loaded]);
-      registry = new Map(bindings.map((binding) => [binding.name, allNested.get(binding.name)!]));
-    }
-    return {
-      bindings,
-      ctx,
-      registry,
-      outputStore: options.outputStore,
-      host: options.host,
-      canExport: tools.some((tool) => ["write", "apply_patch"].includes(tool.name)),
-      canReadResult: tools.some((tool) => tool.name === "read_result"),
-    };
+  const catalog = new Map([...nestedTools, ...deferredNested].map((tool) => [tool.name, tool]));
+  options.session.refreshCatalog(catalog);
+  function snapshot(visible: Tool[]) {
+    const bindings = bindNestedTools(visible);
+    return { bindings, registry: new Map(bindings.map((binding) => [binding.name, catalog.get(binding.name)!])) };
+  }
+  const initial = snapshot(nestedTools);
+  function visibleTools() {
+    const found = deferredNested.filter((tool) => options.session.discoveredTools.has(tool.name));
+    return found.length ? snapshot([...nestedTools, ...found]) : initial;
   }
   const direct = eagerTools
     .filter(
@@ -153,8 +140,13 @@ export function assembleModelTools(
     ),
     parameters: ExecParams,
     async execute(args, ctx) {
-      const current = driver(ctx);
-      const snapshot = await options.session.exec(args.code, current.bindings, current, args.yield_time_ms);
+      const { bindings, registry } = visibleTools();
+      const snapshot = await options.session.exec(
+        args.code,
+        bindings,
+        { ctx, registry, outputStore: options.outputStore },
+        args.yield_time_ms,
+      );
       return toToolResult(snapshot, args.max_output_tokens ?? DEFAULT_MAX_OUTPUT_TOKENS, EXEC_TOOL_NAME, args);
     },
   };
@@ -164,7 +156,8 @@ export function assembleModelTools(
     description: EXEC_WAIT_DESCRIPTION,
     parameters: ExecWaitParams,
     async execute(args, ctx) {
-      const snapshot = await options.session.wait(args.cell_id, driver(ctx), {
+      const driver = { ctx, registry: visibleTools().registry, outputStore: options.outputStore };
+      const snapshot = await options.session.wait(args.cell_id, driver, {
         yieldTimeMs: args.yield_time_ms,
         terminate: args.terminate === true,
       });
@@ -227,22 +220,12 @@ function toToolResult(
     nestedCalls: snapshot.nestedCalls,
   };
   const output = lines.join("\n");
-  const retainedRefs = snapshot.nestedCalls.flatMap((call) => {
-    const descriptor = call.metadata?.retainedResult;
-    if (descriptor && typeof descriptor === "object" && "ref" in descriptor && typeof descriptor.ref === "string")
-      return [descriptor.ref];
-    return [];
-  });
   const isError = snapshot.status === "failed";
   return {
     output,
     ...(snapshot.images.length > 0 ? { outputImages: snapshot.images } : {}),
     render: createToolEndRenderPayloadFromInput({ toolName, input, output, isError }),
-    metadata: {
-      [CODE_MODE_METADATA_KEY]: metadata,
-      ...(retainedRefs.length ? { retainedRefs } : {}),
-      ...(isError ? { error: true } : {}),
-    },
+    metadata: { [CODE_MODE_METADATA_KEY]: metadata, ...(isError ? { error: true } : {}) },
     truncateDirection: "head_tail",
     maxOutputBytes: maxOutputTokens * BYTES_PER_TOKEN,
   };

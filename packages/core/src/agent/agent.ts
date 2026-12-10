@@ -8,7 +8,6 @@ import { withRetry } from "../llm/retry";
 import { resolveStream } from "../llm/stream-resolver";
 import { createStreamTurnScope, type StreamTurnScope } from "../llm/turn-scope";
 import type { Model, ProviderName, StreamFunction, SystemSection, ThinkingEffort } from "../llm/types";
-import { BranchToolAccess } from "../tool/branch-access";
 import type { ToolOutputFileStore } from "../tool/executor";
 import type { Tool } from "../tool/types";
 import type { Message } from "../types";
@@ -35,7 +34,6 @@ export class Agent {
   private loopHooks: AgentLoopHookDispatcher;
   private compactionConfig: CompactionConfig;
   private messages: Message[] = [];
-  private branchAccess = new BranchToolAccess();
   private compactionSummary?: Record<string, unknown>;
   private pendingSteeringMessages: QueuedSteeringMessage[] = [];
   private steering = new AbortController();
@@ -94,17 +92,11 @@ export class Agent {
   /** Restore conversation history (called once when resuming a session). */
   restore(messages: Message[]): void {
     this.messages = [...messages];
-    this.branchAccess = new BranchToolAccess(messages);
     this.compactionSummary = undefined;
     this.loopHooks.restore(this.messages);
   }
 
-  restoreCompactionState(
-    messages: Message[],
-    compactionSummary?: Record<string, unknown>,
-    branchHistory: Iterable<Message> = messages,
-  ): void {
-    this.branchAccess = new BranchToolAccess(branchHistory);
+  restoreCompactionState(messages: Message[], compactionSummary?: Record<string, unknown>): void {
     this.messages = [...messages];
     this.compactionSummary = compactionSummary;
     this.loopHooks.restore(this.messages);
@@ -166,7 +158,6 @@ export class Agent {
       compactionSummary: this.compactionSummary,
       loopHooks: this.loopHooks,
       toolOutputStore: this.toolOutputStore,
-      branchAccess: this.branchAccess,
       hooks: {
         drainSteeringMessages: () => {
           // Draining delivers the steering an interrupt was waiting for.

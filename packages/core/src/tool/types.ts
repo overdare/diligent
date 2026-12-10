@@ -1,7 +1,6 @@
 import type { z } from "zod";
 import type { ClientToolSearchDefinition, FunctionToolDefinition, ProviderBuiltinToolDefinition } from "../llm/types";
 import type { ImageBlock, ToolRenderPayloadLike } from "../types";
-import type { BranchToolAccess } from "./branch-access";
 
 export type ToolExposure = "eager" | "deferred";
 
@@ -35,8 +34,6 @@ export interface Tool<TParams extends z.ZodType = any> {
 }
 
 export interface ToolContext {
-  /** Capabilities derived from the active conversation branch; never model-supplied arguments. */
-  branchAccess?: BranchToolAccess;
   toolCallId: string;
   /** The session executing this call, including when tools are shared with child agents. */
   sessionId?: string;
@@ -86,12 +83,6 @@ export type NestedToolEvent =
 
 // D020: Tool result
 export interface ToolResult {
-  /** Public bytes for consumers; `output` can be a short human-readable preview. */
-  publicPayload?: {
-    source: string | AsyncIterable<Uint8Array>;
-    mediaType: string;
-    sourceCompleteness?: "complete" | "partial";
-  };
   output: string;
   /** Finish successfully after the current tool batch, without sampling another response. */
   endTurn?: boolean;

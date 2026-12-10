@@ -33,7 +33,6 @@ export async function runToolCalls(
   sessionId?: string,
   runScope?: ToolRunScope,
   steeringSignal?: AbortSignal,
-  branchAccess?: ToolContext["branchAccess"],
 ): Promise<ToolCallBatchResult> {
   if (toolCalls.length === 0) {
     return { executions: [] };
@@ -42,7 +41,6 @@ export async function runToolCalls(
   const buildToolContext = (toolCall: ToolCallBlock, toolItemId: string): ToolContext => ({
     toolCallId: toolCall.id,
     sessionId,
-    branchAccess,
     signal: signal ?? new AbortController().signal,
     steeringSignal,
     abort: onToolAbort,
@@ -86,7 +84,6 @@ export async function runToolCalls(
           outputStore,
         });
         settled[index] = toToolCallExecution(toolCall, itemIds[index], result, stream);
-        branchAccess?.record(settled[index]!.toolResult);
       } finally {
         release();
       }

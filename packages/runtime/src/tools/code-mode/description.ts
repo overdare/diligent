@@ -17,8 +17,7 @@ const EXEC_DESCRIPTION = `Run JavaScript code to orchestrate/compose tool calls.
 - Step through one call per \`exec\` only when you cannot choose the next call before seeing the result, such as when exploring an unfamiliar UI, tree, or API.
 - \`code\` is evaluated as the body of an async function in a fresh, isolated JavaScript context, so top-level \`await\` works.
 - Nested tools are available on the global \`tools\` object, for example \`await tools.read({ file_path: "/abs/path" })\`. Tool names are exposed as JavaScript identifiers (characters outside [A-Za-z0-9_$] become \`_\`).
-- Nested tools take one JSON object and resolve to text (up to 8 MiB); failed calls reject. A successful tool search makes newly discovered eligible tools available in the next cell.
-- For retained results call \`const r = await tools.name.result(args)\` once or \`results.open(ref)\` to reuse a previous call. Use \`for await (const item of r.items("/array"))\` to calculate over JSON without sending it to the model, \`r.chunks()\` for bytes, or \`await r.saveAs("relative/path")\` to export. Direct \`read_result\` inspects a bounded page.
+- Nested tool methods take one JSON-serializable object argument and resolve to the tool's complete text output (only this \`exec\` result is truncated to \`max_output_tokens\`). A failed tool call rejects with an Error whose message is the tool output; use try/catch to handle it.
 - Tool outputs are text, usually formatted for reading. Call \`JSON.parse\` only on output a tool documents as JSON; otherwise process it as a string.
 - Nested tools run with the same approvals and permissions as direct tool calls. Independent calls may run concurrently with \`Promise.all\`; tools that are not parallel-safe still run one at a time.
 - Runs plain JavaScript only: no Node or Bun APIs, require, native import() in the script, direct file system, network, or console. Use \`tools\` for I/O.

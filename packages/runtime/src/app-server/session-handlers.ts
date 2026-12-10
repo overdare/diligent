@@ -3,7 +3,6 @@
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import { z } from "zod";
-import { sessionOutputStore } from "../infrastructure/session-results";
 import {
   DILIGENT_SERVER_NOTIFICATION_METHODS,
   type SessionSummary,
@@ -211,7 +210,6 @@ export async function handleThreadDelete(ctx: ThreadHandlersContext, threadId: s
     const paths = await ctx.resolvePaths(cwd);
     const result = await deleteSession(paths.sessions, threadId);
     if (!result) continue;
-    await sessionOutputStore(paths.sessions, ctx.toolOutputStore).results?.removeSession?.(threadId);
     deletedFromDisk = true;
     break;
   }

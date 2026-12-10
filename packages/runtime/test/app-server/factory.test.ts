@@ -13,6 +13,7 @@ import { getBuiltinAgentDefinitions } from "../../src/agent/agent-types";
 import { createAppServerConfig, filterToolsByMode } from "../../src/app-server/factory";
 import { createYoloPermissionEngine } from "../../src/approval";
 import type { RuntimeConfig } from "../../src/config/runtime";
+import { toolOutputStore } from "../../src/infrastructure";
 
 import { upsertMemory } from "../../src/memory/repository";
 import type { BundledToolProvider, BundledToolProviderContext } from "../../src/tools/bundled-provider";
@@ -186,7 +187,7 @@ describe("createAppServerConfig", () => {
     expect(Buffer.from(bytes!).toString("utf8")).toBe("main-image");
   });
 
-  it("preserves the host adapter for legacy output spills", async () => {
+  it("injects an optional tool output store while preserving the production default", async () => {
     const injectedStore: ToolOutputFileStore = { save: async () => "/tmp/injected-output.txt" };
     const request = {
       cwd: "/tmp/test",
@@ -197,15 +198,20 @@ describe("createAppServerConfig", () => {
       ask: async () => null,
     };
 
-    const expected = await injectedStore.save("legacy output");
+    const defaultAgent = await createAppServerConfig({
+      cwd: "/tmp/test",
+      runtimeConfig: makeRuntimeConfig(),
+    }).createAgent(request);
     const injectedAgent = await createAppServerConfig({
       cwd: "/tmp/test",
       runtimeConfig: makeRuntimeConfig(),
       toolOutputStore: injectedStore,
     }).createAgent(request);
 
-    const store = (injectedAgent as unknown as { toolOutputStore: ToolOutputFileStore }).toolOutputStore;
-    expect(await store.save("legacy output")).toBe(expected);
+    expect((defaultAgent as unknown as { toolOutputStore?: ToolOutputFileStore }).toolOutputStore).toBe(
+      toolOutputStore,
+    );
+    expect((injectedAgent as unknown as { toolOutputStore?: ToolOutputFileStore }).toolOutputStore).toBe(injectedStore);
   });
 
   it("only exposes models for connected providers", () => {

@@ -21,8 +21,7 @@ import { loadDiligentConfig } from "../config/loader";
 import { loadRuntimeConfig, type RuntimeConfig } from "../config/runtime";
 import { getGlobalConfigPath, saveGlobalModel } from "../config/writer";
 import { createGoalContextHook } from "../goals/tools";
-import { createLocalImageLoader, type DiligentPaths, ensureDiligentDir } from "../infrastructure";
-import { sessionOutputStore } from "../infrastructure/session-results";
+import { createLocalImageLoader, type DiligentPaths, ensureDiligentDir, toolOutputStore } from "../infrastructure";
 import { loadMemorySection } from "../memory";
 import { withToolInstructions } from "../prompt/tool-instructions";
 import { type ActiveSkills, loadActiveSkills, renderSkillsSection, type SkillMetadata } from "../skills";
@@ -128,7 +127,7 @@ async function appendMcpNeedsAuthNote(
 interface AgentAssemblyOptions {
   request: CreateAgentArgs;
   runtimeConfig: RuntimeConfig;
-  getPaths: (cwd?: string) => Promise<DiligentPaths>;
+  getPaths: () => Promise<DiligentPaths>;
   loadSkills: (cwd: string) => Promise<ActiveSkills>;
   bundledToolProviders?: BundledToolProvider[];
   pluginDiscovery: PluginDiscoveryMode;
@@ -167,8 +166,7 @@ async function buildRuntimeAgentTools(
     getUserId,
     userId,
   } = request;
-  const paths = await getPaths(cwd);
-  const outputStore = sessionOutputStore(paths.sessions, selectedOutputStore);
+  const paths = await getPaths();
   const model = resolveModel(modelRef);
   const sessionId = getSessionId?.();
   const generateText: TextGenerationFn = async (input, options = {}) => {
@@ -201,7 +199,6 @@ async function buildRuntimeAgentTools(
   const toolsResult = await buildDefaultTools({
     cwd,
     paths,
-    toolOutputStore: outputStore,
     collabDeps: {
       parentSystemPrompt,
       mode: mode ?? "default",
@@ -219,7 +216,7 @@ async function buildRuntimeAgentTools(
       userId,
       runObserved: request.runObserved,
       observeModelAttempt: request.observeModelAttempt,
-      toolOutputStore: outputStore,
+      toolOutputStore: selectedOutputStore,
       onChildEntryAppended,
       getUserId,
       agentLoopHookFactories: bundledToolProviders
@@ -296,13 +293,12 @@ async function buildRuntimeAgentTools(
     {
       codeMode,
       session: codeModeSession,
-      outputStore,
-      host: createRuntimeToolHost(approve, ask),
+      outputStore: selectedOutputStore ?? toolOutputStore,
     },
     model.provider,
     toolSearchPolicy,
   );
-  return { tools, registry: toolsResult.registry, codeModeSession, availableTools: filteredTools, outputStore };
+  return { tools, registry: toolsResult.registry, codeModeSession, availableTools: filteredTools };
 }
 
 async function createRuntimeAgent(args: AgentAssemblyOptions): Promise<RuntimeAgent> {
@@ -316,7 +312,7 @@ async function createRuntimeAgent(args: AgentAssemblyOptions): Promise<RuntimeAg
     await getPaths(),
     runtimeConfig.diligent.memory,
   );
-  const { tools, registry, codeModeSession, availableTools, outputStore } = await buildRuntimeAgentTools(
+  const { tools, registry, codeModeSession, availableTools } = await buildRuntimeAgentTools(
     args,
     systemPrompt,
     activeSkills,
@@ -361,7 +357,7 @@ async function createRuntimeAgent(args: AgentAssemblyOptions): Promise<RuntimeAg
       observeModelAttempt: request.observeModelAttempt,
       llmCompactionFn,
       localImageLoader: createLocalImageLoader(cwd),
-      toolOutputStore: outputStore,
+      toolOutputStore: args.toolOutputStore ?? toolOutputStore,
       compaction: {
         enabled: runtimeConfig.compaction.enabled,
         reservePercent: runtimeConfig.compaction.reservePercent,
@@ -435,8 +431,7 @@ export function createAppServerConfig(opts: CreateAppServerConfigOptions): Dilig
 
   // Lazily resolve paths from the startup cwd — idempotent, cached after first call
   let pathsPromise: ReturnType<typeof ensureDiligentDir> | undefined;
-  const getPaths = (requestCwd = cwd) => {
-    if (requestCwd !== cwd) return ensureDiligentDir(requestCwd);
+  const getPaths = () => {
     pathsPromise ??= ensureDiligentDir(cwd);
     return pathsPromise;
   };
@@ -471,7 +466,6 @@ export function createAppServerConfig(opts: CreateAppServerConfigOptions): Dilig
 
   const config: DiligentAppServerConfig = {
     cwd,
-    toolOutputStore,
     pluginDiscovery,
     terminalSpawner: opts.terminalSpawner,
     defaultEffort: initialEffort,

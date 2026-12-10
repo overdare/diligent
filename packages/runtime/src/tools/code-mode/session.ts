@@ -1,14 +1,11 @@
 // @summary Code mode session: owns exec cells (Bun Workers), the cross-exec store, the agent tool gate, and nested tool dispatch
 
-import { resolve } from "node:path";
 import { ToolGate } from "@diligent/core/agent";
-import type { ImageBlock } from "@diligent/core/message-contract";
+import type { AssistantMessage, ImageBlock, Message, ToolResultMessage } from "@diligent/core/message-contract";
 import type { ToolContext, ToolOutputFileStore, ToolRegistry } from "@diligent/core/tool-contract";
 import { executeTool } from "@diligent/core/tool-contract";
-import { RetainedResultSchema, SUPPORTED_IMAGE_MEDIA_TYPES, type SupportedImageMediaType } from "@diligent/protocol";
-import { type RuntimeToolHost, requestToolApprovalOutcome, resolveRejectedApproval } from "../capabilities";
+import { SUPPORTED_IMAGE_MEDIA_TYPES, type SupportedImageMediaType } from "@diligent/protocol";
 import { RAW_TEXT_READ } from "../read";
-import { resultSession } from "../read-result";
 import { DEFAULT_MAX_WAIT_TIME_MS, MIN_YIELD_TIME_MS } from "./description";
 import { type CodeModeHostMessage, type CodeModeWorkerMessage, codeModeWorkerMain } from "./worker";
 
@@ -39,9 +36,6 @@ export interface CodeModeDriver {
   /** Tools callable from the guest `tools` object, keyed by catalog name. */
   registry: ToolRegistry;
   outputStore?: ToolOutputFileStore;
-  host?: RuntimeToolHost;
-  canExport?: boolean;
-  canReadResult?: boolean;
 }
 
 /** One nested call, persisted in a later driving call's result metadata so history can rebuild nested items. */
@@ -127,7 +121,7 @@ class CodeModeCell {
     readonly id: string,
     code: string,
     tools: CodeModeToolBinding[],
-    private readonly cwd: string,
+    cwd: string,
     private readonly store: Map<string, string>,
     private readonly gate: ToolGate,
     private readonly initialRegistry: ToolRegistry,
@@ -339,94 +333,17 @@ class CodeModeCell {
     const itemId = `tool:${toolCallId}`;
     let release: () => void;
     try {
-      release = await this.gate.acquire(
-        call.reader ? call.reader.operation !== "export" : registry.get(call.name)?.supportParallel === true,
-        signal,
-      );
+      release = await this.gate.acquire(registry.get(call.name)?.supportParallel === true, signal);
     } catch {
       this.post({ type: "tool_result", id: call.id, ok: false, error: `${call.name} failed: aborted` });
       return;
     }
     const startedAt = Date.now();
-    if (call.reader) {
-      const exportCall = call.reader.operation === "export";
-      const input = { ref: call.reader.ref, path: call.reader.path };
-      const toolName = "result_export";
-      if (exportCall) ctx.emitNestedToolEvent?.({ type: "tool_start", itemId, toolCallId, toolName, input });
-      const reportExport = (output: string, isError: boolean) => {
-        ctx.emitNestedToolEvent?.({ type: "tool_end", itemId, toolCallId, toolName, output, isError });
-        this.nestedCalls.push({
-          toolCallId,
-          parentToolCallId: ctx.toolCallId,
-          toolName,
-          input,
-          output,
-          isError,
-          startedAt,
-          durationMs: Date.now() - startedAt,
-        });
-      };
-      try {
-        const { operation, ref, pointer, cursor, path } = call.reader;
-        const store = dispatcher.outputStore?.results;
-        if (!store || !dispatcher.canReadResult || !this.isCurrent("read_result"))
-          throw new Error("result_unavailable");
-        const sessionId = resultSession(ctx, ref);
-        let response: unknown;
-        if (operation === "export") {
-          if (!path || !dispatcher.canExport || !(this.isCurrent("write") || this.isCurrent("apply_patch")))
-            throw new Error("export_failed: write unavailable");
-          const target = resolve(this.cwd, path);
-          const approval = await requestToolApprovalOutcome(
-            dispatcher.host,
-            {
-              permission: "write",
-              toolName: "write",
-              description: `Export retained result to ${target}`,
-              details: { file_path: target },
-            },
-            { signal },
-          );
-          if (approval.decision === "reject") throw new Error(resolveRejectedApproval(approval, ctx).output);
-          await store.exportTo(sessionId, ref, this.cwd, path, signal);
-          response = { path };
-          reportExport(`Saved result to ${path}`, false);
-        } else {
-          response = await store.page(
-            sessionId,
-            ref,
-            { pointer, cursor, items: operation === "items", byteMode: operation === "chunks" },
-            signal,
-          );
-        }
-        this.post({ type: "tool_result", id: call.id, ok: true, value: JSON.stringify(response) });
-      } catch (error) {
-        if (exportCall) reportExport(error instanceof Error ? error.message : String(error), true);
-        this.post({
-          type: "tool_result",
-          id: call.id,
-          ok: false,
-          error: error instanceof Error ? error.message : String(error),
-        });
-      } finally {
-        release();
-      }
-      return;
-    }
     try {
       if (!this.isCurrent(call.name) || registry.get(call.name) !== this.initialRegistry.get(call.name)) {
         let error = `Unknown tool "${call.name}"`;
         if (this.initialRegistry.has(call.name)) error = `Tool ${call.name} is no longer available in this cell`;
-        this.post({
-          type: "tool_result",
-          id: call.id,
-          ok: false,
-          error,
-        });
-        return;
-      }
-      if (call.returnReader && !dispatcher.canReadResult) {
-        this.post({ type: "tool_result", id: call.id, ok: false, error: "read_result unavailable" });
+        this.post({ type: "tool_result", id: call.id, ok: false, error });
         return;
       }
       ctx.emitNestedToolEvent?.({ type: "tool_start", itemId, toolCallId, toolName: call.name, input: call.input });
@@ -436,7 +353,6 @@ class CodeModeCell {
         {
           toolCallId,
           sessionId: ctx.sessionId,
-          branchAccess: ctx.branchAccess,
           signal,
           ...(call.moduleSource && call.name === "read" ? { [RAW_TEXT_READ]: MAX_GUEST_TOOL_OUTPUT_BYTES } : {}),
           // Rejected approvals end the whole turn, exactly as for a direct call.
@@ -449,14 +365,9 @@ class CodeModeCell {
         {
           outputStore: call.moduleSource ? undefined : dispatcher.outputStore,
           maxOutputBytes: MAX_GUEST_TOOL_OUTPUT_BYTES,
-          returnReader: call.returnReader,
-          historyLimit: call.moduleSource ? undefined : MAX_PERSISTED_NESTED_OUTPUT_CHARS,
         },
       );
       let guestOutput = result.output;
-      if (call.returnReader && !result.metadata?.error) {
-        guestOutput = RetainedResultSchema.parse(result.metadata?.retainedResult).ref;
-      }
       if (call.moduleSource) {
         // Only the worker needs the source. Do not persist/spill it or forward tool-specific
         // metadata, render blocks, or images that could also contain a copy.
@@ -521,9 +432,6 @@ async function capNestedOutputForHistory(
   outputStore: ToolOutputFileStore | undefined,
 ): Promise<{ output: string; fullOutputPath?: string }> {
   if (output.length <= MAX_PERSISTED_NESTED_OUTPUT_CHARS) return { output };
-  const retained = RetainedResultSchema.safeParse(metadata?.retainedResult);
-  if (retained.success)
-    return { output: `${output.slice(0, 4096)}\n…[result ${retained.data.ref}; inspect with read_result]` };
   let fullOutputPath = typeof metadata?.fullOutputPath === "string" ? metadata.fullOutputPath : undefined;
   if (!fullOutputPath) {
     try {
@@ -568,9 +476,34 @@ export class CodeModeSession {
   readonly gate = new ToolGate();
   private readonly cells = new Map<string, CodeModeCell>();
   private catalog?: ToolRegistry;
+  readonly discoveredTools = new Set<string>();
+
   refreshCatalog(catalog: ToolRegistry): void {
     this.catalog = catalog;
   }
+
+  observeSearch(result: Pick<ToolResultMessage, "toolName" | "loadedTools" | "isError">): void {
+    if (result.toolName !== "tool_search" || result.isError) return;
+    for (const tool of result.loadedTools ?? []) this.discoveredTools.add(tool.name);
+  }
+
+  observeAssistant(message: AssistantMessage): void {
+    if (message.providerState?.provider !== "anthropic") return;
+    for (const { block } of message.providerState.toolSearchBlocks) {
+      if (block.type === "tool_search_tool_result" && block.content.type === "tool_search_tool_search_result") {
+        for (const ref of block.content.tool_references) this.discoveredTools.add(ref.tool_name);
+      }
+    }
+  }
+
+  restoreToolHistory(messages: Iterable<Message>): void {
+    this.discoveredTools.clear();
+    for (const message of messages) {
+      if (message.role === "assistant") this.observeAssistant(message);
+      if (message.role === "tool_result") this.observeSearch(message);
+    }
+  }
+
   private readonly store = new Map<string, string>();
   private readonly minYieldTimeMs: number;
   private readonly maxWaitTimeMs: number;

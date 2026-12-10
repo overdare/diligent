@@ -4,7 +4,6 @@ import { open, readdir, realpath } from "node:fs/promises";
 import { basename, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import type { FileReadResponse } from "@diligent/protocol";
 import { parseFileLink } from "../client/file-link";
-import { resolvePaths } from "../infrastructure/diligent-dir";
 import { findSessionPath } from "../session/history";
 import { isSafeSessionId } from "../session/types";
 import type { ThreadHandlersContext } from "./thread-handlers";
@@ -66,14 +65,6 @@ export async function readFilePreview(cwd: string, requestedPath: string): Promi
 
   try {
     const canonicalPath = await realpath(candidate);
-    const storage = resolve(resolvePaths(project).sessions, "results");
-    const fromStorage = relative(storage, canonicalPath);
-    if (
-      fromStorage === "" ||
-      (!fromStorage.startsWith(`..${sep}`) && fromStorage !== ".." && !isAbsolute(fromStorage))
-    ) {
-      throw new Error("Retained result storage is not a project file preview.");
-    }
     assertInsideProject(project, canonicalPath);
     const base = { path: canonicalPath, name: basename(canonicalPath) };
     // Read directories directly: opening a directory as a file is not portable to Windows.

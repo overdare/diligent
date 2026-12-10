@@ -6,7 +6,6 @@ import type { NativeCompactFn } from "../llm/provider/native-compaction";
 import type { StreamTurnScope } from "../llm/turn-scope";
 import type { Model, StreamFunction, SystemSection, ThinkingEffort } from "../llm/types";
 import { ProviderError, ProviderErrorType } from "../llm/types";
-import { BranchToolAccess } from "../tool/branch-access";
 import type { ToolOutputFileStore } from "../tool/executor";
 import type { Tool, ToolRunScope } from "../tool/types";
 import type { AssistantMessage, Message, ToolCallBlock } from "../types";
@@ -40,7 +39,6 @@ export interface LoopRuntime {
   compactionSummary?: Record<string, unknown>;
   loopHooks: AgentLoopHookDispatcher;
   toolOutputStore?: ToolOutputFileStore;
-  branchAccess?: BranchToolAccess;
   hooks: {
     drainSteeringMessages: () => QueuedSteeringMessage[];
     steeringSignal: () => AbortSignal;
@@ -89,7 +87,6 @@ export async function runAgentLoop(
     compactionSummary: runtime.compactionSummary,
   };
   const conversation = [...history];
-  const branchAccess = runtime.branchAccess ?? new BranchToolAccess(history);
   const doomLoopTracker = new DoomLoopDetector();
   const registry = new Map(config.tools.map((tool) => [tool.name, tool]));
   const providerStream = streamFunction;
@@ -190,7 +187,6 @@ export async function runAgentLoop(
         throw new Error("Assistant message was not produced");
       }
       conversation.push(assistantMessage);
-      branchAccess.record(assistantMessage);
 
       stream.emit({ type: "usage", usage: assistantMessage.usage });
 
@@ -216,7 +212,6 @@ export async function runAgentLoop(
         runtime.sessionId,
         run.scope,
         hooks.steeringSignal(),
-        branchAccess,
       ).finally(() => {
         if (!pausedNativeSearch) hooks.endToolBatch?.();
       });

@@ -23,12 +23,6 @@ export interface ToolContext {
 
 export interface ToolResult {
   output: string;
-  /** Public original for retained-result readers; do not place private transport data here. */
-  publicPayload?: {
-    source: string | AsyncIterable<Uint8Array>;
-    mediaType: string;
-    sourceCompleteness?: "complete" | "partial";
-  };
   render?: ToolRenderPayload;
   metadata?: Record<string, unknown>;
 }
