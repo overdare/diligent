@@ -623,6 +623,19 @@ export const ThreadUnsubscribeResponseSchema = z.object({
 });
 export type ThreadUnsubscribeResponse = z.infer<typeof ThreadUnsubscribeResponseSchema>;
 
+export const ResultReadParamsSchema = z.object({
+  threadId: z.string().min(1),
+  ref: z.string().min(1),
+  pointer: z.string().optional(),
+  cursor: z.string().optional(),
+  byteMode: z.boolean().optional(),
+});
+export const ResultReadResponseSchema = z.object({
+  value: z.unknown(),
+  complete: z.boolean(),
+  cursor: z.string().optional(),
+});
+
 // --- file/read ---
 export const FileReadParamsSchema = z.object({
   threadId: z.string().optional(),
@@ -770,6 +783,7 @@ export const DiligentClientRequestSchema = z.discriminatedUnion("method", [
   }),
   z.object({ method: z.literal(DILIGENT_CLIENT_REQUEST_METHODS.IMAGE_UPLOAD), params: ImageUploadParamsSchema }),
   z.object({ method: z.literal(DILIGENT_CLIENT_REQUEST_METHODS.FILE_READ), params: FileReadParamsSchema }),
+  z.object({ method: z.literal(DILIGENT_CLIENT_REQUEST_METHODS.RESULT_READ), params: ResultReadParamsSchema }),
   z.object({ method: z.literal(DILIGENT_CLIENT_REQUEST_METHODS.MCP_LIST), params: McpListParamsSchema }),
   z.object({ method: z.literal(DILIGENT_CLIENT_REQUEST_METHODS.MCP_LOGIN_START), params: McpLoginStartParamsSchema }),
   z.object({ method: z.literal(DILIGENT_CLIENT_REQUEST_METHODS.MCP_LOGOUT), params: McpLogoutParamsSchema }),
@@ -850,6 +864,7 @@ export const DiligentClientResponseSchema = z.discriminatedUnion("method", [
   }),
   z.object({ method: z.literal(DILIGENT_CLIENT_REQUEST_METHODS.IMAGE_UPLOAD), result: ImageUploadResponseSchema }),
   z.object({ method: z.literal(DILIGENT_CLIENT_REQUEST_METHODS.FILE_READ), result: FileReadResponseSchema }),
+  z.object({ method: z.literal(DILIGENT_CLIENT_REQUEST_METHODS.RESULT_READ), result: ResultReadResponseSchema }),
   z.object({ method: z.literal(DILIGENT_CLIENT_REQUEST_METHODS.MCP_LIST), result: McpListResponseSchema }),
   z.object({ method: z.literal(DILIGENT_CLIENT_REQUEST_METHODS.MCP_LOGIN_START), result: McpLoginStartResponseSchema }),
   z.object({ method: z.literal(DILIGENT_CLIENT_REQUEST_METHODS.MCP_LOGOUT), result: McpLogoutResponseSchema }),

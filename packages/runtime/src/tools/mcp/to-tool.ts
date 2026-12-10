@@ -80,6 +80,9 @@ export function mapMcpCallResult(
   }
   return {
     output,
+    ...(result.structuredJson !== undefined && {
+      publicPayload: { source: result.structuredJson, mediaType: "application/json" },
+    }),
     ...(outputImages.length > 0 ? { outputImages } : {}),
     ...(outputLimit ? { maxOutputBytes: outputLimit.maxBytes } : {}),
     metadata: {

@@ -1,6 +1,7 @@
 // @summary Session manager orchestrating agent loop, persistence, compaction, and steering
 
 import type { Message } from "@diligent/core/message-contract";
+import { BranchToolAccess } from "@diligent/core/tool-contract";
 import { createLogger, type Logger } from "@diligent/logging";
 import type { PendingSteer, ThinkingEffort } from "@diligent/protocol";
 import type { Mode } from "../agent/mode";
@@ -161,6 +162,17 @@ export class SessionManager {
   /** Scan session entries for spawn_agent tool results to restore collab thread IDs on resume. */
   getHistoricalCollabAgents(): HistoricalCollabAgent[] {
     return this.collabHandler.getHistoricalCollabAgents();
+  }
+
+  private resultAccessCache?: { leafId: string | null | undefined; refs: ReadonlySet<string> };
+  hasResultRef(ref: string): boolean {
+    const { leafId } = this.state.getVisibleState();
+    if (!this.resultAccessCache || this.resultAccessCache.leafId !== leafId) {
+      const access = new BranchToolAccess();
+      for (const entry of this.getTranscript()) if (entry.type === "message") access.record(entry.message);
+      this.resultAccessCache = { leafId, refs: access.resultRefs };
+    }
+    return this.resultAccessCache.refs.has(ref);
   }
 
   /** Get the current message context for display (e.g., after resume) */

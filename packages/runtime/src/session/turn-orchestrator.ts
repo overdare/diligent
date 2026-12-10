@@ -21,7 +21,7 @@ import { readContextPresentation } from "../agent/context-presentation";
 import type { AgentEvent } from "../agent-event";
 import { calculateUsageCost } from "../cost";
 import { createToolStartRenderPayload } from "../tools/render-strategies";
-import { buildSessionContext } from "./context-builder";
+import { buildSessionContext, type SessionContext } from "./context-builder";
 import { getSessionExecutionContext } from "./execution-context";
 import type { SessionPersistence } from "./persistence";
 import type { SessionCache } from "./session-cache";
@@ -206,7 +206,7 @@ export class TurnOrchestrator {
 
     const agentResult = this.resolveAgent();
     const agent = agentResult instanceof Promise ? await agentResult : agentResult;
-    agent.restoreCompactionState(context.providerMessages, context.compactionSummary);
+    this.restoreBranch(agent, context);
     // Manual compaction itself is not gated by `enabled` (it is an explicit request), but the
     // flag must survive this overwrite so automatic compaction stays disabled afterwards.
     agent.setCompactionConfig({
@@ -360,11 +360,18 @@ export class TurnOrchestrator {
     }
 
     if (agent !== this._initializedAgent) {
-      agent.restoreCompactionState(context.providerMessages, context.compactionSummary);
+      this.restoreBranch(agent, context);
       this._initializedAgent = agent;
     }
 
     return { agent, turnStager };
+  }
+
+  private restoreBranch(agent: Agent, context: SessionContext): void {
+    const history = buildSessionContext(this.ctx.state.getCommittedEntries(), this.ctx.state.getCommittedLeafId(), {
+      includeCompactionSummary: false,
+    }).providerMessages;
+    agent.restoreCompactionState(context.providerMessages, context.compactionSummary, history);
   }
 
   private subscribeRunEvents(

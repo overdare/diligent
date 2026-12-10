@@ -85,6 +85,9 @@ export interface BuildDefaultToolsOptions {
   mcpPrompts?: boolean;
 }
 
+import { sessionResults } from "../infrastructure/session-results";
+import { createReadResultTool } from "./read-result";
+
 function createProviderEditTools(
   provider: ProviderName | undefined,
   cwd: string,
@@ -173,6 +176,7 @@ export async function buildDefaultTools(options: BuildDefaultToolsOptions): Prom
     }
 
     if (paths) {
+      builtinTools.push(createReadResultTool(sessionResults(paths.sessions)));
       builtinTools.push(createSearchMemoryTool(paths.memory));
       builtinTools.push(createUpdateMemoryTool(paths.memory));
     }

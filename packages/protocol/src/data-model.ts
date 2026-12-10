@@ -181,6 +181,22 @@ export const AssistantMessageSchema = z.object({
 });
 export type AssistantMessage = z.infer<typeof AssistantMessageSchema>;
 
+export const RetainedResultSchema = z.object({
+  ref: z.string(),
+  byteLength: z.number().int().nonnegative(),
+  mediaType: z.string(),
+  sourceCompleteness: z.enum(["complete", "partial"]),
+  preview: z
+    .discriminatedUnion("kind", [
+      z.object({ kind: z.literal("prefix"), byteLength: z.number().int().nonnegative() }),
+      z.object({ kind: z.literal("description") }),
+    ])
+    .optional(),
+});
+export type RetainedResult = z.infer<typeof RetainedResultSchema>;
+
+const ToolMetadataSchema = z.object({ retainedResult: RetainedResultSchema.optional() }).catchall(z.unknown());
+
 export const ToolResultMessageSchema = z.object({
   role: z.literal("tool_result"),
   toolCallId: z.string(),
@@ -191,7 +207,7 @@ export const ToolResultMessageSchema = z.object({
   isError: z.boolean(),
   timestamp: z.number().int(),
   render: ToolRenderPayloadSchema.optional(),
-  metadata: z.record(z.string(), z.unknown()).optional(),
+  metadata: ToolMetadataSchema.optional(),
 });
 export type ToolResultMessage = z.infer<typeof ToolResultMessageSchema>;
 
@@ -369,7 +385,7 @@ export const AgentEventSchema = z.union([
     outputImages: z.array(ImageBlockSchema).optional(),
     isError: z.boolean(),
     render: ToolRenderPayloadSchema.optional(),
-    metadata: z.record(z.string(), z.unknown()).optional(),
+    metadata: ToolMetadataSchema.optional(),
     timestamp: z.number().int().optional(),
     durationMs: z.number().int().nonnegative().optional(),
     childThreadId: z.string().optional(),
@@ -499,7 +515,7 @@ export const ThreadItemSchema = z.union([
     outputImages: z.array(ImageBlockSchema).optional(),
     isError: z.boolean().optional(),
     render: ToolRenderPayloadSchema.optional(),
-    metadata: z.record(z.string(), z.unknown()).optional(),
+    metadata: ToolMetadataSchema.optional(),
     /** Set for calls executed inside another tool call (code mode `exec`). */
     parentToolCallId: z.string().optional(),
   }),

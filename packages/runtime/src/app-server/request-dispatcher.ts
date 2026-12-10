@@ -11,6 +11,7 @@ import type {
 import type { AuthStoreOptions } from "../auth/auth-store";
 import type { ProviderAuthPresenter } from "../auth/provider-auth-presenter";
 import type { DiligentConfig } from "../config/schema";
+import { sessionResults } from "../infrastructure/session-results";
 import type { ModelInfo } from "../protocol/index";
 import {
   DILIGENT_CLIENT_REQUEST_METHODS,
@@ -168,6 +169,7 @@ export function applySessionDefaults(
   }
 
   const threadScoped: string[] = [
+    DILIGENT_CLIENT_REQUEST_METHODS.RESULT_READ,
     DILIGENT_CLIENT_REQUEST_METHODS.FILE_READ,
     DILIGENT_CLIENT_REQUEST_METHODS.TURN_START,
     DILIGENT_CLIENT_REQUEST_METHODS.TURN_INTERRUPT,
@@ -530,6 +532,20 @@ export async function dispatchClientRequest(
         server: request.params.server,
         getMcpServers: ctx.threadHandlersCtx.getMcpServers,
       });
+
+    case DILIGENT_CLIENT_REQUEST_METHODS.RESULT_READ: {
+      const { threadId, ref, ...options } = request.params;
+      const connection = ctx.getConnection(connectionId);
+      if (!connection || (connection.currentThreadId !== threadId && !connection.subscriptions.has(threadId))) {
+        throw new Error("result_unavailable: select or subscribe to the result's thread");
+      }
+      const runtime = await ctx.resolveThreadRuntime(threadId);
+      if (!(runtime.isRunning && runtime.agent?.hasRetainedResult(ref)) && !runtime.manager.hasResultRef(ref)) {
+        throw new Error("result_unavailable: not on this session branch");
+      }
+      const paths = await ctx.threadHandlersCtx.resolvePaths(runtime.cwd);
+      return sessionResults(paths.sessions).page(threadId, ref, options, new AbortController().signal);
+    }
 
     case DILIGENT_CLIENT_REQUEST_METHODS.FILE_READ: {
       const cwd = await resolveFilePreviewCwd(
