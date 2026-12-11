@@ -5,7 +5,7 @@ import type { AssistantMessage, ImageBlock, Message, ToolResultMessage } from "@
 import type { ToolContext, ToolOutputFileStore, ToolRegistry } from "@diligent/core/tool-contract";
 import { executeTool } from "@diligent/core/tool-contract";
 import { SUPPORTED_IMAGE_MEDIA_TYPES, type SupportedImageMediaType } from "@diligent/protocol";
-import { RAW_TEXT_READ } from "../read";
+import { FILE_PAGE_READ, RAW_TEXT_READ } from "../read";
 import { DEFAULT_MAX_WAIT_TIME_MS, MIN_YIELD_TIME_MS } from "./description";
 import { type CodeModeHostMessage, type CodeModeWorkerMessage, codeModeWorkerMain } from "./worker";
 
@@ -382,6 +382,8 @@ class CodeModeCell {
           guestOutput = error;
           result = { output: "Module read failed", metadata: { error: true } };
         }
+      } else if (call.name === "read" && FILE_PAGE_READ in result) {
+        result = { output: `Read file page (${Buffer.byteLength(guestOutput)} bytes)` };
       }
       const isError = !!result.metadata?.error;
       if (!isError && result.outputImages) this.forwardNestedImages(result.outputImages, call.name, toolCallId);

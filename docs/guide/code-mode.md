@@ -83,6 +83,26 @@ Give explicit paths, including the filename. Relative paths use forward slashes:
 
 Every file in the graph must be readable through the session's registered `read` tool and fit the 8 MiB nested result limit. Successful module reads report the path and byte count in tool events and history, not the source. A disabled or denied read, incomplete source, or module error fails the import; it never falls back to host filesystem access.
 
+### Page through saved output
+
+If a tool result was truncated and reports `Full output at: <path>`, use that absolute path with `read`. The original tool is not called again. Ordinary reads still return numbered lines; `page` returns a JSON envelope instead.
+
+- `page: { format: "text" }` returns a UTF-8 string without breaking a character. This also works for one long line or for reading the exact spelling of a JSON number.
+- `page: { format: "json", pointer: "/samples" }` selects a JSON value. Scalars fit inline or return a bounded preview. Arrays and objects return `{kind, children}` with each child's pointer and either its value or a preview and byte length. Use a narrower pointer or text mode when a single child is too large.
+- Continue with the **same file, format, and pointer** and the returned `cursor` until `complete` is true. Cursors expire when the file changes or the runtime restarts. Start again if the file still exists. Paging does not extend the lifetime of a temporary file or recover data omitted by the producer.
+
+Inside `exec`, the script receives the requested page, while nested history and live tool events record the path, page arguments and byte count, not another copy of the page. For example, to count records:
+
+```js
+let cursor, count = 0;
+do {
+  const page = JSON.parse(await tools.read({ file_path: path, page: { format: "json", pointer: "/samples", cursor } }));
+  count += page.value.children.length;
+  cursor = page.cursor;
+} while (cursor);
+return count;
+```
+
 ## Output limits
 
 | Output | Limit |
