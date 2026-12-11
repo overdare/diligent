@@ -1,11 +1,22 @@
-// @summary CLI entrypoint for complete or task-filtered core and runtime eval runs
+// @summary CLI entrypoint for core and runtime eval runs, catalog-wide capability matrices, and unattended ChatGPT login
 
 import { appendFile } from "node:fs/promises";
 import { join } from "node:path";
+import { listModels } from "@diligent/core/model-registry";
+import { ProviderError, ProviderErrorType } from "@diligent/core/provider-contract";
+import {
+  type CapabilityCell,
+  createCapabilityCostPolicy,
+  MODEL_CAPABILITIES,
+  type ModelCapability,
+  renderCapabilityMatrixMarkdown,
+} from "./capabilities";
 import { parseCliOptions } from "./cli-options";
 import {
   configureProfileProviderManager,
   createProfileStream,
+  missingApiKey,
+  resolveCapabilityProfiles,
   resolveProfileModel,
   resolveSelectedProfiles,
   validateCredentials,
@@ -14,15 +25,17 @@ import {
   type ChatGPTEvalAuth,
   createLocalChatGPTEvalAuth,
   getChatGPTRedactionSecrets,
+  loginChatGPTEvalAuth,
 } from "./providers/chatgpt-oauth";
 import { redactEvalText, writeEvalReport } from "./reporters/json";
-import { runRuntimeEvalSuite } from "./runner/runtime-suite";
+import { installProviderHttpObserver } from "./runner/provider-http-observer";
+import { type CapabilityUnavailable, runRuntimeEvalSuite } from "./runner/runtime-suite";
 import { createGithubRootSeed, createRandomRootSeed } from "./runner/seed";
 import { runEvalSuite } from "./runner/suite";
-import type { RuntimeEvalExecutionResult, RuntimeEvalSuiteReport } from "./runtime-task";
+import type { AnyRuntimeEvalTask, RuntimeEvalExecutionResult, RuntimeEvalSuiteReport } from "./runtime-task";
 import type { AnyEvalTask, EvalExecutionResult, EvalProfile, EvalSuiteReport } from "./task";
 import { CORE_EVAL_TASKS } from "./tasks/core";
-import { RUNTIME_EVAL_TASKS } from "./tasks/runtime";
+import { RUNTIME_CAPABILITY_TASKS, RUNTIME_EVAL_TASKS, RUNTIME_PROBE_TASKS } from "./tasks/runtime";
 
 const SUITE_VERSION = "core-v0";
 
@@ -38,19 +51,17 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
       printHelp();
       return 0;
     }
-
-    const profiles = resolveSelectedProfiles(options);
-    const tasks = options.suite === "core" ? selectCoreTasks(options.task) : selectRuntimeTasks(options.task);
-    validateCredentials(profiles);
-    let chatgptAuth: ChatGPTEvalAuth | undefined;
-    if (profiles.some((profile) => profile.provider === "chatgpt")) {
-      chatgptAuth = await createLocalChatGPTEvalAuth(process.cwd(), {
-        onStatus: (status) => console.log(`[eval] chatgpt oauth ${status}`),
-        onCredentials: (tokens) => {
-          secrets.push(...getChatGPTRedactionSecrets(tokens));
-        },
+    if (options.command === "chatgpt-login") {
+      await loginChatGPTEvalAuth(process.cwd(), {
+        authFile: options.chatgptAuthFile,
+        onUrl: (url) => console.log(`[eval] chatgpt oauth sign-in URL (callback on localhost:1455): ${url}`),
       });
+      console.log("[eval] chatgpt oauth credentials_saved");
+      return 0;
     }
+    // SDK clients may keep the fetch they see at construction, so observe HTTP before any client exists.
+    installProviderHttpObserver();
+
     const metadata = resolveRunMetadata();
     let rootSeed = options.seed;
     if (rootSeed === undefined) {
@@ -60,8 +71,46 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
         rootSeed = createRandomRootSeed();
       }
     }
+    const suite = options.command;
+    const catalog = options.models === "catalog";
+    const profiles = catalog ? resolveCapabilityProfiles(options) : resolveSelectedProfiles(options);
+    let tasks: AnyEvalTask[] | AnyRuntimeEvalTask[];
+    if (suite === "core") {
+      tasks = selectCoreTasks(options.task);
+    } else if (catalog) {
+      tasks = selectCapabilityTasks(options.capability);
+    } else {
+      tasks = selectRuntimeTasks(options.task);
+    }
+    // A catalog run records missing credentials as not-run cells instead of refusing to start.
+    if (!catalog) validateCredentials(profiles);
+    let chatgptAuth: ChatGPTEvalAuth | undefined;
+    let chatgptUnavailable: CapabilityUnavailable | undefined;
+    if (profiles.some((profile) => profile.provider === "chatgpt")) {
+      try {
+        chatgptAuth = await createLocalChatGPTEvalAuth(process.cwd(), {
+          interactive: !options.nonInteractive,
+          authFile: options.chatgptAuthFile,
+          onStatus: (status) => console.log(`[eval] chatgpt oauth ${status}`),
+          onCredentials: (tokens) => {
+            secrets.push(...getChatGPTRedactionSecrets(tokens));
+          },
+        });
+      } catch (error) {
+        if (!catalog) throw error;
+        let code = "chatgpt_auth.setup_failed";
+        if (error instanceof ProviderError && error.errorType === ProviderErrorType.Auth) {
+          code = `provider_auth.${error.reason ?? "rejected"}`;
+        }
+        chatgptUnavailable = {
+          code,
+          reason: redactEvalText(error instanceof Error ? error.message : String(error), secrets),
+        };
+        console.error(`[eval] chatgpt oauth unavailable: ${chatgptUnavailable.reason}`);
+      }
+    }
 
-    console.log(`[eval] ${options.suite} suite: ${tasks.length} task(s) x ${profiles.length} profile(s)`);
+    console.log(`[eval] ${suite} suite: ${tasks.length} task(s) x ${profiles.length} profile(s)`);
     const shared = {
       profiles,
       rootSeed,
@@ -72,7 +121,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
       },
     };
     let report: EvalSuiteReport | RuntimeEvalSuiteReport;
-    if (options.suite === "core") {
+    if (suite === "core") {
       report = await runEvalSuite({
         ...shared,
         tasks: tasks as AnyEvalTask[],
@@ -82,16 +131,37 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     } else {
       report = await runRuntimeEvalSuite({
         ...shared,
-        tasks: tasks as typeof RUNTIME_EVAL_TASKS,
-        configureProviderManager: (profile, manager) => configureProfileProviderManager(profile, manager, chatgptAuth),
+        tasks: tasks as AnyRuntimeEvalTask[],
+        // Register API keys as the product does, so native compaction runs the provider endpoint.
+        configureProviderManager: (profile, manager) =>
+          configureProfileProviderManager(profile, manager, chatgptAuth, { apiKeyEnv: process.env }),
         onExecutionEnd: (result) => printRuntimeExecutionResult(result, secrets),
+        ...(catalog && {
+          matrix: {
+            unavailable: (profile: EvalProfile) => {
+              if (profile.provider === "chatgpt") return chatgptUnavailable;
+              const missing = missingApiKey(profile.provider);
+              return missing ? { code: "credentials_missing", reason: `${missing} is not set.` } : undefined;
+            },
+            // An explicit --model selection is an intentional spend, so it runs every supported cell.
+            ...(!options.model && { costPolicy: createCapabilityCostPolicy(listModels()) }),
+            onCell: (cell: CapabilityCell) => printCapabilityCell(cell, secrets),
+          },
+        }),
       });
     }
 
-    const reportPath = options.reportPath ?? defaultReportPath(options.suite);
+    const reportPath = options.reportPath ?? defaultReportPath(suite);
     await writeEvalReport(reportPath, report, { secrets });
     console.log(`[eval] report ${reportPath}`);
     await writeGithubSummary(report, reportPath);
+    if ("matrix" in report && report.matrix) {
+      const markdown = redactEvalText(renderCapabilityMatrixMarkdown(report, report.matrix), secrets);
+      const markdownPath = `${reportPath.replace(/\.json$/, "")}.md`;
+      await Bun.write(markdownPath, markdown);
+      console.log(`[eval] matrix ${markdownPath}`);
+      if (process.env.GITHUB_STEP_SUMMARY) await appendFile(process.env.GITHUB_STEP_SUMMARY, markdown, "utf8");
+    }
     return report.passed ? 0 : 1;
   } catch (error) {
     const message = redactEvalText(error instanceof Error ? error.message : String(error), secrets);
@@ -107,11 +177,16 @@ export function selectCoreTasks(taskId?: string): AnyEvalTask[] {
   return [task];
 }
 
-export function selectRuntimeTasks(taskId?: string) {
+/** The default run uses `RUNTIME_EVAL_TASKS`; `--task` may also name a capability probe outside it. */
+export function selectRuntimeTasks(taskId?: string): AnyRuntimeEvalTask[] {
   if (!taskId) return [...RUNTIME_EVAL_TASKS];
-  const task = RUNTIME_EVAL_TASKS.find((candidate) => candidate.id === taskId);
+  const task = [...RUNTIME_EVAL_TASKS, ...RUNTIME_PROBE_TASKS].find((candidate) => candidate.id === taskId);
   if (!task) throw new Error(`Unknown runtime eval task "${taskId}".`);
   return [task];
+}
+
+export function selectCapabilityTasks(capability?: ModelCapability): AnyRuntimeEvalTask[] {
+  return RUNTIME_CAPABILITY_TASKS.filter((task) => !capability || task.capability === capability);
 }
 
 function resolveRunMetadata() {
@@ -136,6 +211,18 @@ function localCommitSha(): string {
 export function defaultReportPath(suite: "core" | "runtime", now = new Date()): string {
   const timestamp = now.toISOString().replaceAll(":", "-");
   return join("artifacts", "evals", `${suite}-${timestamp}.json`);
+}
+
+function printCapabilityCell(cell: CapabilityCell, secrets: readonly string[]): void {
+  const identity = `${cell.capability} / ${cell.provider} / ${cell.model}`;
+  if (cell.status === "pass") {
+    console.log(`[eval] ${cell.degraded ? "degraded" : "pass"} ${identity} (${cell.elapsedMs}ms)`);
+    return;
+  }
+  const detail = redactEvalText(`${cell.code ? `${cell.code}: ` : ""}${cell.reason ?? ""}`, secrets);
+  const line = `[eval] ${cell.status.replace("_", " ")} ${identity}: ${detail}`;
+  if (cell.status === "unsupported" || cell.status === "skipped") console.log(line);
+  else console.error(line);
 }
 
 function printExecutionResult(result: EvalExecutionResult<unknown>, secrets: readonly string[]): void {
@@ -193,7 +280,19 @@ function printHelp(): void {
   bun run eval runtime [--provider openai|anthropic|gemini|chatgpt] [--task <id>]
                          [--model <model-id>] [--seed <seed>] [--report <path>]
 
-Omitting --task runs every task in the selected suite. Omitting --provider runs the OpenAI and Anthropic defaults.`);
+  bun run eval runtime --models catalog [--provider openai|anthropic|gemini|chatgpt]
+                         [--capability ${MODEL_CAPABILITIES.join("|")}]
+                         [--model <model-id>] [--seed <seed>] [--report <path>]
+
+  bun run eval chatgpt-login [--chatgpt-auth-file <path>]
+
+ChatGPT options for every suite:
+  --non-interactive           Never open a browser; missing or rejected OAuth fails the run.
+  --chatgpt-auth-file <path>  Use a dedicated file-backed OAuth store instead of the Diligent auth store.
+
+Omitting --task runs every task in the selected suite. Omitting --provider runs the OpenAI and Anthropic defaults.
+--models catalog runs the capability-tagged runtime tasks on every catalog model of the selected providers
+(OpenAI, Anthropic, and Gemini by default) and writes a capability matrix next to the report.`);
 }
 
 if (import.meta.main) {

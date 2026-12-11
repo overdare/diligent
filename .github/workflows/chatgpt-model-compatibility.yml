@@ -1,0 +1,42 @@
+name: ChatGPT Model Compatibility
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - packages/core/src/llm/provider/chatgpt/models.ts
+      - packages/core/src/llm/provider/chatgpt/headers.ts
+
+permissions:
+  contents: read
+
+jobs:
+  select:
+    runs-on: ubuntu-latest
+    outputs:
+      models: ${{ steps.select.outputs.models }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.before }}
+          path: before
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - id: select
+        env:
+          PROVIDER_DIR: packages/core/src/llm/provider/chatgpt
+        run: |
+          models=$(bun packages/evals/src/chatgpt-push-models.ts "before/$PROVIDER_DIR" "$PROVIDER_DIR")
+          echo "models=$models" >> "$GITHUB_OUTPUT"
+
+  probe:
+    needs: select
+    if: ${{ needs.select.outputs.models != '[]' }}
+    uses: ./.github/workflows/runtime-evals.yml
+    with:
+      chatgpt_probe_models: ${{ needs.select.outputs.models }}

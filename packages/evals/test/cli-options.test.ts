@@ -1,4 +1,4 @@
-// @summary Tests eval suite and optional investigation filters
+// @summary Tests eval commands and optional investigation, capability, and unattended-auth options
 
 import { describe, expect, test } from "bun:test";
 import { defaultReportPath, selectCoreTasks, selectRuntimeTasks } from "../src/cli";
@@ -8,11 +8,43 @@ import { RUNTIME_EVAL_TASKS } from "../src/tasks/runtime";
 
 describe("parseCliOptions", () => {
   test("selects the complete core suite by default", () => {
-    expect(parseCliOptions(["core"])).toEqual({ suite: "core", help: false });
+    expect(parseCliOptions(["core"])).toEqual({ command: "core", help: false });
   });
 
   test("accepts the runtime suite selector", () => {
-    expect(parseCliOptions(["runtime"])).toEqual({ suite: "runtime", help: false });
+    expect(parseCliOptions(["runtime"])).toEqual({ command: "runtime", help: false });
+  });
+
+  test("accepts a catalog-wide runtime run with an optional capability filter", () => {
+    expect(
+      parseCliOptions(["runtime", "--models", "catalog", "--provider", "gemini", "--capability", "web_search"]),
+    ).toEqual({
+      command: "runtime",
+      models: "catalog",
+      provider: "gemini",
+      capability: "web_search",
+      help: false,
+    });
+    expect(() => parseCliOptions(["runtime", "--models", "all"])).toThrow('Invalid models scope "all"');
+    expect(() => parseCliOptions(["runtime", "--models", "catalog", "--capability", "video"])).toThrow(
+      'Invalid capability "video"',
+    );
+    expect(() => parseCliOptions(["runtime", "--capability", "web_search"])).toThrow("requires --models catalog");
+    expect(() => parseCliOptions(["core", "--models", "catalog"])).toThrow("only to the runtime suite");
+    expect(() => parseCliOptions(["runtime", "--models", "catalog", "--task", "project-fix"])).toThrow(
+      "use --capability",
+    );
+  });
+
+  test("accepts unattended ChatGPT options and the login command", () => {
+    expect(
+      parseCliOptions(["runtime", "--provider", "chatgpt", "--non-interactive", "--chatgpt-auth-file", "a.jsonc"]),
+    ).toMatchObject({ nonInteractive: true, chatgptAuthFile: "a.jsonc" });
+    expect(parseCliOptions(["chatgpt-login", "--chatgpt-auth-file", "a.jsonc"])).toEqual({
+      command: "chatgpt-login",
+      chatgptAuthFile: "a.jsonc",
+      help: false,
+    });
   });
 
   test("uses suite-specific default report paths", () => {
