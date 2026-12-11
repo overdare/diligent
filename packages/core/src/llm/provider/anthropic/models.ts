@@ -134,7 +134,7 @@ export const ANTHROPIC_MODELS = defineProviderModels("anthropic", [
   {
     modelId: "claude-haiku-4-5-20251001",
     display: "Claude Haiku 4.5",
-    contextWindow: 500_000,
+    contextWindow: 200_000,
     maxOutputTokens: 64_000,
     inputCostPer1M: 1,
     outputCostPer1M: 5,
