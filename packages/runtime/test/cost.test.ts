@@ -51,7 +51,15 @@ test("prices Astra 30-minute cache writes at the OpenAI Standard short-context r
   }
 });
 
-for (const modelId of ["gemini-3.8-flash", "gemini-3.7-flash"]) {
+for (const modelId of [
+  "gemini-3.8-flash",
+  "gemini-3.7-flash",
+  "gemini-3.6-flash",
+  "gemini-3.5-flash",
+  "gemini-pro",
+  "gemini-flash",
+  "gemini",
+]) {
   test(`prices ${modelId} at promotional Standard paid rates`, () => {
     const model = resolveModel({ provider: "gemini", modelId });
     expect(
