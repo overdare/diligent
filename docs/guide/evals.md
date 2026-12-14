@@ -22,15 +22,16 @@ bun run eval core
 bun run eval runtime
 ```
 
-Use `--provider openai|anthropic|gemini|chatgpt` to select one provider and `--task <id>` to select one task; the
-filters compose. Gemini and ChatGPT are opt-in: without either filter, the command continues to run every task against
-the OpenAI and Anthropic default profiles. `--model` selects one compatible model and therefore one provider profile.
+Use `--provider openai|anthropic|gemini|zai-coding-plan|vertex|chatgpt` to select one provider and `--task <id>` to
+select one task. Without filters, the default suites run against the OpenAI and Anthropic profiles.
+`--model` selects one compatible model. Specify `--provider` when multiple providers share the same model ID.
 `--seed` reconstructs fixture values; it does not make model output deterministic. Reports are written under
 `artifacts/evals/` unless `--report` is given.
 
 The core suite contains 7 tasks: `direct-response`, `single-tool`, `tool-chain`, `recover-tool-error`,
 `structured-tool-args`, `parallel-tools`, and `image-tool-result`. `image-tool-result` checks provider transport of
-multiple image blocks from an in-memory tool without runtime or filesystem behavior. All profiles use medium effort.
+multiple image blocks from an in-memory tool without runtime or filesystem behavior. Profiles request medium effort
+and use the runtime's supported alternative when required (for example, low on GLM 5.4).
 A default complete run requires both `OPENAI_API_KEY` and `ANTHROPIC_API_KEY`; a provider-filtered run requires
 only its selected credential. An explicit Gemini run requires `GEMINI_API_KEY`. An explicit local ChatGPT run uses
 Diligent's configured OAuth credential store and may open a browser for login.
@@ -113,7 +114,7 @@ bun run eval runtime --task bundled-tool-routing --provider gemini
 bun run eval runtime --task instruction-hierarchy --provider chatgpt
 
 # Select a specific ChatGPT subscription model
-bun run eval core --task direct-response --provider chatgpt --model gpt-5.5
+bun run eval core --task direct-response --provider chatgpt --model gpt-6.3-astra
 
 # Complete default calibration; the OpenAI and Anthropic keys are required (68 executions)
 bun run eval runtime
@@ -230,18 +231,24 @@ capability. The full catalog run is manual and is not part of the daily graph. S
 [ChatGPT OAuth on the shared runner](#chatgpt-oauth-on-the-shared-runner). Scheduled and standalone workflows remain
 shadow signals disconnected from Release.
 
-**ChatGPT Model Compatibility** calls **Runtime Evals** after a push to `main` changes the ChatGPT provider's `models.ts`
-or `headers.ts`. It compares the catalogs before and after the push and runs `basic_response` for each added model ID.
-If the headers change, it checks every current ChatGPT model instead. Removing models or editing card metadata alone
-does not start a live call. Each probe selects the model explicitly, uses the real OAuth transport, and retains its
-own report even when another model fails. This detects regressions after merge; it is not a PR or release gate.
+**Model Compatibility** compares the catalogs before and after a push to `main` that changes a provider's `models.ts`,
+the shared catalog, or ChatGPT's `headers.ts`. Each new provider/model pair gets a `basic_response` probe through
+**Runtime Evals**. For example, adding `gpt-6.3-astra` to OpenAI and ChatGPT checks both transports independently.
+A header change also checks every current ChatGPT model. Removals, alias changes, and metadata edits alone make no
+live calls. Hosted probes run on Ubuntu; ChatGPT probes run serially on the OAuth runner without API keys.
+Each probe keeps a separate report even when another fails. This is a post-merge check, not a PR or release gate.
 
 ## Model capability matrix
 
 `bun run eval runtime --models catalog` runs one capability-tagged runtime task per capability (`capability` on
 `RuntimeEvalTask`) on every catalog model of the selected providers. Without `--provider` it covers OpenAI, Anthropic,
-and Gemini with API keys. ChatGPT OAuth is a separate auth path selected with `--provider chatgpt`. `--model <id>`
-narrows the run to one model and `--capability <id>` to one capability. `--task` does not apply to catalog runs.
+and Gemini with API keys. Select ChatGPT OAuth, Coding Plan, or Vertex explicitly. `--model <id>` narrows the run to
+one model and `--capability <id>` to one capability. `--task` does not apply to catalog runs.
+
+- `--provider zai-coding-plan` requires `ZAI_CODING_PLAN_API_KEY`. Confirm [subscription eligibility](provider-auth.md#zai-coding-plan-api-key-flow) before configuring live runs.
+- `--provider vertex` requires a current `VERTEX_ACCESS_TOKEN` and the trusted `VERTEX_BASE_URL` for the project's
+  OpenAI-compatible endpoint. The eval does not refresh the token. Use the same setting names for Actions secrets.
+- Neither adapter exposes native web search, so its search cells are `UNSUPPORTED`.
 
 | Capability | Runtime task | Passes when |
 |---|---|---|
@@ -292,15 +299,18 @@ bun run eval runtime --models catalog
 # One provider, one capability, or one model
 bun run eval runtime --models catalog --provider gemini
 bun run eval runtime --models catalog --provider anthropic --capability web_search
-bun run eval runtime --models catalog --provider openai --model gpt-6.2-sol
+bun run eval runtime --models catalog --provider openai --model gpt-6.3-astra
+bun run eval runtime --models catalog --provider chatgpt --model gpt-6.3-astra
+bun run eval runtime --models catalog --provider gemini --model gemini-4-neon
+bun run eval runtime --models catalog --provider zai-coding-plan --model glm-5.4
 ```
 
-Provider keys come only from the repository's GitHub Actions secrets (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`,
-`GEMINI_API_KEY`) or the local environment. Never commit them or paste them into logs or chat. Reports redact the
+Supply provider credentials through GitHub Actions secrets or the local environment.
+Never commit them or paste them into logs or chat. Reports redact the
 configured keys and OAuth tokens. A missing secret shows up as `NOT RUN` cells for that provider.
 
-Before a release, dispatch **Runtime Evals** with `models: catalog` twice: once with provider `all` and once with
-provider `chatgpt`. Then confirm that neither matrix contains a `FAIL` or `NOT RUN` cell. To rerun one failure,
+Before a release, dispatch **Runtime Evals** with `models: catalog` for `all` and separately for `chatgpt`,
+`zai-coding-plan`, and `vertex`. Confirm that no matrix contains a `FAIL` or `NOT RUN` cell. To rerun one failure,
 dispatch the same workflow with the provider, model, capability, and the root seed recorded in the report.
 
 ## ChatGPT OAuth on the shared runner

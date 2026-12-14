@@ -3,7 +3,7 @@
 import { appendFile } from "node:fs/promises";
 import { join } from "node:path";
 import { listModels } from "@diligent/core/model-registry";
-import { ProviderError, ProviderErrorType } from "@diligent/core/provider-contract";
+import { PROVIDER_NAMES, ProviderError, ProviderErrorType } from "@diligent/core/provider-contract";
 import {
   type CapabilityCell,
   createCapabilityCostPolicy,
@@ -15,7 +15,7 @@ import { parseCliOptions } from "./cli-options";
 import {
   configureProfileProviderManager,
   createProfileStream,
-  missingApiKey,
+  missingCredential,
   resolveCapabilityProfiles,
   resolveProfileModel,
   resolveSelectedProfiles,
@@ -44,6 +44,9 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
     process.env.OPENAI_API_KEY ?? "",
     process.env.ANTHROPIC_API_KEY ?? "",
     process.env.GEMINI_API_KEY ?? "",
+    process.env.ZAI_CODING_PLAN_API_KEY ?? "",
+    process.env.VERTEX_ACCESS_TOKEN ?? "",
+    process.env.VERTEX_BASE_URL ?? "",
   ].filter(Boolean);
   try {
     const options = parseCliOptions(args);
@@ -140,7 +143,7 @@ export async function main(args = process.argv.slice(2)): Promise<number> {
           matrix: {
             unavailable: (profile: EvalProfile) => {
               if (profile.provider === "chatgpt") return chatgptUnavailable;
-              const missing = missingApiKey(profile.provider);
+              const missing = missingCredential(profile.provider);
               return missing ? { code: "credentials_missing", reason: `${missing} is not set.` } : undefined;
             },
             // An explicit --model selection is an intentional spend, so it runs every supported cell.
@@ -273,14 +276,14 @@ async function writeGithubSummary(
 
 function printHelp(): void {
   console.log(`Usage:
-  bun run eval core [--provider openai|anthropic|gemini|chatgpt] [--task <id>]
+  bun run eval core [--provider ${PROVIDER_NAMES.join("|")}] [--task <id>]
                       [--model <model-id>]
                       [--seed <seed>] [--report <path>]
 
-  bun run eval runtime [--provider openai|anthropic|gemini|chatgpt] [--task <id>]
+  bun run eval runtime [--provider ${PROVIDER_NAMES.join("|")}] [--task <id>]
                          [--model <model-id>] [--seed <seed>] [--report <path>]
 
-  bun run eval runtime --models catalog [--provider openai|anthropic|gemini|chatgpt]
+  bun run eval runtime --models catalog [--provider ${PROVIDER_NAMES.join("|")}]
                          [--capability ${MODEL_CAPABILITIES.join("|")}]
                          [--model <model-id>] [--seed <seed>] [--report <path>]
 

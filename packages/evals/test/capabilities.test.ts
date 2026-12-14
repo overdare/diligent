@@ -35,6 +35,13 @@ describe("capabilitySupport", () => {
       expect(capabilitySupport(model, "image_generation").supported).toBe(true);
   });
 
+  test("adapters without native search do not fail the grounding probe", () => {
+    for (const provider of ["vertex", "zai-coding-plan"] as const) {
+      expect(capabilitySupport({ provider }, "web_search").supported).toBe(false);
+      expect(capabilitySupport({ provider }, "basic_response").supported).toBe(true);
+    }
+  });
+
   test("image reading follows the model card's vision declaration", () => {
     expect(capabilitySupport({ provider: "openai", supportsVision: false }, "image_read").supported).toBe(false);
     expect(capabilitySupport({ provider: "openai", supportsVision: true }, "image_read").supported).toBe(true);

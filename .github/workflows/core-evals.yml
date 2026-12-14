@@ -12,6 +12,8 @@ on:
           - openai
           - anthropic
           - gemini
+          - zai-coding-plan
+          - vertex
           - chatgpt
         default: all
       task:
@@ -40,6 +42,12 @@ on:
         required: true
       GEMINI_API_KEY:
         required: false
+      ZAI_CODING_PLAN_API_KEY:
+        required: false
+      VERTEX_ACCESS_TOKEN:
+        required: false
+      VERTEX_BASE_URL:
+        required: false
 
 concurrency:
   group: ${{ github.repository }}-model-evals
@@ -60,10 +68,6 @@ jobs:
     if: ${{ inputs.provider != 'chatgpt' }}
     runs-on: ubuntu-latest
     timeout-minutes: 50
-    env:
-      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
 
     steps:
       - uses: actions/checkout@v4
@@ -78,6 +82,13 @@ jobs:
 
       - name: Run core eval suite
         shell: bash
+        env:
+          OPENAI_API_KEY: ${{ (env.EVAL_PROVIDER == 'all' || env.EVAL_PROVIDER == 'openai') && secrets.OPENAI_API_KEY || '' }}
+          ANTHROPIC_API_KEY: ${{ (env.EVAL_PROVIDER == 'all' || env.EVAL_PROVIDER == 'anthropic') && secrets.ANTHROPIC_API_KEY || '' }}
+          GEMINI_API_KEY: ${{ (env.EVAL_PROVIDER == 'all' || env.EVAL_PROVIDER == 'gemini') && secrets.GEMINI_API_KEY || '' }}
+          ZAI_CODING_PLAN_API_KEY: ${{ env.EVAL_PROVIDER == 'zai-coding-plan' && secrets.ZAI_CODING_PLAN_API_KEY || '' }}
+          VERTEX_ACCESS_TOKEN: ${{ env.EVAL_PROVIDER == 'vertex' && secrets.VERTEX_ACCESS_TOKEN || '' }}
+          VERTEX_BASE_URL: ${{ env.EVAL_PROVIDER == 'vertex' && secrets.VERTEX_BASE_URL || '' }}
         run: |
           args=(core)
           if [ "$EVAL_PROVIDER" != "all" ]; then

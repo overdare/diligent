@@ -1,6 +1,7 @@
 // @summary Parses eval commands and optional provider, task, model scope, capability, seed, report, and auth options
 
 import { MODEL_CAPABILITIES, type ModelCapability } from "./capabilities";
+import { isEvalProvider } from "./profiles";
 import type { EvalProvider } from "./task";
 
 export type EvalCommand = "core" | "runtime" | "chatgpt-login";
@@ -39,9 +40,7 @@ export function parseCliOptions(args: string[]): EvalCliOptions {
     switch (arg) {
       case "--provider": {
         const value = requireValue(args, ++index, arg);
-        if (value !== "openai" && value !== "anthropic" && value !== "gemini" && value !== "chatgpt") {
-          throw new Error(`Invalid provider "${value}". Expected openai, anthropic, gemini, or chatgpt.`);
-        }
+        if (!isEvalProvider(value)) throw new Error(`Invalid provider "${value}".`);
         options.provider = value;
         break;
       }

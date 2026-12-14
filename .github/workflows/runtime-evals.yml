@@ -7,7 +7,7 @@ on:
         description: "Provider filter; all runs the defaults (OpenAI and Anthropic, plus Gemini for catalog). chatgpt runs on the shared self-hosted runner."
         required: true
         type: choice
-        options: [all, openai, anthropic, gemini, chatgpt]
+        options: [all, openai, anthropic, gemini, zai-coding-plan, vertex, chatgpt]
         default: all
       models:
         description: "default runs the representative profiles; catalog runs the capability tasks on every catalog model"
@@ -33,6 +33,10 @@ on:
         type: string
   workflow_call:
     inputs:
+      hosted_probe_models:
+        description: "JSON array of provider/modelId pairs to probe on Ubuntu after a main push"
+        type: string
+        required: false
       chatgpt_probe_models:
         description: "JSON array of model IDs selected by the post-merge compatibility workflow"
         type: string
@@ -49,38 +53,46 @@ on:
         required: false
       GEMINI_API_KEY:
         required: false
+      ZAI_CODING_PLAN_API_KEY:
+        required: false
+      VERTEX_ACCESS_TOKEN:
+        required: false
+      VERTEX_BASE_URL:
+        required: false
 
 concurrency:
   # Each push covers a distinct set of new models. Do not replace a pending push with a later one.
-  group: ${{ github.repository }}-model-evals${{ inputs.chatgpt_probe_models && format('-push-{0}', github.run_id) || '' }}
+  group: ${{ github.repository }}-model-evals${{ inputs.chatgpt_probe_models && format('-oauth-{0}', github.run_id) || inputs.hosted_probe_models && format('-hosted-{0}', github.run_id) || '' }}
   cancel-in-progress: false
 
 permissions:
   contents: read
 
 env:
-  EVAL_PROVIDER: ${{ inputs.provider || 'all' }}
-  EVAL_MODELS: ${{ inputs.models || 'default' }}
-  EVAL_CAPABILITY: ${{ inputs.capability || '' }}
   EVAL_TASK: ${{ inputs.task || '' }}
-  EVAL_MODEL: ${{ inputs.model || '' }}
   EVAL_SEED: ${{ inputs.seed || '' }}
 
 jobs:
   runtime-evals:
-    name: Runtime eval suite (shadow, ${{ matrix.os }})
-    if: ${{ !inputs.chatgpt_probe_models && inputs.provider != 'chatgpt' }}
+    name: Runtime eval suite (${{ matrix.os }}, ${{ matrix.probe.provider || inputs.provider || 'all' }} ${{ matrix.probe.modelId }})
+    if: >-
+      ${{
+        !inputs.chatgpt_probe_models && inputs.provider != 'chatgpt' &&
+        (!inputs.hosted_probe_models || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
+      }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 360
     strategy:
       fail-fast: false
       matrix:
         # A catalog matrix samples models, not platforms, so it runs once on Ubuntu.
-        os: ${{ fromJSON(inputs.models == 'catalog' && '["ubuntu-latest"]' || '["ubuntu-latest","windows-latest"]') }}
+        os: ${{ fromJSON((inputs.hosted_probe_models || inputs.models == 'catalog') && '["ubuntu-latest"]' || '["ubuntu-latest","windows-latest"]') }}
+        probe: ${{ fromJSON(inputs.hosted_probe_models || '[{"provider":"","modelId":""}]') }}
     env:
-      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      EVAL_PROVIDER: ${{ matrix.probe.provider || inputs.provider || 'all' }}
+      EVAL_MODELS: ${{ inputs.hosted_probe_models && 'catalog' || inputs.models || 'default' }}
+      EVAL_MODEL: ${{ matrix.probe.modelId || inputs.model || '' }}
+      EVAL_CAPABILITY: ${{ inputs.hosted_probe_models && 'basic_response' || inputs.capability || '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -97,6 +109,13 @@ jobs:
       - run: bun install --frozen-lockfile
       - name: Run runtime eval suite
         shell: bash
+        env:
+          OPENAI_API_KEY: ${{ (env.EVAL_PROVIDER == 'all' || env.EVAL_PROVIDER == 'openai') && secrets.OPENAI_API_KEY || '' }}
+          ANTHROPIC_API_KEY: ${{ (env.EVAL_PROVIDER == 'all' || env.EVAL_PROVIDER == 'anthropic') && secrets.ANTHROPIC_API_KEY || '' }}
+          GEMINI_API_KEY: ${{ (env.EVAL_PROVIDER == 'all' || env.EVAL_PROVIDER == 'gemini') && secrets.GEMINI_API_KEY || '' }}
+          ZAI_CODING_PLAN_API_KEY: ${{ env.EVAL_PROVIDER == 'zai-coding-plan' && secrets.ZAI_CODING_PLAN_API_KEY || '' }}
+          VERTEX_ACCESS_TOKEN: ${{ env.EVAL_PROVIDER == 'vertex' && secrets.VERTEX_ACCESS_TOKEN || '' }}
+          VERTEX_BASE_URL: ${{ env.EVAL_PROVIDER == 'vertex' && secrets.VERTEX_BASE_URL || '' }}
         run: |
           args=(runtime)
           if [ "$EVAL_PROVIDER" != "all" ]; then args+=(--provider "$EVAL_PROVIDER"); fi
@@ -110,7 +129,7 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: runtime-evals-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
+          name: runtime-evals-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}${{ inputs.hosted_probe_models && format('-{0}', strategy.job-index) || '' }}
           path: artifacts/evals/runtime-*
           if-no-files-found: warn
           retention-days: ${{ inputs.artifact_retention_days || 30 }}

@@ -10,7 +10,7 @@ import {
   createProfileStream,
   DEFAULT_PROFILES,
   isEvalProvider,
-  missingApiKey,
+  missingCredential,
   resolveCapabilityProfiles,
   resolveSelectedProfiles,
   validateCredentials,
@@ -126,9 +126,26 @@ describe("eval profiles", () => {
   });
 
   test("capability runs report missing API keys per provider and never need one for ChatGPT", () => {
-    expect(missingApiKey("anthropic", { OPENAI_API_KEY: "openai" })).toBe("ANTHROPIC_API_KEY");
-    expect(missingApiKey("openai", { OPENAI_API_KEY: "openai" })).toBeUndefined();
-    expect(missingApiKey("chatgpt", {})).toBeUndefined();
+    expect(missingCredential("anthropic", { OPENAI_API_KEY: "openai" })).toBe("ANTHROPIC_API_KEY");
+    expect(missingCredential("openai", { OPENAI_API_KEY: "openai" })).toBeUndefined();
+    expect(missingCredential("chatgpt", {})).toBeUndefined();
+    expect(missingCredential("zai-coding-plan", { OPENAI_API_KEY: "openai" })).toBe("ZAI_CODING_PLAN_API_KEY");
+    expect(missingCredential("vertex", { VERTEX_ACCESS_TOKEN: "token" })).toBe("VERTEX_BASE_URL");
+    expect(missingCredential("vertex", { VERTEX_BASE_URL: "https://example.test" })).toBe("VERTEX_ACCESS_TOKEN");
+  });
+
+  test("every catalog identity can run as a single post-merge probe with a supported effort", () => {
+    for (const card of listModels()) {
+      const profiles = resolveCapabilityProfiles({
+        command: "runtime",
+        models: "catalog",
+        provider: card.provider,
+        model: card.modelId,
+        help: false,
+      });
+      expect(profiles).toMatchObject([{ provider: card.provider, model: card.modelId }]);
+      if (card.supportedEfforts) expect(card.supportedEfforts).toContain(profiles[0]!.effort);
+    }
   });
 
   test("binds the profile API key into ProviderManager for product-equivalent runtime paths", () => {

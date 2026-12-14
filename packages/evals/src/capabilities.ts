@@ -13,7 +13,13 @@ export const MODEL_CAPABILITIES = [
 ] as const;
 export type ModelCapability = (typeof MODEL_CAPABILITIES)[number];
 
-export type CapabilityAuthPath = "api_key" | "chatgpt_oauth";
+export type CapabilityAuthPath = "api_key" | "chatgpt_oauth" | "vertex_access_token";
+
+const AUTH_LABELS: Record<CapabilityAuthPath, string> = {
+  api_key: "API key",
+  chatgpt_oauth: "ChatGPT OAuth",
+  vertex_access_token: "Vertex access token",
+};
 
 /**
  * `unsupported`: Diligent does not offer the capability for this model, so nothing ran.
@@ -64,6 +70,7 @@ const STATUS_LABELS: Record<CapabilityCellStatus, string> = {
 export const EXPENSIVE_INPUT_COST_PER_1M = 4;
 
 export function authPathForProvider(provider: EvalProvider): CapabilityAuthPath {
+  if (provider === "vertex") return "vertex_access_token";
   return provider === "chatgpt" ? "chatgpt_oauth" : "api_key";
 }
 
@@ -72,6 +79,8 @@ export function capabilitySupport(
   model: Pick<Model, "provider" | "supportsVision">,
   capability: ModelCapability,
 ): { supported: true } | { supported: false; reason: string } {
+  if (capability === "web_search" && (model.provider === "vertex" || model.provider === "zai-coding-plan"))
+    return { supported: false, reason: "The provider adapter does not offer native web search." };
   if (capability === "image_read" && !model.supportsVision)
     return { supported: false, reason: "The model card does not declare image input." };
   if (capability === "image_generation" && model.provider !== "chatgpt")
@@ -169,9 +178,7 @@ export function renderCapabilityMatrixMarkdown(
       if (!cell) return "-";
       return cell.degraded ? `${STATUS_LABELS[cell.status]} (degraded)` : STATUS_LABELS[cell.status];
     });
-    lines.push(
-      `| ${first.provider} | ${first.authPath === "chatgpt_oauth" ? "ChatGPT OAuth" : "API key"} | ${first.model} | ${values.join(" | ")} |`,
-    );
+    lines.push(`| ${first.provider} | ${AUTH_LABELS[first.authPath]} | ${first.model} | ${values.join(" | ")} |`);
   }
   const problems = matrix.cells.filter((cell) => cell.status === "fail" || cell.status === "not_run");
   if (problems.length > 0) {

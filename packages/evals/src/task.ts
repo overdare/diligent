@@ -2,16 +2,16 @@
 
 import type { CoreAgentEvent } from "@diligent/core/agent";
 import type { Message, Usage } from "@diligent/core/message-contract";
-import type { SystemSection } from "@diligent/core/provider-contract";
+import type { ProviderName, SystemSection, ThinkingEffort } from "@diligent/core/provider-contract";
 import type { Tool } from "@diligent/core/tool-contract";
 import type { LogRecord } from "@diligent/logging";
 
-export type EvalProvider = "openai" | "anthropic" | "gemini" | "chatgpt";
+export type EvalProvider = ProviderName;
 
 export interface EvalProfile {
   provider: EvalProvider;
   model: string;
-  effort: "medium";
+  effort: ThinkingEffort;
 }
 
 export type EvalTerminationReason =

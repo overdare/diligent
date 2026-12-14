@@ -1,0 +1,54 @@
+name: Model Compatibility
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - packages/core/src/llm/provider/*/models.ts
+      - packages/core/src/llm/models.ts
+      - packages/core/src/llm/provider/chatgpt/headers.ts
+
+permissions:
+  contents: read
+
+jobs:
+  select:
+    runs-on: ubuntu-latest
+    outputs:
+      hosted: ${{ steps.select.outputs.hosted }}
+      chatgpt: ${{ steps.select.outputs.chatgpt }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.before }}
+          path: before
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - id: select
+        run: bun packages/evals/src/push-models.ts before . >> "$GITHUB_OUTPUT"
+
+  hosted:
+    needs: select
+    if: ${{ needs.select.outputs.hosted != '[]' }}
+    uses: ./.github/workflows/runtime-evals.yml
+    with:
+      hosted_probe_models: ${{ needs.select.outputs.hosted }}
+    secrets:
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      ZAI_CODING_PLAN_API_KEY: ${{ secrets.ZAI_CODING_PLAN_API_KEY }}
+      VERTEX_ACCESS_TOKEN: ${{ secrets.VERTEX_ACCESS_TOKEN }}
+      VERTEX_BASE_URL: ${{ secrets.VERTEX_BASE_URL }}
+
+  chatgpt:
+    needs: select
+    if: ${{ needs.select.outputs.chatgpt != '[]' }}
+    uses: ./.github/workflows/runtime-evals.yml
+    with:
+      chatgpt_probe_models: ${{ needs.select.outputs.chatgpt }}
