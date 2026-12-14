@@ -22,16 +22,16 @@ describe("provider-scoped model catalog", () => {
     expect(getModelInfoList().find((info) => sameModelRef(info, card))?.contextWindow).toBe(200_000);
   });
 
-  it.each([
-    "gpt-6.1-terra",
-    "gpt-6-luna",
-  ] as const)("exposes the documented API context for %s without changing ChatGPT OAuth", (modelId) => {
-    expect(resolveModel({ provider: "openai", modelId }).contextWindow).toBe(1_050_000);
-    expect(getModelInfoList().find((info) => sameModelRef(info, { provider: "openai", modelId }))?.contextWindow).toBe(
-      1_050_000,
-    );
-    expect(resolveModel({ provider: "chatgpt", modelId }).contextWindow).toBe(500_000);
-  });
+  it.each(["gpt-6.1-terra", "gpt-6-luna"] as const)(
+    "exposes the documented API context for %s without changing ChatGPT OAuth",
+    (modelId) => {
+      expect(resolveModel({ provider: "openai", modelId }).contextWindow).toBe(1_050_000);
+      expect(
+        getModelInfoList().find((info) => sameModelRef(info, { provider: "openai", modelId }))?.contextWindow,
+      ).toBe(1_050_000);
+      expect(resolveModel({ provider: "chatgpt", modelId }).contextWindow).toBe(500_000);
+    },
+  );
   it.each([
     ["openai", "gpt-6.3-astra", 1_050_000],
     ["chatgpt", "gpt-6.3-astra", 272_000],
