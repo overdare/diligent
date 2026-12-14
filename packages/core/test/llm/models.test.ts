@@ -15,6 +15,13 @@ import {
 import { getDefaultModelRef, PROVIDER_MODEL_POLICIES } from "../../src/llm/provider-model-policy";
 
 describe("provider-scoped model catalog", () => {
+  it("exposes the documented Haiku 4.5 context limit for the pinned ID and alias", () => {
+    const card = resolveModel({ provider: "anthropic", modelId: "claude-haiku-4-5-20251001" });
+    expect(resolveModel({ provider: "anthropic", modelId: "claude-haiku-4-5" })).toBe(card);
+    expect(card.contextWindow).toBe(200_000);
+    expect(getModelInfoList().find((info) => sameModelRef(info, card))?.contextWindow).toBe(200_000);
+  });
+
   it.each([
     "gpt-6.1-terra",
     "gpt-6-luna",
