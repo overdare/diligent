@@ -19,7 +19,7 @@ import {
 afterEach(restoreChatGPTStreamTestState);
 
 describe("ChatGPT WebSocket session", () => {
-  test.each(["gpt-6.2-astra", "gpt-6.2-sol"])(
+  test.each(["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol"])(
     "streams %s through Responses Lite with one instruction prefix",
     async (modelId) => {
       globalThis.fetch = (async () => {

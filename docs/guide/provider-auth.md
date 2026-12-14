@@ -20,6 +20,29 @@ Supported providers in the protocol/runtime are:
 - `vertex`
 - `zai-coding-plan`
 
+### GPT-6.3 Astra
+
+Select `openai/gpt-6.3-astra` with an API key or `chatgpt/gpt-6.3-astra` with
+ChatGPT OAuth. Both support the existing text/vision agent path, tools, fixed
+reasoning efforts from `low` through `max`, and Fast mode. Existing defaults,
+aliases, model-class routing, and saved selections are unchanged.
+
+The [API card](https://developers.openai.com/api/docs/models/gpt-6.3-astra)
+specifies a 1,050,000-token context window and 128,000-token output limit.
+The [Codex guide](https://learn.chatgpt.com/docs/models) specifies a separate
+272,000-token default context. API pricing metadata represents Standard
+short-context rates with 30-minute cache writes; input above 272,000 tokens and
+Fast mode cost more than that estimate.
+
+The subscription transport advertises Codex client version `0.177.4`. On the
+verified account, `0.167.0` and `0.171.0` omitted Astra from the accessible catalog;
+`0.177.4` exposed it and accepted both HTTP/SSE and WebSocket requests. This is a
+verified compatible version, not a documented minimum or a guarantee of account
+access. Availability still depends on the provider rollout and subscription.
+
+Native audio input, video inspection, and persistent reasoning are separate API
+features, not additional model IDs or capabilities exposed by this registration.
+
 ## Auth storage
 
 Auth state is persisted using `provider.auth.credentialsStore`, which defaults to `auto`:
