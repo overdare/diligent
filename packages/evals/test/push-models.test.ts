@@ -15,23 +15,23 @@ test("a push can add the same ID on different auth paths and several providers a
     { provider: "zai-coding-plan", modelId: "new" },
     { provider: "vertex", modelId: "new" },
   ];
-  expect(selectPushModels([removed], [existing, added, ...hosted.slice(1)], false)).toEqual({
+  expect(selectPushModels([removed], [existing, added, ...hosted.slice(1)])).toEqual({
     hosted,
     chatgpt: ["shared"],
   });
-  expect(selectPushModels([existing], [existing, added], false)).toEqual({ hosted: [], chatgpt: ["shared"] });
+  expect(selectPushModels([existing], [existing, added])).toEqual({ hosted: [], chatgpt: ["shared"] });
 });
 
 test("deletions, alias edits and metadata changes do not start a probe", () => {
   const updated = { ...existing, aliases: ["new"], contextWindow: 123 };
-  expect(selectPushModels([existing, removed], [updated], false)).toEqual({ hosted: [], chatgpt: [] });
+  expect(selectPushModels([existing, removed], [updated])).toEqual({ hosted: [], chatgpt: [] });
 });
 
-test("a header change rechecks only current OAuth models alongside new hosted models", () => {
+test("existing OAuth models are not probed again when adding other models", () => {
   const retained = { provider: "chatgpt", modelId: "retained" } as const;
   const hosted = { provider: "gemini", modelId: "new" } as const;
-  expect(selectPushModels([existing, retained, removed], [existing, retained, added, hosted], true)).toEqual({
+  expect(selectPushModels([existing, retained, removed], [existing, retained, added, hosted])).toEqual({
     hosted: [hosted],
-    chatgpt: ["retained", "shared"],
+    chatgpt: ["shared"],
   });
 });

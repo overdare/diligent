@@ -1,7 +1,7 @@
 // @summary Tests eval commands and optional investigation, capability, and unattended-auth options
 
 import { describe, expect, test } from "bun:test";
-import { defaultReportPath, selectCoreTasks, selectRuntimeTasks } from "../src/cli";
+import { defaultReportPath, selectCapabilityTasks, selectCoreTasks, selectRuntimeTasks } from "../src/cli";
 import { parseCliOptions } from "../src/cli-options";
 import { CORE_EVAL_TASKS } from "../src/tasks/core";
 import { RUNTIME_EVAL_TASKS } from "../src/tasks/runtime";
@@ -34,6 +34,18 @@ describe("parseCliOptions", () => {
     expect(() => parseCliOptions(["runtime", "--models", "catalog", "--task", "project-fix"])).toThrow(
       "use --capability",
     );
+  });
+
+  test("the new-model probe excludes compaction and image generation even for a single explicit model", () => {
+    const args = ["runtime", "--models", "catalog", "--capability", "new_model"];
+    expect(() => parseCliOptions(args)).toThrow("requires --provider and --model");
+    const options = parseCliOptions([...args, "--provider", "openai", "--model", "new"]);
+    expect(selectCapabilityTasks(options.capability).map((task) => task.capability)).toEqual([
+      "basic_response",
+      "tool_calling",
+      "web_search",
+      "image_read",
+    ]);
   });
 
   test("accepts unattended ChatGPT options and the login command", () => {

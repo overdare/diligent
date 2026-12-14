@@ -12,7 +12,7 @@ export interface EvalCliOptions {
   task?: string;
   /** `catalog` runs the capability-tagged runtime tasks on every catalog model and reports a capability matrix. */
   models?: "default" | "catalog";
-  capability?: ModelCapability;
+  capability?: ModelCapability | "new_model";
   model?: string;
   seed?: string;
   reportPath?: string;
@@ -49,9 +49,9 @@ export function parseCliOptions(args: string[]): EvalCliOptions {
         break;
       case "--capability": {
         const value = requireValue(args, ++index, arg);
-        const capability = MODEL_CAPABILITIES.find((candidate) => candidate === value);
+        const capability = [...MODEL_CAPABILITIES, "new_model" as const].find((candidate) => candidate === value);
         if (!capability) {
-          throw new Error(`Invalid capability "${value}". Expected ${MODEL_CAPABILITIES.join(", ")}.`);
+          throw new Error(`Invalid capability "${value}". Expected ${MODEL_CAPABILITIES.join(", ")}, new_model.`);
         }
         options.capability = capability;
         break;
@@ -91,6 +91,8 @@ export function parseCliOptions(args: string[]): EvalCliOptions {
   if (catalog && options.command !== "runtime") throw new Error("--models catalog applies only to the runtime suite.");
   if (catalog && options.task) throw new Error("--task cannot be combined with --models catalog; use --capability.");
   if (options.capability && !catalog) throw new Error("--capability requires --models catalog.");
+  if (options.capability === "new_model" && (!options.provider || !options.model))
+    throw new Error("--capability new_model requires --provider and --model.");
   return options;
 }
 

@@ -7,9 +7,9 @@ import { capabilitySupport, createCapabilityCostPolicy, EXPENSIVE_INPUT_COST_PER
 describe("createCapabilityCostPolicy", () => {
   const expensive = EXPENSIVE_INPUT_COST_PER_1M;
   const policy = createCapabilityCostPolicy([
-    { provider: "anthropic", modelId: "newest-expensive", inputCostPer1M: expensive * 2 },
+    { provider: "anthropic", modelId: "older-expensive", inputCostPer1M: expensive, releasedAt: "2025-12-01" },
     { provider: "anthropic", modelId: "cheap", inputCostPer1M: expensive / 4 },
-    { provider: "anthropic", modelId: "older-expensive", inputCostPer1M: expensive },
+    { provider: "anthropic", modelId: "newest-expensive", inputCostPer1M: expensive * 2, releasedAt: "2026-01-01" },
     { provider: "chatgpt", modelId: "subscription" },
   ]);
 
@@ -19,6 +19,20 @@ describe("createCapabilityCostPolicy", () => {
     expect(policy(anthropic("newest-expensive"), "compaction")).toContain("skip compaction");
     expect(policy(anthropic("older-expensive"), "basic_response")).toContain("(newest-expensive)");
     expect(policy(anthropic("cheap"), "compaction")).toBeUndefined();
+  });
+
+  test("ties and missing dates select the same expensive card regardless of catalog order", () => {
+    const a = { provider: "openai" as const, modelId: "a", inputCostPer1M: expensive };
+    const b = { ...a, modelId: "b" };
+    for (const releasedAt of [undefined, "2026-01-01"]) {
+      const cards = [a, b].map((card) => ({ ...card, releasedAt }));
+      const winners = [cards, cards.toReversed()].map((order) => {
+        const skip = createCapabilityCostPolicy(order);
+        return order.filter((card) => !skip(card, "basic_response"));
+      });
+      expect(winners[0]).toHaveLength(1);
+      expect(winners[1]).toEqual(winners[0]);
+    }
   });
 
   test("models without a token price, such as subscriptions, are never skipped", () => {

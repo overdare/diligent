@@ -6,7 +6,6 @@ on:
     paths:
       - packages/core/src/llm/provider/*/models.ts
       - packages/core/src/llm/models.ts
-      - packages/core/src/llm/provider/chatgpt/headers.ts
 
 permissions:
   contents: read
@@ -34,7 +33,11 @@ jobs:
 
   hosted:
     needs: select
-    if: ${{ needs.select.outputs.hosted != '[]' }}
+    if: ${{ needs.select.outputs.hosted && needs.select.outputs.hosted != '[]' }}
+    permissions:
+      contents: read
+      actions: read
+      issues: write
     uses: ./.github/workflows/runtime-evals.yml
     with:
       hosted_probe_models: ${{ needs.select.outputs.hosted }}
@@ -48,7 +51,11 @@ jobs:
 
   chatgpt:
     needs: select
-    if: ${{ needs.select.outputs.chatgpt != '[]' }}
+    if: ${{ needs.select.outputs.chatgpt && needs.select.outputs.chatgpt != '[]' }}
+    permissions:
+      contents: read
+      actions: read
+      issues: write
     uses: ./.github/workflows/runtime-evals.yml
     with:
       chatgpt_probe_models: ${{ needs.select.outputs.chatgpt }}

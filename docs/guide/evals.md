@@ -231,12 +231,23 @@ capability. The full catalog run is manual and is not part of the daily graph. S
 [ChatGPT OAuth on the shared runner](#chatgpt-oauth-on-the-shared-runner). Scheduled and standalone workflows remain
 shadow signals disconnected from Release.
 
-**Model Compatibility** compares the catalogs before and after a push to `main` that changes a provider's `models.ts`,
-the shared catalog, or ChatGPT's `headers.ts`. Each new provider/model pair gets a `basic_response` probe through
-**Runtime Evals**. For example, adding `gpt-6.3-astra` to OpenAI and ChatGPT checks both transports independently.
-A header change also checks every current ChatGPT model. Removals, alias changes, and metadata edits alone make no
-live calls. Hosted probes run on Ubuntu; ChatGPT probes run serially on the OAuth runner without API keys.
-Each probe keeps a separate report even when another fails. This is a post-merge check, not a PR or release gate.
+**Model Compatibility** runs only for new provider/model pairs added to the catalog on `main`. For example, adding
+`gpt-6.3-astra` to OpenAI and ChatGPT checks both transports independently. Header changes, metadata edits, alias
+changes and removals alone make no calls. There is no scheduled catalog run. The existing daily representative
+suites do not run the matrix.
+
+Each new model runs `basic_response`, `tool_calling`, `web_search` and `image_read` where supported. These
+explicit model probes bypass the cost filter but never request image generation or compaction. Hosted probes run
+on Ubuntu; ChatGPT probes run serially on the OAuth runner without API keys. Each model keeps its own report.
+To repeat these checks manually, select **Runtime Evals**, `models: catalog`, the provider and model, and
+`capability: new_model`. The full capability matrix requires a manual run with no capability filter.
+
+For automatic and manual catalog runs on `main`, Actions opens an issue only when a provider/model/capability
+changes from `PASS` to `FAIL`. A first failure or a repeated failure still fails the run but does not open an issue.
+`NOT RUN`, `SKIPPED`, and `UNSUPPORTED` preserve the last measured result. Check the job summary for missing
+credentials or quota limits. The `compatibility-history-hosted` and `compatibility-history-chatgpt` artifacts
+retain the latest measured results and source run IDs for 90 days. If history expires, the next measurement
+establishes a new baseline. Non-main runs cannot update it.
 
 ## Model capability matrix
 
@@ -253,6 +264,7 @@ one model and `--capability <id>` to one capability. `--task` does not apply to 
 | Capability | Runtime task | Passes when |
 |---|---|---|
 | `basic_response` | `basic-response` | The tool-free reply is exactly the seeded token |
+| `tool_calling` | `bundled-tool-routing` | The model selects the correct tool, supplies the nested arguments, and returns the resulting receipt |
 | `web_search` | `web-search-grounding` | A provider-native search through `web_action` returns results, and the answer cites a URL whose host appears in them (a bare-domain result title also counts, for providers that return redirect URLs) |
 | `image_read` | `read-image-pair` | Both seed-swapped images are identified exactly |
 | `image_generation` | `image-generation-output` | A tool that calls the runtime `generateImage` binding returns a valid image, `thread/read` exposes it on the tool result, and the model names the color measured from its pixels. The model is never told the requested color. |
@@ -260,14 +272,14 @@ one model and `--capability <id>` to one capability. `--task` does not apply to 
 
 `basic-response`, `web-search-grounding`, and `image-generation-output` are not part of the default 34-task run, but
 `--task` can select them on the representative profiles. `read-image-pair` and `manual-compaction-resume` stay in the
-default run.
+default run, as does `bundled-tool-routing`.
 
 Runtime runs register API keys in `ProviderManager` as the product does. Native compaction for OpenAI and Anthropic
 therefore calls the provider endpoint, and Gemini uses summarization. `manual-compaction-resume` loads its compaction
 filler through the `load_archive` tool. OpenAI native compaction keeps user messages verbatim, so filler in a user
 message could never shrink.
 
-Every runtime execution also records provider HTTP error responses under `providerHttpErrors`, with endpoint, status,
+Every runtime execution records HTTP errors from the active provider's API endpoints under `providerHttpErrors`, with endpoint, status,
 request ID, and the provider's error code and parameter. Bodies and query strings are not recorded. An HTTP 400 fails
 the execution with `provider_terminal.http_400`, even when the product recovered and the task otherwise passed.
 
@@ -282,12 +294,14 @@ Every matrix cell has one of five statuses. Only `PASS` counts as a pass:
 - `SKIPPED`: the cost policy excluded the cell, so nothing ran.
 
 The cost policy treats a model whose input price is at least $4 per million tokens as expensive
-(`EXPENSIVE_INPUT_COST_PER_1M`). Per provider, only the newest expensive model runs, which is the first expensive card
-in the provider catalog, and that model skips compaction, the most token-heavy task. Older expensive models are
+(`EXPENSIVE_INPUT_COST_PER_1M`). Per provider, only one expensive model runs. The latest `releasedAt` wins,
+using `provenance.updatedAt` as an estimate when release dates are missing. Undated cards rank last; the
+lexicographically largest model ID breaks ties. The selected model skips compaction. Other expensive models are
 `SKIPPED` in every capability. ChatGPT subscription cards carry no token price and are never skipped. An explicit
 `--model` selection disables the policy and runs every supported capability for that model.
 
-A catalog run exits 1 when any cell is `FAIL` or `NOT RUN`. The runtime report gains a `matrix` section, and a Markdown
+A catalog run exits 1 when any cell is `FAIL` or `NOT RUN`. A `NOT RUN` cell makes the suite status `INVALID`
+even if all executed cells passed. The runtime report gains a `matrix` section, and a Markdown
 matrix is written next to it with the same name and a `.md` extension. In GitHub Actions the matrix is also appended to
 the job summary. A failed or not-run cell lists its code and reason below the table. The report keeps the evidence of
 every executed cell under `executions`.
@@ -315,7 +329,8 @@ dispatch the same workflow with the provider, model, capability, and the root se
 
 ## ChatGPT OAuth on the shared runner
 
-GitHub-hosted runners never hold ChatGPT credentials. When the `chatgpt` provider is selected, **Core Evals** and
+GitHub-hosted runners never hold ChatGPT credentials. Select `main` for manual ChatGPT runs; other refs cannot
+use the OAuth jobs. When the `chatgpt` provider is selected, **Core Evals** and
 **Runtime Evals** run on one self-hosted runner labeled `diligent-chatgpt-oauth`, signed in with an approved test
 account, and pass `--non-interactive`. Personal OAuth sessions and tokens are never copied to CI or to this runner.
 

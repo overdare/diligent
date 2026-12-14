@@ -1,17 +1,27 @@
 // @summary Model capability matrix contracts for catalog-wide runtime runs: support, cost policy, cells, Markdown
 
+import type { ModelCard } from "@diligent/core/model-registry";
 import type { Model } from "@diligent/core/provider-contract";
 import type { RuntimeEvalExecutionResult, RuntimeEvalSuiteReport } from "./runtime-task";
 import type { EvalProvider } from "./task";
 
 export const MODEL_CAPABILITIES = [
   "basic_response",
+  "tool_calling",
   "web_search",
   "image_read",
   "image_generation",
   "compaction",
 ] as const;
 export type ModelCapability = (typeof MODEL_CAPABILITIES)[number];
+
+/** Explicit allowlist: adding a matrix column must not increase automatic spend. */
+export const NEW_MODEL_CAPABILITIES: readonly ModelCapability[] = [
+  "basic_response",
+  "tool_calling",
+  "web_search",
+  "image_read",
+];
 
 export type CapabilityAuthPath = "api_key" | "chatgpt_oauth" | "vertex_access_token";
 
@@ -52,6 +62,7 @@ export interface RuntimeCapabilityMatrix {
 
 const CAPABILITY_LABELS: Record<ModelCapability, string> = {
   basic_response: "Basic response",
+  tool_calling: "Tool calling",
   web_search: "Web search",
   image_read: "Image read",
   image_generation: "Image generation",
@@ -96,22 +107,23 @@ export type CapabilityCostPolicy = (
   capability: ModelCapability,
 ) => string | undefined;
 
-/**
- * Default-matrix cost policy. Per provider, only the newest expensive model runs, and it skips compaction, the most
- * token-heavy probe. Provider catalogs list models newest first, so the first expensive card is the newest. Returns
- * the skip reason, or undefined when the cell runs.
- */
+/** Prefer release dates; approximate undated cards by provenance, then break ties by canonical ID. */
 export function createCapabilityCostPolicy(
-  catalog: readonly Pick<Model, "provider" | "modelId" | "inputCostPer1M">[],
+  catalog: readonly Pick<ModelCard, "provider" | "modelId" | "inputCostPer1M" | "releasedAt" | "provenance">[],
 ): CapabilityCostPolicy {
-  const expensive = catalog.filter((model) => (model.inputCostPer1M ?? 0) >= EXPENSIVE_INPUT_COST_PER_1M);
-  const newestExpensive = new Map<string, string>();
-  for (const model of expensive)
-    if (!newestExpensive.has(model.provider)) newestExpensive.set(model.provider, model.modelId);
-  const expensiveKeys = new Set(expensive.map((model) => `${model.provider}/${model.modelId}`));
+  const newestExpensive = new Map<string, { id: string; date: string }>();
+  const expensiveKeys = new Set<string>();
+  for (const model of catalog) {
+    if ((model.inputCostPer1M ?? 0) < EXPENSIVE_INPUT_COST_PER_1M) continue;
+    expensiveKeys.add(`${model.provider}/${model.modelId}`);
+    const date = model.releasedAt ?? model.provenance?.updatedAt ?? "";
+    const current = newestExpensive.get(model.provider);
+    if (!current || date > current.date || (date === current.date && model.modelId > current.id))
+      newestExpensive.set(model.provider, { id: model.modelId, date });
+  }
   return (model, capability) => {
     if (!expensiveKeys.has(`${model.provider}/${model.modelId}`)) return undefined;
-    const newest = newestExpensive.get(model.provider);
+    const newest = newestExpensive.get(model.provider)?.id;
     if (model.modelId !== newest)
       return `Cost policy: only the newest expensive ${model.provider} model (${newest}) runs.`;
     return capability === "compaction" ? "Cost policy: expensive models skip compaction." : undefined;

@@ -8,10 +8,10 @@ import {
   type CapabilityCell,
   createCapabilityCostPolicy,
   MODEL_CAPABILITIES,
-  type ModelCapability,
+  NEW_MODEL_CAPABILITIES,
   renderCapabilityMatrixMarkdown,
 } from "./capabilities";
-import { parseCliOptions } from "./cli-options";
+import { type EvalCliOptions, parseCliOptions } from "./cli-options";
 import {
   configureProfileProviderManager,
   createProfileStream,
@@ -188,7 +188,9 @@ export function selectRuntimeTasks(taskId?: string): AnyRuntimeEvalTask[] {
   return [task];
 }
 
-export function selectCapabilityTasks(capability?: ModelCapability): AnyRuntimeEvalTask[] {
+export function selectCapabilityTasks(capability?: EvalCliOptions["capability"]): AnyRuntimeEvalTask[] {
+  if (capability === "new_model")
+    return RUNTIME_CAPABILITY_TASKS.filter(({ capability: tag }) => tag && NEW_MODEL_CAPABILITIES.includes(tag));
   return RUNTIME_CAPABILITY_TASKS.filter((task) => !capability || task.capability === capability);
 }
 
@@ -265,6 +267,7 @@ async function writeGithubSummary(
     `## ${"suite" in report && report.suite === "runtime" ? "Runtime" : "Core"} eval suite`,
     "",
     `- Status: ${report.status.toUpperCase()}`,
+    ...("matrix" in report && report.matrix ? [`- Not run: ${report.matrix.counts.not_run}`] : []),
     `- Commit: \`${report.commitSha}\``,
     `- Accepted: ${report.executions.filter((execution) => execution.passed).length}/${report.executions.length}`,
     `- Degraded: ${report.executions.filter((execution) => execution.status === "degraded").length}`,
@@ -284,7 +287,7 @@ function printHelp(): void {
                          [--model <model-id>] [--seed <seed>] [--report <path>]
 
   bun run eval runtime --models catalog [--provider ${PROVIDER_NAMES.join("|")}]
-                         [--capability ${MODEL_CAPABILITIES.join("|")}]
+                         [--capability ${MODEL_CAPABILITIES.join("|")}|new_model]
                          [--model <model-id>] [--seed <seed>] [--report <path>]
 
   bun run eval chatgpt-login [--chatgpt-auth-file <path>]
@@ -295,7 +298,8 @@ ChatGPT options for every suite:
 
 Omitting --task runs every task in the selected suite. Omitting --provider runs the OpenAI and Anthropic defaults.
 --models catalog runs the capability-tagged runtime tasks on every catalog model of the selected providers
-(OpenAI, Anthropic, and Gemini by default) and writes a capability matrix next to the report.`);
+(OpenAI, Anthropic, and Gemini by default) and writes a capability matrix next to the report.
+--capability new_model requires --provider and --model and checks ${NEW_MODEL_CAPABILITIES.join(", ")}.`);
 }
 
 if (import.meta.main) {

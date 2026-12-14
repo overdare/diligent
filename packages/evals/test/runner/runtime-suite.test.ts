@@ -119,6 +119,31 @@ describe("runRuntimeEvalSuite catalog matrix", () => {
     expect(markdown).toContain("FAIL gemini/gemini-3.6-flash basic_response");
   });
 
+  test("a missing credential invalidates the suite even when the other provider passes", async () => {
+    const blocked = profile("openai", "gpt-6.1-terra");
+    const available = profile("chatgpt", "gpt-6.1-terra");
+    for (const profiles of [[blocked], [blocked, available]]) {
+      const report = await runRuntimeEvalSuite({
+        tasks: [basicResponseTask],
+        profiles,
+        rootSeed: "seed",
+        metadata: METADATA,
+        createStream: () => (model, context, options) => {
+          const token = JSON.stringify(context.messages).match(/PONG_[A-Za-z0-9]+/)?.[0] ?? "missing";
+          return sequenceStream([assistantMessage([{ type: "text", text: token }])])(model, context, options);
+        },
+        matrix: {
+          unavailable: (candidate) => {
+            if (candidate === blocked) return { code: "credentials_missing", reason: "unset" };
+          },
+        },
+      });
+      expect(report.matrix?.counts).toMatchObject({ not_run: 1, pass: profiles.length - 1 });
+      expect(report.status).toBe("invalid");
+      expect(report.passed).toBe(false);
+    }
+  });
+
   test("cost-skipped and unsupported cells never execute and do not fail the run", async () => {
     const report = await runRuntimeEvalSuite({
       tasks: [imageGenerationOutputTask, manualCompactionResumeTask],

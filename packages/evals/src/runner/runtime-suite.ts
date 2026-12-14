@@ -111,6 +111,10 @@ export async function runRuntimeEvalSuite(input: {
       counts: countCapabilityCells(cells),
     };
   }
+  // A preflight failure has no execution but still invalidates the measurement.
+  const statuses = executions.map((execution) => execution.status);
+  if (matrix?.counts.not_run) statuses.push("invalid");
+  const status = aggregateEvalStatuses(statuses);
   return {
     schemaVersion: 1,
     suite: "runtime",
@@ -128,9 +132,8 @@ export async function runRuntimeEvalSuite(input: {
     rootSeed: input.rootSeed,
     profiles: input.profiles.map((profile) => ({ ...profile })),
     taskIds: input.tasks.map((task) => task.id),
-    // Not-run cells have no execution, so they must fail the run explicitly.
-    passed: executions.every((execution) => execution.passed) && (matrix?.counts.not_run ?? 0) === 0,
-    status: aggregateEvalStatuses(executions.map((execution) => execution.status)),
+    passed: status === "pass" || status === "degraded",
+    status,
     executions,
     ...(matrix && { matrix }),
   };

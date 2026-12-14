@@ -2302,18 +2302,25 @@ describe("runRuntimeEvalExecution", () => {
     expect(result.failures).toEqual([]);
   });
 
-  test("fails an execution whose provider request returned HTTP 400 even when the run recovered", async () => {
+  test("only the active provider endpoint can fail a recovered execution with HTTP 400", async () => {
     const server = Bun.serve({
       port: 0,
       fetch: () => Response.json({ error: { code: "invalid_value", param: "tools" } }, { status: 400 }),
     });
+    const other = Bun.serve({ port: 0, fetch: () => new Response(null, { status: 400 }) });
+    const base = `http://127.0.0.1:${server.port}/v1`;
+    const previous = process.env.OPENAI_BASE_URL;
+    process.env.OPENAI_BASE_URL = base;
     try {
       const colors = seededImagePair("scripted-seed");
       const result = await runScripted(readImagePairTask, (call, context) => {
         if (call === 2) return text(`A=${colors.a}; B=${colors.b}`);
         const [first, second] = lastUserText(context).match(/\S+\.png/g) ?? [];
-        // A rejected request the product recovers from, observed while the provider call is in flight.
-        const rejected = fetch(`http://127.0.0.1:${server.port}/v1/responses?key=secret`);
+        const rejected = Promise.all([
+          fetch(`${base}/responses?key=secret`),
+          fetch(`${base}/unrelated`),
+          fetch(`http://127.0.0.1:${other.port}/v1/responses`),
+        ]);
         return splitTextStream(
           assistantMessage(
             [
@@ -2332,6 +2339,9 @@ describe("runRuntimeEvalExecution", () => {
       ]);
       expect(JSON.stringify(result.execution.providerHttpErrors)).not.toContain("secret");
     } finally {
+      if (previous === undefined) delete process.env.OPENAI_BASE_URL;
+      else process.env.OPENAI_BASE_URL = previous;
+      other.stop(true);
       server.stop(true);
     }
   });

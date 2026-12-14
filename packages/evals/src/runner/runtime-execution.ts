@@ -52,7 +52,7 @@ export async function runRuntimeEvalExecution(input: {
 }): Promise<RuntimeEvalExecutionResult> {
   const { task, profile, seed } = input;
   const hardLimits = resolveEvalHardLimits(task.limits);
-  const http = collectProviderHttpErrors();
+  const http = collectProviderHttpErrors(profile.provider);
   const deadline = new RuntimeDeadline(task.limits.timeoutMs);
   const started = deadline.started;
   let root = "";

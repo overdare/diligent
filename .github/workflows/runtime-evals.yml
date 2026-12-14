@@ -16,7 +16,7 @@ on:
         options: [default, catalog]
         default: default
       capability:
-        description: "Optional capability for catalog runs: basic_response, web_search, image_read, image_generation, or compaction"
+        description: "Catalog filter: basic_response, tool_calling, web_search, image_read, image_generation, compaction, or new_model (requires provider and model)"
         required: false
         type: string
       task:
@@ -78,7 +78,8 @@ jobs:
     if: >-
       ${{
         !inputs.chatgpt_probe_models && inputs.provider != 'chatgpt' &&
-        (!inputs.hosted_probe_models || (github.event_name == 'push' && github.ref == 'refs/heads/main'))
+        ((github.event_name == 'workflow_dispatch' && !inputs.hosted_probe_models) ||
+         (github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.hosted_probe_models != ''))
       }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 360
@@ -92,7 +93,7 @@ jobs:
       EVAL_PROVIDER: ${{ matrix.probe.provider || inputs.provider || 'all' }}
       EVAL_MODELS: ${{ inputs.hosted_probe_models && 'catalog' || inputs.models || 'default' }}
       EVAL_MODEL: ${{ matrix.probe.modelId || inputs.model || '' }}
-      EVAL_CAPABILITY: ${{ inputs.hosted_probe_models && 'basic_response' || inputs.capability || '' }}
+      EVAL_CAPABILITY: ${{ inputs.hosted_probe_models && 'new_model' || inputs.capability || '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -141,8 +142,9 @@ jobs:
     name: ChatGPT OAuth (${{ matrix.model || 'selected profiles' }})
     if: >-
       ${{
-        (github.event_name == 'workflow_dispatch' && inputs.provider == 'chatgpt') ||
-        (github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.chatgpt_probe_models != '')
+        github.ref == 'refs/heads/main' &&
+        ((github.event_name == 'workflow_dispatch' && inputs.provider == 'chatgpt') ||
+         (github.event_name == 'push' && inputs.chatgpt_probe_models != ''))
       }}
     strategy:
       fail-fast: false
@@ -156,7 +158,7 @@ jobs:
       OPENAI_API_KEY: ""
       EVAL_MODELS: ${{ inputs.chatgpt_probe_models && 'catalog' || inputs.models || 'default' }}
       EVAL_MODEL: ${{ matrix.model || inputs.model || '' }}
-      EVAL_CAPABILITY: ${{ inputs.chatgpt_probe_models && 'basic_response' || inputs.capability || '' }}
+      EVAL_CAPABILITY: ${{ inputs.chatgpt_probe_models && 'new_model' || inputs.capability || '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -190,3 +192,61 @@ jobs:
           path: artifacts/evals/runtime-*
           if-no-files-found: warn
           retention-days: ${{ inputs.artifact_retention_days || 30 }}
+
+  compatibility-history:
+    needs: [runtime-evals, runtime-evals-chatgpt]
+    if: >-
+      ${{
+        !cancelled() && github.ref == 'refs/heads/main' &&
+        ((github.event_name == 'workflow_dispatch' && inputs.models == 'catalog') ||
+         (github.event_name == 'push' && (inputs.hosted_probe_models || inputs.chatgpt_probe_models)))
+      }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    # Serialize read/compare/publish across partial pushes and manual runs without cancelling pending comparisons.
+    concurrency:
+      group: compatibility-history-${{ (inputs.chatgpt_probe_models || inputs.provider == 'chatgpt') && 'chatgpt' || 'hosted' }}
+      queue: max
+    env:
+      HISTORY: compatibility-history-${{ (inputs.chatgpt_probe_models || inputs.provider == 'chatgpt') && 'chatgpt' || 'hosted' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: runtime-evals-${{ (inputs.chatgpt_probe_models || inputs.provider == 'chatgpt') && 'chatgpt' || 'ubuntu-latest' }}-${{ github.run_id }}-${{ github.run_attempt }}*
+          path: reports
+      - name: Load last measured results, including failed runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          previous=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$HISTORY&per_page=100" \
+            --jq '[.artifacts[] | select(.expired == false and .workflow_run.head_branch == "main" and
+              .workflow_run.repository_id == .workflow_run.head_repository_id)] | max_by(.id) | .id // empty')
+          if [ -n "$previous" ]; then
+            mkdir previous
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$previous/zip" > previous.zip
+            unzip -p previous.zip history.json > previous/history.json
+          fi
+      - name: Compare measured cells
+        run: bun packages/evals/src/compatibility-history.ts
+      - name: Report new regressions
+        if: ${{ hashFiles('regressions.md') != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh issue create --title "Model compatibility regression ($HISTORY, run $GITHUB_RUN_ID)" --body-file regressions.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.HISTORY }}
+          path: history.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 90

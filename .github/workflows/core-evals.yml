@@ -117,7 +117,7 @@ jobs:
   # ChatGPT OAuth runs only on the shared self-hosted runner; see the runtime-evals.yml ChatGPT job.
   core-evals-chatgpt:
     name: Core eval suite (ChatGPT OAuth, shared runner)
-    if: ${{ inputs.provider == 'chatgpt' }}
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && inputs.provider == 'chatgpt' }}
     runs-on: [self-hosted, diligent-chatgpt-oauth]
     timeout-minutes: 50
     env:

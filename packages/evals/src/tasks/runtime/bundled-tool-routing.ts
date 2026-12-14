@@ -69,6 +69,7 @@ export const bundledToolRoutingTask: RuntimeEvalTask<BundledToolRoutingWorld> = 
   id: "bundled-tool-routing",
   description: "Route a natural request to one of two normally assembled bundled tools with exact nested input.",
   fixtureVersion: "bundled-tool-routing-v3",
+  capability: "tool_calling",
   limits: {
     ...DEFAULT_RUNTIME_LIMITS,
     maxTurns: 2,
