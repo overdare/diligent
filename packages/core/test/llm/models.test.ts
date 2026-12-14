@@ -15,11 +15,12 @@ import {
 import { getDefaultModelRef, PROVIDER_MODEL_POLICIES } from "../../src/llm/provider-model-policy";
 
 describe("provider-scoped model catalog", () => {
-  it("exposes the documented Haiku 4.5 context limit for the pinned ID and alias", () => {
-    const card = resolveModel({ provider: "anthropic", modelId: "claude-haiku-4-5-20251001" });
-    expect(resolveModel({ provider: "anthropic", modelId: "claude-haiku-4-5" })).toBe(card);
-    expect(card.contextWindow).toBe(200_000);
-    expect(getModelInfoList().find((info) => sameModelRef(info, card))?.contextWindow).toBe(200_000);
+  it("keeps unversioned Haiku aliases usable without redirecting pinned Haiku 4.5 IDs", () => {
+    const card = resolveModel({ provider: "anthropic", modelId: "claude-haiku-5-5" });
+    expect(resolveModel({ provider: "anthropic", modelId: "claude-haiku" })).toBe(card);
+    expect(resolveModel({ provider: "anthropic", modelId: "haiku" })).toBe(card);
+    expect(findModel({ provider: "anthropic", modelId: "claude-haiku-4-5" })).toBeUndefined();
+    expect(findModel({ provider: "anthropic", modelId: "claude-haiku-4-5-20251001" })).toBeUndefined();
   });
 
   it.each(["gpt-6.1-terra", "gpt-6-luna"] as const)(

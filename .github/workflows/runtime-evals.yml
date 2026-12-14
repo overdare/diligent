@@ -4,13 +4,23 @@ on:
   workflow_dispatch:
     inputs:
       provider:
-        description: "Provider filter; all runs both providers"
+        description: "Provider filter; all runs the defaults (OpenAI and Anthropic, plus Gemini for catalog). chatgpt runs on the shared self-hosted runner."
         required: true
         type: choice
-        options: [all, openai, anthropic]
+        options: [all, openai, anthropic, gemini, zai-coding-plan, vertex, chatgpt]
         default: all
+      models:
+        description: "default runs the representative profiles; catalog runs the capability tasks on every catalog model"
+        required: true
+        type: choice
+        options: [default, catalog]
+        default: default
+      capability:
+        description: "Catalog filter: basic_response, tool_calling, web_search, image_read, image_generation, compaction, or new_model (requires provider and model)"
+        required: false
+        type: string
       task:
-        description: "Optional task ID; empty runs every runtime task"
+        description: "Optional task ID for default runs; empty runs every runtime task"
         required: false
         type: string
       model:
@@ -23,39 +33,67 @@ on:
         type: string
   workflow_call:
     inputs:
+      hosted_probe_models:
+        description: "JSON array of provider/modelId pairs to probe on Ubuntu after a main push"
+        type: string
+        required: false
+      chatgpt_probe_models:
+        description: "JSON array of model IDs selected by the post-merge compatibility workflow"
+        type: string
+        required: false
       artifact_retention_days:
         required: false
         type: number
         default: 90
     secrets:
+      # Default API-key runs validate their required credentials in the CLI. OAuth probes need none.
       OPENAI_API_KEY:
-        required: true
+        required: false
       ANTHROPIC_API_KEY:
-        required: true
+        required: false
+      GEMINI_API_KEY:
+        required: false
+      ZAI_CODING_PLAN_API_KEY:
+        required: false
+      VERTEX_ACCESS_TOKEN:
+        required: false
+      VERTEX_BASE_URL:
+        required: false
 
 concurrency:
-  group: ${{ github.repository }}-model-evals
+  # Each push covers a distinct set of new models. Do not replace a pending push with a later one.
+  group: ${{ github.repository }}-model-evals${{ inputs.chatgpt_probe_models && format('-oauth-{0}', github.run_id) || inputs.hosted_probe_models && format('-hosted-{0}', github.run_id) || '' }}
   cancel-in-progress: false
 
 permissions:
   contents: read
 
+env:
+  EVAL_TASK: ${{ inputs.task || '' }}
+  EVAL_SEED: ${{ inputs.seed || '' }}
+
 jobs:
   runtime-evals:
-    name: Runtime eval suite (shadow, ${{ matrix.os }})
+    name: Runtime eval suite (${{ matrix.os }}, ${{ matrix.probe.provider || inputs.provider || 'all' }} ${{ matrix.probe.modelId }})
+    if: >-
+      ${{
+        !inputs.chatgpt_probe_models && inputs.provider != 'chatgpt' &&
+        ((github.event_name == 'workflow_dispatch' && !inputs.hosted_probe_models) ||
+         (github.event_name == 'push' && github.ref == 'refs/heads/main' && inputs.hosted_probe_models != ''))
+      }}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 300
+    timeout-minutes: 360
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        # A catalog matrix samples models, not platforms, so it runs once on Ubuntu.
+        os: ${{ fromJSON((inputs.hosted_probe_models || inputs.models == 'catalog') && '["ubuntu-latest"]' || '["ubuntu-latest","windows-latest"]') }}
+        probe: ${{ fromJSON(inputs.hosted_probe_models || '[{"provider":"","modelId":""}]') }}
     env:
-      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
-      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
-      EVAL_PROVIDER: ${{ inputs.provider || 'all' }}
-      EVAL_TASK: ${{ inputs.task || '' }}
-      EVAL_MODEL: ${{ inputs.model || '' }}
-      EVAL_SEED: ${{ inputs.seed || '' }}
+      EVAL_PROVIDER: ${{ matrix.probe.provider || inputs.provider || 'all' }}
+      EVAL_MODELS: ${{ inputs.hosted_probe_models && 'catalog' || inputs.models || 'default' }}
+      EVAL_MODEL: ${{ matrix.probe.modelId || inputs.model || '' }}
+      EVAL_CAPABILITY: ${{ inputs.hosted_probe_models && 'new_model' || inputs.capability || '' }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -72,9 +110,18 @@ jobs:
       - run: bun install --frozen-lockfile
       - name: Run runtime eval suite
         shell: bash
+        env:
+          OPENAI_API_KEY: ${{ (env.EVAL_PROVIDER == 'all' || env.EVAL_PROVIDER == 'openai') && secrets.OPENAI_API_KEY || '' }}
+          ANTHROPIC_API_KEY: ${{ (env.EVAL_PROVIDER == 'all' || env.EVAL_PROVIDER == 'anthropic') && secrets.ANTHROPIC_API_KEY || '' }}
+          GEMINI_API_KEY: ${{ (env.EVAL_PROVIDER == 'all' || env.EVAL_PROVIDER == 'gemini') && secrets.GEMINI_API_KEY || '' }}
+          ZAI_CODING_PLAN_API_KEY: ${{ env.EVAL_PROVIDER == 'zai-coding-plan' && secrets.ZAI_CODING_PLAN_API_KEY || '' }}
+          VERTEX_ACCESS_TOKEN: ${{ env.EVAL_PROVIDER == 'vertex' && secrets.VERTEX_ACCESS_TOKEN || '' }}
+          VERTEX_BASE_URL: ${{ env.EVAL_PROVIDER == 'vertex' && secrets.VERTEX_BASE_URL || '' }}
         run: |
           args=(runtime)
           if [ "$EVAL_PROVIDER" != "all" ]; then args+=(--provider "$EVAL_PROVIDER"); fi
+          if [ "$EVAL_MODELS" = "catalog" ]; then args+=(--models catalog); fi
+          if [ -n "$EVAL_CAPABILITY" ]; then args+=(--capability "$EVAL_CAPABILITY"); fi
           if [ -n "$EVAL_TASK" ]; then args+=(--task "$EVAL_TASK"); fi
           if [ -n "$EVAL_MODEL" ]; then args+=(--model "$EVAL_MODEL"); fi
           if [ -n "$EVAL_SEED" ]; then args+=(--seed "$EVAL_SEED"); fi
@@ -83,7 +130,123 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: runtime-evals-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}
-          path: artifacts/evals/runtime-*.json
+          name: runtime-evals-${{ matrix.os }}-${{ github.run_id }}-${{ github.run_attempt }}${{ inputs.hosted_probe_models && format('-{0}', strategy.job-index) || '' }}
+          path: artifacts/evals/runtime-*
           if-no-files-found: warn
           retention-days: ${{ inputs.artifact_retention_days || 30 }}
+
+  # ChatGPT OAuth runs only on the shared self-hosted runner that holds the approved test account's credential file.
+  # Credentials never enter GitHub: the runner's .env sets DILIGENT_EVAL_CHATGPT_AUTH_FILE. Never add pull_request
+  # triggers to this workflow; see docs/guide/evals.md before changing runner access.
+  runtime-evals-chatgpt:
+    name: ChatGPT OAuth (${{ matrix.model || 'selected profiles' }})
+    if: >-
+      ${{
+        github.ref == 'refs/heads/main' &&
+        ((github.event_name == 'workflow_dispatch' && inputs.provider == 'chatgpt') ||
+         (github.event_name == 'push' && inputs.chatgpt_probe_models != ''))
+      }}
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        model: ${{ fromJSON(inputs.chatgpt_probe_models || '[""]') }}
+    runs-on: [self-hosted, diligent-chatgpt-oauth]
+    timeout-minutes: 360
+    env:
+      # The ChatGPT path must never borrow an API key; clear any machine-level value.
+      OPENAI_API_KEY: ""
+      EVAL_MODELS: ${{ inputs.chatgpt_probe_models && 'catalog' || inputs.models || 'default' }}
+      EVAL_MODEL: ${{ matrix.model || inputs.model || '' }}
+      EVAL_CAPABILITY: ${{ inputs.chatgpt_probe_models && 'new_model' || inputs.capability || '' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - run: bun install --frozen-lockfile
+      - name: Check the dedicated OAuth store
+        shell: bash
+        run: |
+          if [ -z "${DILIGENT_EVAL_CHATGPT_AUTH_FILE:-}" ]; then
+            echo "::error::DILIGENT_EVAL_CHATGPT_AUTH_FILE is not set in the runner environment."
+            exit 1
+          fi
+      - name: Run runtime eval suite
+        shell: bash
+        run: |
+          args=(runtime --provider chatgpt --non-interactive --chatgpt-auth-file "$DILIGENT_EVAL_CHATGPT_AUTH_FILE")
+          if [ "$EVAL_MODELS" = "catalog" ]; then args+=(--models catalog); fi
+          if [ -n "$EVAL_CAPABILITY" ]; then args+=(--capability "$EVAL_CAPABILITY"); fi
+          if [ -n "$EVAL_TASK" ]; then args+=(--task "$EVAL_TASK"); fi
+          if [ -n "$EVAL_MODEL" ]; then args+=(--model "$EVAL_MODEL"); fi
+          if [ -n "$EVAL_SEED" ]; then args+=(--seed "$EVAL_SEED"); fi
+          bun run eval "${args[@]}"
+      - name: Upload runtime eval report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: runtime-evals-chatgpt-${{ github.run_id }}-${{ github.run_attempt }}${{ inputs.chatgpt_probe_models && format('-{0}', strategy.job-index) || '' }}
+          path: artifacts/evals/runtime-*
+          if-no-files-found: warn
+          retention-days: ${{ inputs.artifact_retention_days || 30 }}
+
+  compatibility-history:
+    needs: [runtime-evals, runtime-evals-chatgpt]
+    if: >-
+      ${{
+        !cancelled() && github.ref == 'refs/heads/main' &&
+        ((github.event_name == 'workflow_dispatch' && inputs.models == 'catalog') ||
+         (github.event_name == 'push' && (inputs.hosted_probe_models || inputs.chatgpt_probe_models)))
+      }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      actions: read
+      issues: write
+    # Serialize read/compare/publish across partial pushes and manual runs without cancelling pending comparisons.
+    concurrency:
+      group: compatibility-history-${{ (inputs.chatgpt_probe_models || inputs.provider == 'chatgpt') && 'chatgpt' || 'hosted' }}
+      queue: max
+    env:
+      HISTORY: compatibility-history-${{ (inputs.chatgpt_probe_models || inputs.provider == 'chatgpt') && 'chatgpt' || 'hosted' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: 1.4.5
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: runtime-evals-${{ (inputs.chatgpt_probe_models || inputs.provider == 'chatgpt') && 'chatgpt' || 'ubuntu-latest' }}-${{ github.run_id }}-${{ github.run_attempt }}*
+          path: reports
+      - name: Load last measured results, including failed runs
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          previous=$(gh api "repos/$GITHUB_REPOSITORY/actions/artifacts?name=$HISTORY&per_page=100" \
+            --jq '[.artifacts[] | select(.expired == false and .workflow_run.head_branch == "main" and
+              .workflow_run.repository_id == .workflow_run.head_repository_id)] | max_by(.id) | .id // empty')
+          if [ -n "$previous" ]; then
+            mkdir previous
+            gh api "repos/$GITHUB_REPOSITORY/actions/artifacts/$previous/zip" > previous.zip
+            unzip -p previous.zip history.json > previous/history.json
+          fi
+      - name: Compare measured cells
+        run: bun packages/evals/src/compatibility-history.ts
+      - name: Report new regressions
+        if: ${{ hashFiles('regressions.md') != '' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh issue create --title "Model compatibility regression ($HISTORY, run $GITHUB_RUN_ID)" --body-file regressions.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.HISTORY }}
+          path: history.json
+          if-no-files-found: error
+          overwrite: true
+          retention-days: 90
