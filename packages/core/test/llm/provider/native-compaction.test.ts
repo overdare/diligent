@@ -78,7 +78,7 @@ afterEach(() => {
 });
 
 describe("native compaction adapters", () => {
-  test.each(["gpt-6.2-astra", "gpt-6.2-sol"])(
+  test.each(["gpt-6.3-astra", "gpt-6.2-astra", "gpt-6.2-sol"])(
     "compacts %s with reusable instructions before retained history",
     async (modelId) => {
       let capturedBody: Record<string, unknown> = {};
