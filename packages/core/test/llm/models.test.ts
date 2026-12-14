@@ -15,6 +15,15 @@ import {
 import { getDefaultModelRef, PROVIDER_MODEL_POLICIES } from "../../src/llm/provider-model-policy";
 
 describe("provider-scoped model catalog", () => {
+  it.each([
+    ["gemini-4-argon", "gemini-4-carbon"],
+    ["gemini-2.5-pro", "gemini-3.8-flash"],
+    ["gemini-2.5-flash", "gemini-3.5-flash-lite"],
+  ] as const)("resolves routed Gemini ID %s to %s", (legacy, canonical) => {
+    expect(resolveModel({ provider: "gemini", modelId: legacy })).toBe(
+      resolveModel({ provider: "gemini", modelId: canonical }),
+    );
+  });
   it("keeps unversioned Haiku aliases usable without redirecting pinned Haiku 4.5 IDs", () => {
     const card = resolveModel({ provider: "anthropic", modelId: "claude-haiku-5-5" });
     expect(resolveModel({ provider: "anthropic", modelId: "claude-haiku" })).toBe(card);
