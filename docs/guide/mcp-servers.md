@@ -62,10 +62,17 @@ Server tools are namespaced as `mcp__<server>__<tool>` (sanitized to `[a-zA-Z0-9
 
 ## Tool loading (eager vs lazy)
 
-By default every enabled tool from every connected server is exposed to the model as its own function (`mcp__<server>__<tool>`), with its full input schema. This is fine for a few servers, but the per-turn context cost grows with the number of tools. To keep that cost roughly flat as you add servers, Diligent can switch to a **lazy** surface that exposes only two proxy tools:
+In eager mode, every enabled server tool is exposed as its own function (`mcp__<server>__<tool>`) with its full input schema. In lazy mode, only two tool proxies are needed:
 
-- `mcp_search_tools` — discover tools and get their input schemas on demand. Call it with no arguments to list everything, a `query` to keyword-search, or a `server` to scope. Its description also carries a compact `server → tool names` index so the model always knows what exists.
+- `mcp_search_tools` — browse short summaries, then look up the schema for one exact `server` + `tool` pair. Its description lists server names and tool counts as space permits, not every tool name.
+  An exact tool name ranks first. Other queries use keyword matches against the server, tool name, and description; ties retain catalog order.
 - `mcp_run_tool` — invoke a discovered tool by `server` + `tool`, passing the tool's `args`. Approval and result handling are identical to the eager per-tool path.
+
+For example, to search a documentation server:
+
+1. Call `mcp_search_tools` with `{"server":"docs","query":"create page"}`. The response contains `total` and up to ten `matches`, each with a server, a raw tool name, and a one-line description if provided. Omit `query` to browse; omit `server` to search across servers. When `nextOffset` is present, pass it as `offset` with the same search to continue.
+2. Call `mcp_search_tools` with `{"server":"docs","tool":"create_page"}` to read that tool's advertised `inputSchema`. An unknown pair returns an error rather than falling back to another server. If you already know the pair, skip the summary search.
+3. Call `mcp_run_tool` with `{"server":"docs","tool":"create_page","args":{"title":"Release notes"}}`, using the arguments defined by that schema.
 
 Configure this globally under a top-level `mcp` object:
 
@@ -82,9 +89,10 @@ Configure this globally under a top-level `mcp` object:
 
 Notes:
 
-- `auto` keeps small setups unchanged (behaves exactly like `eager` below the threshold) and only switches large multi-server setups to the lazy surface.
+- `auto` keeps the eager surface at or below the threshold and switches to lazy above it, even if all tools belong to one server.
 - Per-server `enabled` and per-tool `tools` toggles still apply in both modes — disabled tools never appear in search results or become callable.
 - Lazy mode uses proxy execution (the model calls `mcp_run_tool`), so provider-native tool-schema validation is deferred to the server; the schema returned by `mcp_search_tools` tells the model the exact argument shape.
+- [Client-side tool search](tool-settings.md#client-side-tool-search) governs the assembled Diligent tools, not the downstream MCP catalog. With lazy MCP loading it may defer the two proxies themselves: discover `mcp_search_tools` or `mcp_run_tool` by name if they are not advertised up front. Hosts can include both names in `toolSearchPolicy.coreTools` to keep them immediately available. With eager MCP loading, individual namespaced tools can instead participate in client-side discovery.
 
 ## Tool results
 

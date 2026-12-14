@@ -3,6 +3,7 @@
 import type { Tool, ToolResult } from "@diligent/core/tool-contract";
 import { z } from "zod";
 import { isAbsolute, stripExtendedLengthPrefix } from "../util/path";
+import { readFilePage } from "./read-page";
 import { createTextRenderPayload, summarizeRenderText } from "./render-payload";
 
 const ReadParams = z.object({
@@ -14,6 +15,15 @@ const ReadParams = z.object({
     .optional()
     .describe("Line number to start reading from (1-indexed). Only provide for large files"),
   limit: z.number().int().positive().optional().describe("Maximum number of lines to read. Default: 2000"),
+  page: z
+    .object({
+      format: z.enum(["text", "json"]),
+      pointer: z.string().max(16_384).optional().describe("JSON Pointer to select; defaults to the document root"),
+      cursor: z.string().min(1).max(128).optional().describe("Continuation returned for the same file and selection"),
+    })
+    .strict()
+    .optional()
+    .describe("Read one bounded page instead of numbered lines; omit cursor for the first page"),
 });
 
 const BINARY_EXTENSIONS = new Set([
@@ -67,6 +77,8 @@ const DEFAULT_LIMIT = 2000;
 
 /** Host-only: request complete unnumbered text with this byte cap; only a complete text result carries the marker. */
 export const RAW_TEXT_READ = Symbol("rawTextRead");
+/** The original is already on disk. Nested history does not need a second spill of the page. */
+export const FILE_PAGE_READ = Symbol("filePageRead");
 
 function extensionOf(filePath: string): string | null {
   const dotIdx = filePath.lastIndexOf(".");
@@ -115,10 +127,11 @@ function binaryReadResult(filePath: string, size: number, rawTextRequested: bool
 export function createReadTool(): Tool<typeof ReadParams> {
   return {
     name: "read",
-    description: "Read a file from the filesystem. Returns file contents with line numbers.",
+    description: "Read a file with line numbers, or page through UTF-8 text and JSON, including saved tool output.",
     parameters: ReadParams,
+    preserveEmptyArgs: ["page"],
     supportParallel: true,
-    async execute(args, ctx): Promise<ToolResult & { [RAW_TEXT_READ]?: true }> {
+    async execute(args, ctx): Promise<ToolResult & { [RAW_TEXT_READ]?: true; [FILE_PAGE_READ]?: true }> {
       const file_path = stripExtendedLengthPrefix(args.file_path);
       const { offset, limit } = args;
       if (!isAbsolute(file_path)) {
@@ -138,7 +151,21 @@ export function createReadTool(): Tool<typeof ReadParams> {
       }
 
       // 2. Binary detection by extension
-      if (isBinaryByExtension(file_path)) return binaryReadResult(file_path, file.size, typeof rawLimit === "number");
+      if (isBinaryByExtension(file_path))
+        return binaryReadResult(file_path, file.size, args.page !== undefined || typeof rawLimit === "number");
+
+      if (args.page) {
+        if (offset !== undefined || limit !== undefined || rawLimit !== undefined)
+          return { output: "Cannot combine page mode with line or module reads.", metadata: { error: true } };
+        try {
+          return { output: await readFilePage(file_path, args.page, ctx.signal), [FILE_PAGE_READ]: true };
+        } catch (error) {
+          return {
+            output: `Error reading file page: ${error instanceof Error ? error.message : String(error)}`,
+            metadata: { error: true },
+          };
+        }
+      }
 
       // 3. Binary detection by content sampling
       try {

@@ -1,8 +1,8 @@
 // @summary Responses API SSE event state machine and handleResponsesAPIEvents for OpenAI-format providers
 import type { EventStream } from "../../../event-stream";
-import type { ContentBlock } from "../../../types";
+import type { ContentBlock, ToolCallBlock } from "../../../types";
 import type { Model, ProviderEvent, ProviderExchange, ProviderResult } from "../../types";
-import { ProviderError, ProviderErrorType } from "../../types";
+import { CLIENT_TOOL_SEARCH_NAME, ProviderError, ProviderErrorType } from "../../types";
 import { OpenAIContentAccumulator } from "./content-accumulator";
 import { mapStopReason, mapUsage } from "./responses";
 import { classifyOpenAIFamilyError } from "./shared";
@@ -36,7 +36,13 @@ type ResponsesAPIDecodedEvent =
   | { kind: "tool_call_args_delta"; itemId?: string; delta: string }
   | { kind: "reasoning_done"; itemId?: string; encryptedContent?: string; summaryText: string }
   | { kind: "message_done"; blocks: ContentBlock[] }
-  | { kind: "tool_call_done"; id: string; name: string; args: string }
+  | {
+      kind: "tool_call_done";
+      id: string;
+      name: string;
+      args: string;
+      responsesItemType: NonNullable<ToolCallBlock["responsesItemType"]>;
+    }
   | { kind: "provider_web_call_done"; item: Record<string, unknown> }
   | {
       kind: "response_completed";
@@ -83,6 +89,14 @@ function decodeResponsesAPIEvent(event: Record<string, unknown>): ResponsesAPIDe
       if (item.type === "web_search_call") {
         return { kind: "provider_web_call_start", item };
       }
+      if (item.type === "tool_search_call" && item.execution === "client") {
+        return {
+          kind: "tool_call_start",
+          id: (item.call_id as string) ?? "",
+          itemId: typeof item.id === "string" ? item.id : undefined,
+          name: CLIENT_TOOL_SEARCH_NAME,
+        };
+      }
       if (item.type !== "function_call") return undefined;
       return {
         kind: "tool_call_start",
@@ -113,9 +127,20 @@ function decodeResponsesAPIEvent(event: Record<string, unknown>): ResponsesAPIDe
       if (item.type === "function_call") {
         return {
           kind: "tool_call_done",
+          responsesItemType: item.type,
           id: (item.call_id as string) ?? "",
           name: (item.name as string) ?? "",
           args: (item.arguments as string) ?? "",
+        };
+      }
+      if (item.type === "tool_search_call" && item.execution === "client") {
+        const args = typeof item.arguments === "string" ? item.arguments : JSON.stringify(item.arguments ?? {});
+        return {
+          kind: "tool_call_done",
+          responsesItemType: item.type,
+          id: (item.call_id as string) ?? "",
+          name: CLIENT_TOOL_SEARCH_NAME,
+          args,
         };
       }
       if (item.type === "web_search_call") {
@@ -223,6 +248,7 @@ function reduceResponsesAPIEvent(
         id: event.id,
         name: event.name,
         arguments: event.args,
+        responsesItemType: event.name === CLIENT_TOOL_SEARCH_NAME ? event.responsesItemType : undefined,
         parseArguments: parseResponsesToolArguments,
       });
     }

@@ -1,6 +1,6 @@
 // @summary Zod schemas for Diligent protocol domain models and event payloads
 import { z } from "zod";
-import { ContentBlockSchema, ImageBlockSchema, LocalImageBlockSchema } from "./content-blocks";
+import { ContentBlockSchema, ImageBlockSchema, LocalImageBlockSchema, ResponsesCallTypeSchema } from "./content-blocks";
 import { ToolRenderPayloadSchema } from "./tool-render";
 
 // Re-export content block and tool render types from focused sub-files.
@@ -127,6 +127,37 @@ export const AssistantMessageTimingSchema = z.object({
 });
 export type AssistantMessageTiming = z.infer<typeof AssistantMessageTimingSchema>;
 
+const AnthropicToolSearchBlockSchema = z.discriminatedUnion("type", [
+  z.object({
+    type: z.literal("server_tool_use"),
+    id: z.string(),
+    name: z.enum(["tool_search_tool_bm25", "tool_search_tool_regex"]),
+    input: z.record(z.string(), z.unknown()),
+    caller: z
+      .discriminatedUnion("type", [
+        z.object({ type: z.literal("direct") }),
+        z.object({ type: z.literal("code_execution_20250825"), tool_id: z.string() }),
+        z.object({ type: z.literal("code_execution_20260120"), tool_id: z.string() }),
+      ])
+      .optional(),
+  }),
+  z.object({
+    type: z.literal("tool_search_tool_result"),
+    tool_use_id: z.string(),
+    content: z.discriminatedUnion("type", [
+      z.object({
+        type: z.literal("tool_search_tool_search_result"),
+        tool_references: z.array(z.object({ type: z.literal("tool_reference"), tool_name: z.string() })),
+      }),
+      z.object({
+        type: z.literal("tool_search_tool_result_error"),
+        error_code: z.enum(["invalid_tool_input", "unavailable", "too_many_requests", "execution_time_exceeded"]),
+        error_message: z.string().nullable().optional(),
+      }),
+    ]),
+  }),
+]);
+
 export const AssistantMessageSchema = z.object({
   role: z.literal("assistant"),
   content: z.array(ContentBlockSchema),
@@ -135,6 +166,18 @@ export const AssistantMessageSchema = z.object({
   stopReason: StopReasonSchema,
   timestamp: z.number().int(),
   timing: AssistantMessageTimingSchema.optional(),
+  providerState: z
+    .object({
+      provider: z.literal("anthropic"),
+      paused: z.boolean().optional(),
+      toolSearchBlocks: z.array(
+        z.object({
+          index: z.number().int().nonnegative(),
+          block: AnthropicToolSearchBlockSchema,
+        }),
+      ),
+    })
+    .optional(),
 });
 export type AssistantMessage = z.infer<typeof AssistantMessageSchema>;
 
@@ -142,6 +185,7 @@ export const ToolResultMessageSchema = z.object({
   role: z.literal("tool_result"),
   toolCallId: z.string(),
   toolName: z.string(),
+  responsesItemType: ResponsesCallTypeSchema.optional(),
   output: z.string(),
   outputImages: z.array(ImageBlockSchema).optional(),
   isError: z.boolean(),

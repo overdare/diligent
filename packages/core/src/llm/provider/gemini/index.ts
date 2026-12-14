@@ -50,10 +50,16 @@ export function buildGeminiTools(tools: ToolDefinition[]): ToolSet {
     (definition) => definition.kind === "provider_builtin" && definition.capability === "web",
   );
   const compatibleTools = tools.map((definition): ToolDefinition => {
-    if (definition.kind !== "function") return definition;
+    if (definition.kind === "provider_builtin") return definition;
+    const schema = definition.kind === "client_tool_search" ? definition.parameters : definition.inputSchema;
     // Resolve refs before moving root branches. Only native-web requests need size-driven pruning.
-    const compatible = normalizeGeminiToolSchema(definition.inputSchema, hasNativeWeb ? undefined : Infinity);
-    return { ...definition, inputSchema: asObjectJsonSchema(compatible) };
+    const compatible = normalizeGeminiToolSchema(schema, hasNativeWeb ? undefined : Infinity);
+    return {
+      kind: "function",
+      name: definition.name,
+      description: definition.description,
+      inputSchema: asObjectJsonSchema(compatible),
+    };
   });
   const result = convertToAISDKTools(compatibleTools);
   if (hasNativeWeb) {

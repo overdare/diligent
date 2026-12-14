@@ -78,6 +78,7 @@ async function assembledExecution(
 ): Promise<RuntimeEvalExecution<McpLazyToolWorld>> {
   const seed = "shared-seed-123";
   let call = 0;
+  let selected: { server: string; tool: string };
   const result = await runRuntimeEvalExecution({
     task: mcpLazyToolTask,
     seed,
@@ -118,6 +119,26 @@ async function assembledExecution(
         ])(model, context, options);
       }
       if (call === 2) {
+        const summary = context.messages.find(
+          (msg) => msg.role === "tool_result" && msg.toolCallId === "mcp-search-call-1",
+        );
+        if (summary?.role !== "tool_result") throw new Error("Missing MCP summaries");
+        const { matches } = JSON.parse(summary.output);
+        expect(matches[0]).not.toHaveProperty("inputSchema");
+        selected = { server: matches[0].server, tool: matches[0].tool };
+        return sequenceStream([
+          assistantMessage(
+            [{ type: "tool_call", id: "mcp-schema-call", name: "mcp_search_tools", input: selected }],
+            "tool_use",
+          ),
+        ])(model, context, options);
+      }
+      if (call === 3) {
+        const detail = context.messages.find(
+          (msg) => msg.role === "tool_result" && msg.toolCallId === "mcp-schema-call",
+        );
+        if (detail?.role !== "tool_result") throw new Error("Missing MCP schema");
+        expect(JSON.parse(detail.output).inputSchema.properties).toHaveProperty("deployment");
         return sequenceStream([
           assistantMessage(
             [
@@ -127,8 +148,7 @@ async function assembledExecution(
                 id: "mcp-run-call-2",
                 name: "mcp_run_tool",
                 input: {
-                  server: "fixture-logistics",
-                  tool: "coordinate_sterile_field_unit",
+                  ...selected,
                   args: requestFor(seed),
                 },
               },

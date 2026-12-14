@@ -77,6 +77,8 @@ function makeContext(config: AppConfig, overrides?: Partial<CommandContext>): Co
 
 describe("modelCommand picker", () => {
   it.each([
+    ["openai", "gpt-6.3-astra"],
+    ["chatgpt", "gpt-6.3-astra"],
     ["openai", "gpt-6.2-astra"],
     ["openai", "gpt-6.2-sol"],
     ["chatgpt", "gpt-6.2-astra"],

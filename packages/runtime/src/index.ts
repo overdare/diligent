@@ -193,6 +193,9 @@ export type {
   TextGenerationInput,
   TextGenerationOptions,
   ToolCatalogResult,
+  ToolSearchGroup,
+  ToolSearchMode,
+  ToolSearchPolicy,
   ToolStateEntry,
   ToolStateReason,
   UserInputQuestion,
@@ -201,11 +204,14 @@ export type {
   UserInputSource,
 } from "./tools";
 export {
+  applyToolSearch,
   buildDefaultTools,
   buildToolCatalog,
+  classifyToolExposure,
   collectBundledHooks,
   createApplyPatchTool,
   createBashTool,
+  createBm25Index,
   createBundledAgentLoopHooks,
   createEditTool,
   createGlobTool,
@@ -231,5 +237,6 @@ export {
   registerSkillTool,
   requestToolApproval,
   requestToolUserInput,
+  supportsClientToolSearch,
 } from "./tools";
 export type { TerminalChild, TerminalSpawner, TerminalSpawnOptions } from "./util/process";

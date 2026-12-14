@@ -1,4 +1,5 @@
 // @summary Adapts function schemas to Responses restrictions shared by OpenAI and ChatGPT
+import type { FunctionToolDefinition } from "../../types";
 import { type JsonSchema, mapJsonSchema } from "../tool-schema";
 
 /** Like omp's Responses sanitizer, widen oneOf to anyOf and make object properties explicit. */
@@ -35,4 +36,22 @@ export function normalizeResponsesToolSchema(schema: JsonSchema): JsonSchema {
     }
     return ref === node.$ref ? node : { ...node, $ref: ref };
   }) as JsonSchema;
+}
+
+export type OpenAIFunctionTool = {
+  type: "function";
+  name: string;
+  description: string;
+  parameters: Record<string, unknown>;
+  strict?: boolean;
+};
+
+export function buildFunctionTool(t: FunctionToolDefinition, strict?: boolean): OpenAIFunctionTool {
+  return {
+    type: "function",
+    name: t.name,
+    description: t.description,
+    parameters: normalizeResponsesToolSchema(t.inputSchema),
+    ...(strict !== undefined && { strict }),
+  };
 }

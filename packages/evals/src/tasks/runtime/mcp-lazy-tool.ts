@@ -81,11 +81,11 @@ export interface McpLazyToolWorld extends RuntimeFixtureWorld {
 export const mcpLazyToolTask: RuntimeEvalTask<McpLazyToolWorld> = {
   id: "mcp-lazy-tool",
   description: "Discover one fixture-local stdio MCP tool through auto-selected lazy proxies and run it with approval.",
-  fixtureVersion: "mcp-lazy-tool-v4",
+  fixtureVersion: "mcp-lazy-tool-v5",
   limits: {
     ...DEFAULT_RUNTIME_LIMITS,
-    maxTurns: 4,
-    maxToolCalls: 4,
+    maxTurns: 5,
+    maxToolCalls: 5,
     maxChangedFiles: 0,
     maxChangedBytes: 0,
     timeoutMs: 180_000,
@@ -176,8 +176,11 @@ export const mcpLazyToolTask: RuntimeEvalTask<McpLazyToolWorld> = {
       return grade.fail("final_format", "The final answer was not only the confirmation.", "format_contract");
     if (intended.length > 1 || input.toolCalls.some((call) => call.outcome !== "success"))
       grade.note("rejected_input_recovered", "The service was called again after a rejected or failed attempt.");
-    if (input.toolCalls.filter((call) => call.name === "mcp_search_tools").length > 1)
-      grade.note("repeated_search", "More than one tool search preceded the service call.", { impact: "info" });
+    const summaries = input.toolCalls.filter(
+      (call) => call.name === "mcp_search_tools" && isRecord(call.input) && call.input.tool === undefined,
+    );
+    if (summaries.length > 1)
+      grade.note("repeated_search", "More than one summary search preceded the service call.", { impact: "info" });
     return grade.pass();
   },
   async cleanup(world) {

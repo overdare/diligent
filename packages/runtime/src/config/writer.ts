@@ -19,6 +19,7 @@ const JSONC_FORMAT_OPTIONS = {
 
 type ConflictPolicy = NonNullable<NonNullable<DiligentConfig["tools"]>["conflictPolicy"]>;
 type CodeMode = NonNullable<NonNullable<DiligentConfig["tools"]>["codeMode"]>;
+type ToolSearch = NonNullable<NonNullable<DiligentConfig["tools"]>["toolSearch"]>;
 
 interface BasePluginConfig {
   package: string;
@@ -49,6 +50,7 @@ export interface StoredToolsConfig {
   }>;
   conflictPolicy?: Exclude<ConflictPolicy, "error">;
   codeMode?: Exclude<CodeMode, "on">;
+  toolSearch?: ToolSearch;
 }
 
 export interface WriteToolsConfigResult {
@@ -135,7 +137,7 @@ export async function saveGlobalExperimentOverrides(overrides: Record<string, bo
 }
 
 export function normalizeStoredToolsConfig(
-  tools: DiligentConfig["tools"] | (ToolConfigPatch & { codeMode?: CodeMode }) | undefined,
+  tools: DiligentConfig["tools"] | (ToolConfigPatch & { codeMode?: CodeMode; toolSearch?: ToolSearch }) | undefined,
 ): StoredToolsConfig | undefined {
   if (!tools) return undefined;
 
@@ -144,8 +146,9 @@ export function normalizeStoredToolsConfig(
   const plugins = normalizePluginConfigs(tools.plugins);
   const conflictPolicy = tools.conflictPolicy && tools.conflictPolicy !== "error" ? tools.conflictPolicy : undefined;
   const codeMode = tools.codeMode && tools.codeMode !== "on" ? tools.codeMode : undefined;
+  const toolSearch = tools.toolSearch;
 
-  if (webAction === undefined && !normalizedBuiltin && !plugins && !conflictPolicy && !codeMode) {
+  if (webAction === undefined && !normalizedBuiltin && !plugins && !conflictPolicy && !codeMode && !toolSearch) {
     return undefined;
   }
 
@@ -155,6 +158,7 @@ export function normalizeStoredToolsConfig(
     ...(plugins ? { plugins } : {}),
     ...(conflictPolicy ? { conflictPolicy } : {}),
     ...(codeMode ? { codeMode } : {}),
+    ...(toolSearch ? { toolSearch } : {}),
   };
 }
 
@@ -162,19 +166,8 @@ export function applyToolConfigPatch(
   current: DiligentConfig["tools"] | undefined,
   patch: ToolConfigPatch,
 ): StoredToolsConfig | undefined {
-  const nextWebAction = patch.web_action ?? current?.web_action;
-  const mergedBuiltin = mergeBooleanMaps(current?.builtin, patch.builtin);
-  const mergedPlugins = mergePluginPatches(current?.plugins ?? [], patch.plugins ?? []);
-  const nextConflictPolicy = patch.conflictPolicy ?? current?.conflictPolicy;
-
-  // Code mode is file-config only; tool-settings patches must keep the stored value intact.
-  return normalizeStoredToolsConfig({
-    web_action: nextWebAction,
-    builtin: mergedBuiltin,
-    plugins: mergedPlugins,
-    conflictPolicy: nextConflictPolicy,
-    codeMode: current?.codeMode,
-  });
+  const updated = updateToolsSubtree(JSON.stringify({ tools: current }), current, patch);
+  return normalizeStoredToolsConfig(parseJsonc(updated).tools);
 }
 
 export async function writeProjectToolsConfig(cwd: string, patch: ToolConfigPatch): Promise<WriteToolsConfigResult> {
@@ -329,19 +322,20 @@ async function writeToolsConfigAtPath(configPath: string, patch: ToolConfigPatch
     content = await file.text();
   }
 
-  const parsed = parseJsonc(content);
-  const validatedCurrent = DiligentConfigSchema.safeParse(parsed);
-  const currentConfig = validatedCurrent.success ? validatedCurrent.data : ({} as DiligentConfig);
-
-  const nextTools = applyToolConfigPatch(currentConfig.tools, patch);
-  const updatedText = updateToolsSubtree(content, nextTools);
-  await Bun.write(configPath, updatedText);
+  const parseErrors: ParseError[] = [];
+  const parsed = parseJsonc(content, parseErrors, { allowTrailingComma: true, allowEmptyContent: true });
+  if (parseErrors.length > 0) {
+    throw new Error(`Failed to parse existing config at ${configPath}`);
+  }
+  const updatedText = updateToolsSubtree(content, parsed?.tools, patch);
 
   const reparsed = parseJsonc(updatedText);
   const result = DiligentConfigSchema.safeParse(reparsed);
   if (!result.success) {
     throw new Error(`Failed to validate updated config at ${configPath}: ${result.error.message}`);
   }
+
+  await Bun.write(configPath, updatedText);
 
   return {
     configPath,
@@ -350,12 +344,77 @@ async function writeToolsConfigAtPath(configPath: string, patch: ToolConfigPatch
   };
 }
 
-function updateToolsSubtree(content: string, tools: StoredToolsConfig | undefined): string {
-  const edits = modify(content, ["tools"], tools, { formattingOptions: JSONC_FORMAT_OPTIONS });
-  const updated = applyEdits(content, edits);
+function updateToolsSubtree(
+  content: string,
+  currentTools: DiligentConfig["tools"] | undefined,
+  patch: ToolConfigPatch,
+): string {
+  let updated = content;
+  if (patch.web_action !== undefined) {
+    const value = patch.web_action === false ? false : undefined;
+    if (currentTools?.web_action !== value) updated = applyConfigEdit(updated, ["tools", "web_action"], value);
+  }
+  if (patch.conflictPolicy !== undefined) {
+    const value = patch.conflictPolicy === "error" ? undefined : patch.conflictPolicy;
+    if (currentTools?.conflictPolicy !== value) updated = applyConfigEdit(updated, ["tools", "conflictPolicy"], value);
+  }
+  updated = updateBooleanMap(updated, ["tools", "builtin"], currentTools?.builtin, patch.builtin);
+
+  const plugins: StoredPluginConfig[] = [...(currentTools?.plugins ?? [])];
+  for (const pluginPatch of patch.plugins ?? []) {
+    const index = plugins.findIndex((plugin) => plugin.package === pluginPatch.package);
+    if (pluginPatch.remove) {
+      if (index >= 0) {
+        updated = applyConfigEdit(updated, ["tools", "plugins", index], undefined);
+        plugins.splice(index, 1);
+      }
+      continue;
+    }
+    if (index < 0) {
+      const plugin = normalizePluginConfigs([pluginPatch])![0];
+      updated = applyConfigEdit(updated, ["tools", "plugins", plugins.length], plugin);
+      plugins.push(plugin);
+      continue;
+    }
+    const current = plugins[index];
+    if (pluginPatch.enabled !== undefined) {
+      const value = pluginPatch.enabled === false ? false : undefined;
+      if (current.enabled !== value) {
+        updated = applyConfigEdit(updated, ["tools", "plugins", index, "enabled"], value);
+      }
+    }
+    updated = updateBooleanMap(updated, ["tools", "plugins", index, "tools"], current.tools, pluginPatch.tools);
+    plugins[index] = parseJsonc(updated).tools.plugins[index];
+  }
+  if (updated !== content && patch.plugins?.length && plugins.length === 0) {
+    updated = applyConfigEdit(updated, ["tools", "plugins"], undefined);
+  }
+  const tools = parseJsonc(updated)?.tools;
+  if (updated !== content && tools && Object.keys(tools).length === 0) {
+    updated = applyConfigEdit(updated, ["tools"], undefined);
+  }
   if (content.trim() === "{}" || content.trim() === "") {
-    const formatEdits = format(updated, undefined, JSONC_FORMAT_OPTIONS);
-    return applyEdits(updated, formatEdits);
+    return applyEdits(updated, format(updated, undefined, JSONC_FORMAT_OPTIONS));
+  }
+  return updated;
+}
+
+function updateBooleanMap(
+  content: string,
+  path: (string | number)[],
+  current: Record<string, boolean> | undefined,
+  patch: Record<string, boolean> | undefined,
+): string {
+  let updated = content;
+  const next = { ...current };
+  for (const [name, enabled] of Object.entries(patch ?? {})) {
+    const value = enabled === false ? false : undefined;
+    if (next[name] !== value) updated = applyConfigEdit(updated, [...path, name], value);
+    if (value === undefined) delete next[name];
+    else next[name] = value;
+  }
+  if (patch && current && Object.keys(next).length === 0 && Object.keys(patch).length > 0) {
+    updated = applyConfigEdit(updated, path, undefined);
   }
   return updated;
 }
@@ -483,44 +542,4 @@ function mergeBooleanMaps(
     merged.set(name, enabled);
   }
   return merged.size > 0 ? Object.fromEntries(merged) : undefined;
-}
-
-function mergePluginPatches(
-  existing: StoredPluginConfig[],
-  patches: ToolPluginPatch[],
-): StoredPluginConfig[] | undefined {
-  const merged = new Map<string, StoredPluginConfig>();
-  const orderedPackages: string[] = [];
-
-  for (const plugin of existing) {
-    merged.set(plugin.package, {
-      package: plugin.package,
-      enabled: plugin.enabled,
-      tools: plugin.tools ? { ...plugin.tools } : undefined,
-    });
-    orderedPackages.push(plugin.package);
-  }
-
-  for (const patch of patches) {
-    if (patch.remove) {
-      merged.delete(patch.package);
-      continue;
-    }
-
-    if (!merged.has(patch.package)) {
-      orderedPackages.push(patch.package);
-    }
-
-    const current = merged.get(patch.package) ?? { package: patch.package };
-    merged.set(patch.package, {
-      package: patch.package,
-      enabled: patch.enabled ?? current.enabled,
-      tools: mergeBooleanMaps(current.tools, patch.tools),
-    });
-  }
-
-  const result = orderedPackages
-    .filter((packageName) => merged.has(packageName))
-    .map((packageName) => merged.get(packageName)!);
-  return result.length > 0 ? result : undefined;
 }

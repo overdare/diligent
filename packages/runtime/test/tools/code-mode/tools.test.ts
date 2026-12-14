@@ -64,6 +64,39 @@ function setup(
   return { exposed, exec, execWait };
 }
 
+test("a yielded cell cannot invoke a replaced implementation after tool refresh", async () => {
+  const session = new CodeModeSession({ minYieldTimeMs: 1 });
+  sessions.push(session);
+  const ctx = makeCtx("refresh");
+  ctx.runScope = { signal: ctx.signal, closing: ctx.signal, track: () => {} };
+  const barrier = Promise.withResolvers<void>();
+  const entered = Promise.withResolvers<void>();
+  const pause = makeTool("barrier", async () => {
+    entered.resolve();
+    await barrier.promise;
+    return { output: "released" };
+  });
+  let calls = 0;
+  function assemble() {
+    const measure = makeTool("measure", async () => {
+      calls++;
+      return { output: "ran" };
+    });
+    return applyCodeMode([pause, measure], { session, codeMode: "on" });
+  }
+  const exec = assemble().find((t) => t.name === "exec")!;
+  const pending = await exec.execute(
+    { code: "const p=tools.barrier({});yield_control();await p;return tools.measure({})", yield_time_ms: 1000 },
+    ctx,
+  );
+  await entered.promise;
+  const wait = assemble().find((t) => t.name === "exec_wait")!;
+  barrier.resolve();
+  const done = await wait.execute({ cell_id: pending.output.match(/cell ID (\d+)/)![1], yield_time_ms: 1000 }, ctx);
+  expect(done.output).toContain("no longer available");
+  expect(calls).toBe(0);
+});
+
 describe("applyCodeMode exposure", () => {
   const echo = makeTool("echo", async () => ({ output: "" }));
   const plan = makeTool("plan", async () => ({ output: "" }));
@@ -72,19 +105,19 @@ describe("applyCodeMode exposure", () => {
   });
 
   test("off returns the tool list unchanged", () => {
-    const tools = [echo, plan];
+    const tools = [echo, plan, { ...echo, name: "exec" }];
     expect(applyCodeMode(tools, { codeMode: "off", session: new CodeModeSession() })).toBe(tools);
   });
 
   test("only hides nested tools but keeps direct-only and provider-native tools", () => {
-    const { exposed, exec } = setup([echo, plan, providerWeb]);
+    const { exposed, exec } = setup([echo, plan, providerWeb, { ...echo, name: "exec_wait", exposure: "deferred" }]);
     expect(exposed.map((tool) => tool.name)).toEqual(["plan", "web_search", "exec", "exec_wait"]);
     expect(exec.description).toContain("declare const tools: { echo(args: {");
     expect(exec.description).not.toContain("plan(args");
   });
 
   test("on keeps every direct tool beside exec", () => {
-    const { exposed } = setup([echo, plan], "on");
+    const { exposed } = setup([echo, plan, { ...echo, name: "exec", exposure: "deferred" }], "on");
     expect(exposed.map((tool) => tool.name)).toEqual(["echo", "plan", "exec", "exec_wait"]);
   });
 
@@ -777,35 +810,57 @@ describe("background dispatch", () => {
     expect(waited.output).toBe("Script terminated");
   });
 
-  test("direct calls of a non-parallel tool wait for the script's background call", async () => {
-    const order: string[] = [];
-    const started = Promise.withResolvers<void>();
-    const release = Promise.withResolvers<void>();
-    const edit = makeTool("edit", async (args) => {
-      order.push(`start:${args.value}`);
-      if (args.value === "script") {
-        started.resolve();
-        await release.promise;
+  test.each([
+    ["on", "eager", false, false],
+    ["on", "deferred", false, false],
+    ["only", "deferred", false, false],
+    ["on", "deferred", true, false],
+    ["only", "deferred", true, false],
+    ["on", "deferred", false, true],
+    ["only", "deferred", false, true],
+    ["on", "deferred", true, true],
+    ["only", "deferred", true, true],
+  ] as const)(
+    "%s: %s direct calls respect the background session gate (nested parallel=%p, direct parallel=%p)",
+    async (mode, exposure, nestedParallel, directParallel) => {
+      const order: string[] = [];
+      const started = Promise.withResolvers<void>();
+      const release = Promise.withResolvers<void>();
+      const edit = makeTool(
+        "edit",
+        async () => {
+          order.push("script start");
+          started.resolve();
+          await release.promise;
+          order.push("script end");
+          return { output: "ok" };
+        },
+        { supportParallel: nestedParallel },
+      );
+      const directEdit = makeTool(
+        "direct_edit",
+        async () => {
+          order.push("direct");
+          return { output: "ok" };
+        },
+        { exposure, supportParallel: directParallel },
+      );
+      const { exposed, exec } = setup([edit, directEdit], mode);
+      const run = makeRun();
+      await exec.execute({ code: `yield_control();\nawait tools.edit({});` }, makeRunCtx("call-1", run));
+      await started.promise;
+      const direct = exposed.find((tool) => tool.name === directEdit.name)!.execute({}, makeCtx("call-2"));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      release.resolve();
+      await direct;
+      await run.close();
+      if (nestedParallel && directParallel) {
+        expect(order).toEqual(["script start", "direct", "script end"]);
+      } else {
+        expect(order).toEqual(["script start", "script end", "direct"]);
       }
-      order.push(`end:${args.value}`);
-      return { output: "ok" };
-    });
-    const { exposed, exec } = setup([edit], "on");
-    const directEdit = exposed.find((tool) => tool.name === "edit")!;
-    const run = makeRun();
-
-    await exec.execute({ code: `yield_control();\nawait tools.edit({ value: "script" });` }, makeRunCtx("call-1", run));
-    await started.promise;
-    const direct = directEdit.execute({ value: "direct" }, makeCtx("call-2"));
-    // A direct call that bypassed the gate would have started by its first await.
-    await Promise.resolve();
-    expect(order).toEqual(["start:script"]);
-
-    release.resolve();
-    await direct;
-    await run.close();
-    expect(order).toEqual(["start:script", "end:script", "start:direct", "end:direct"]);
-  });
+    },
+  );
 
   test("an aborted direct call stops waiting without blocking later calls", async () => {
     const started = Promise.withResolvers<void>();

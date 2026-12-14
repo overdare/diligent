@@ -19,6 +19,7 @@ const eventHandlers = new Map<string, MockListener[]>();
 let finalMessagePayload: MockMessagePayload;
 let resolveFinalMessage: (() => void) | undefined;
 let finalMessageGate: Promise<void> | undefined;
+let onStreamCreated: (() => void) | undefined;
 
 class MockAnthropicStream {
   on(event: string, listener: MockListener) {
@@ -39,7 +40,10 @@ class MockAnthropicClient {
   static APIConnectionError = APIConnectionError;
 
   messages = {
-    stream: () => new MockAnthropicStream(),
+    stream: () => {
+      onStreamCreated?.();
+      return new MockAnthropicStream();
+    },
   };
 }
 
@@ -122,14 +126,54 @@ describe("Anthropic native web tools", () => {
     finalMessageGate = new Promise<void>((resolve) => {
       resolveFinalMessage = resolve;
     });
+    const toolSearchBlocks: NonNullable<ProviderResult["message"]["providerState"]>["toolSearchBlocks"] = [
+      {
+        index: 0,
+        block: {
+          type: "server_tool_use",
+          id: "search_1",
+          name: "tool_search_tool_bm25",
+          input: { query: "read" },
+          caller: { type: "direct" },
+        },
+      },
+      {
+        index: 0,
+        block: {
+          type: "tool_search_tool_result",
+          tool_use_id: "search_1",
+          content: {
+            type: "tool_search_tool_search_result",
+            tool_references: [{ type: "tool_reference", tool_name: "read" }],
+          },
+        },
+      },
+      {
+        index: 0,
+        block: { type: "server_tool_use", id: "search_2", name: "tool_search_tool_regex", input: { pattern: "[" } },
+      },
+      {
+        index: 0,
+        block: {
+          type: "tool_search_tool_result",
+          tool_use_id: "search_2",
+          content: {
+            type: "tool_search_tool_result_error",
+            error_code: "invalid_tool_input",
+            error_message: "Invalid pattern",
+          },
+        },
+      },
+    ];
     finalMessagePayload = {
       id: "msg_1",
       role: "assistant",
       model: MODEL.modelId,
       type: "message",
-      stop_reason: "end_turn",
+      stop_reason: "pause_turn",
       usage: { input_tokens: 3, output_tokens: 4 },
       content: [
+        ...toolSearchBlocks.map((entry) => entry.block),
         {
           type: "server_tool_use",
           id: "ws_1",
@@ -181,6 +225,9 @@ describe("Anthropic native web tools", () => {
       ],
     };
 
+    const ready = new Promise<void>((resolve) => {
+      onStreamCreated = resolve;
+    });
     const stream = createAnthropicStream("test-key")(MODEL, CONTEXT, { effort: "medium" });
     const collecting = (async () => {
       const events: ProviderEvent[] = [];
@@ -190,6 +237,16 @@ describe("Anthropic native web tools", () => {
       return events;
     })();
 
+    await ready;
+    onStreamCreated = undefined;
+    emit("streamEvent", {
+      type: "content_block_start",
+      index: 0,
+      content_block: { ...toolSearchBlocks[0]!.block, input: {} },
+    });
+    emit("inputJson", '{"query":"re');
+    emit("inputJson", 'ad"}');
+    for (const entry of toolSearchBlocks) emit("contentBlock", entry.block);
     emit(
       "streamEvent",
       {
@@ -224,6 +281,8 @@ describe("Anthropic native web tools", () => {
     const events = await collecting;
 
     const done = events.find((event): event is Extract<ProviderEvent, { type: "done" }> => event.type === "done");
+    expect(done?.message.providerState).toEqual({ provider: "anthropic", paused: true, toolSearchBlocks });
+    expect(events.filter((event) => event.type.startsWith("tool_call"))).toEqual([]);
     expect(done?.message.content).toEqual([
       {
         type: "provider_tool_use",

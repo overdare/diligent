@@ -3,6 +3,7 @@ import type { NativeCompactFn } from "../native-compaction";
 import { ANTHROPIC_FILES_BETA, getAnthropicImageFiles, isFileSourceRejection } from "./image-files";
 import { convertMessages, ensureAnthropicCompactionConversationEndsWithUser } from "./messages";
 import { ANTHROPIC_API_VERSION, toAnthropicBlocks } from "./request";
+import { convertTools } from "./web-tools";
 
 function resolveAnthropicBaseUrl(baseUrl?: string): string {
   const resolved = (baseUrl ?? "https://api.anthropic.com").replace(/\/+$/, "");
@@ -25,12 +26,23 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
 
+function isCompactionCapabilityRejection(details: string | undefined): boolean {
+  if (!details) return false;
+  return (
+    /model.{0,100}(?:does not support|doesn't support|not supported|unsupported).{0,100}compaction/i.test(details) ||
+    /compaction.{0,100}(?:not supported|unsupported|unavailable|not available).{0,100}model/i.test(details) ||
+    /(?:unsupported|unknown|unrecognized).{0,100}(?:beta.{0,40})?compact-2026-01-12/i.test(details) ||
+    /compact-2026-01-12.{0,100}(?:unsupported|not supported|unknown|unrecognized)/i.test(details)
+  );
+}
+
 export function createAnthropicNativeCompaction(apiKey: string, baseUrl?: string): NativeCompactFn {
   const baseUrlWithVersion = resolveAnthropicBaseUrl(baseUrl);
   const endpoint = `${baseUrlWithVersion}/messages`;
   const imageFiles = getAnthropicImageFiles(apiKey, baseUrlWithVersion);
   return async (input) => {
-    const rawMessages = await convertMessages(input.messages, input.compactionSummary, input.localImageLoader);
+    const tools = convertTools(input.tools ?? []);
+    const rawMessages = await convertMessages(input.messages, input.compactionSummary, input.localImageLoader, tools);
     const normalizedMessages = ensureAnthropicCompactionConversationEndsWithUser(rawMessages);
     let referenced = { messages: normalizedMessages, usesFiles: false };
     if (imageFiles) referenced = await imageFiles.reference(normalizedMessages);
@@ -50,6 +62,10 @@ export function createAnthropicNativeCompaction(apiKey: string, baseUrl?: string
         },
       };
       if (input.systemPrompt.length > 0) body.system = toAnthropicBlocks(input.systemPrompt);
+      if (tools.length > 0) {
+        body.tools = tools;
+        body.tool_choice = { type: "none" };
+      }
       return fetch(endpoint, {
         method: "POST",
         headers: {
@@ -73,7 +89,11 @@ export function createAnthropicNativeCompaction(apiKey: string, baseUrl?: string
 
     if (!response.ok) {
       const errorDetails = await readErrorBody(response);
-      if (response.status === 400 || response.status === 404 || response.status === 405 || response.status === 422) {
+      if (
+        response.status === 404 ||
+        response.status === 405 ||
+        ((response.status === 400 || response.status === 422) && isCompactionCapabilityRejection(errorDetails))
+      ) {
         return {
           status: "unsupported",
           reason: errorDetails ? `status_${response.status} ${errorDetails}` : `status_${response.status}`,
@@ -95,7 +115,7 @@ export function createAnthropicNativeCompaction(apiKey: string, baseUrl?: string
     const payloadKeys = Object.keys(payload).slice(0, 8).join(",") || "none";
     if (!summary?.trim() || !compactionSummary) {
       return {
-        status: "unsupported",
+        status: stopReason && stopReason !== "compaction" ? "skipped" : "unsupported",
         reason: `missing_compaction_block stop_reason=${stopReason ?? "-"} payload_keys=${payloadKeys}`,
       };
     }

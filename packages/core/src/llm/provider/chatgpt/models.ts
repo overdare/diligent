@@ -10,6 +10,21 @@ export const CHATGPT_MODEL_CLASSES = defineProviderModelClasses({
 
 export const CHATGPT_MODELS = defineProviderModels("chatgpt", [
   {
+    modelId: "gpt-6.3-astra",
+    display: "ChatGPT 6.3 Astra",
+    contextWindow: 272_000,
+    maxOutputTokens: 128_000,
+    supportsThinking: true,
+    supportedEfforts: ["low", "medium", "high", "xhigh", "max"],
+    supportsVision: true,
+    supportsFastMode: true,
+    provenance: {
+      source: "Codex model documentation",
+      sourceUrl: "https://learn.chatgpt.com/docs/models",
+      updatedAt: "2026-12-14",
+    },
+  },
+  {
     modelId: "gpt-6.2-astra",
     display: "ChatGPT 6.2 Astra",
     contextWindow: 272_000,

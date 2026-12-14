@@ -132,8 +132,19 @@ export function buildSessionContext(
       providerMessages.push(summaryMessage);
     }
 
-    // 3. Process entries AFTER compactionIndex only (new turns)
-    for (let i = compactionIndex + 1; i < path.length; i++) {
+    let firstMessageIndex = compactionIndex + 1;
+    const callId = lastCompaction.preservedToolSearchCallId;
+    if (callId !== undefined) {
+      for (let i = compactionIndex - 1; i >= 0; i--) {
+        const entry = path[i];
+        if (entry.type !== "message" || entry.message.role !== "assistant") continue;
+        if (entry.message.content.some((block) => block.type === "tool_call" && block.id === callId)) {
+          firstMessageIndex = i;
+        }
+        break;
+      }
+    }
+    for (let i = firstMessageIndex; i < path.length; i++) {
       const entry = path[i];
       if (entry.type === "compaction") continue;
       switch (entry.type) {

@@ -26,6 +26,8 @@ Direct-only tools never become nested: tools flagged `codeModeDirect` in `packag
 
 The `exec` description lists the direct-only tools and tells the model to call them directly. In `on` mode, `ALL_TOOLS` identifies which tools are callable inside `exec`; a tool's presence in the direct tool list does not imply it is nested-callable.
 
+After a successful tool search, the next cell includes the newly discovered nested-eligible tools. A running cell does not acquire new names. A disabled or replaced tool cannot run through an old cell binding.
+
 Use direct `bash` with `yield_time_ms` and direct `bash_wait` for shell processes that must outlive a turn.
 For a private foreground terminal, call `bash` directly with `interactive: true` and omit `yield_time_ms`.
 This works in `only` mode with a PTY backend and a client that supports private input. Nested `tools.bash` remains
@@ -80,6 +82,26 @@ Then call it from any cell: `const { report } = await importModule("./helpers/re
 Give explicit paths, including the filename. Relative paths use forward slashes: `./` and `../` in `importModule` start at the session cwd, even inside a module. Use static imports and re-exports to resolve siblings from the importing file. Absolute paths work too. There is no package, URL, or Node built-in resolution. Each module has its own `import.meta.url` and shares the cell's `tools`, `text`, `store` and other globals. Each `importModule` call loads a fresh graph, so edits take effect without restarting the session.
 
 Every file in the graph must be readable through the session's registered `read` tool and fit the 8 MiB nested result limit. Successful module reads report the path and byte count in tool events and history, not the source. A disabled or denied read, incomplete source, or module error fails the import; it never falls back to host filesystem access.
+
+### Page through saved output
+
+If a tool result was truncated and reports `Full output at: <path>`, use that absolute path with `read`. The original tool is not called again. Ordinary reads still return numbered lines; `page` returns a JSON envelope instead.
+
+- `page: { format: "text" }` returns a UTF-8 string without breaking a character. This also works for one long line or for reading the exact spelling of a JSON number.
+- `page: { format: "json", pointer: "/samples" }` selects a JSON value. Scalars fit inline or return a bounded preview. Arrays and objects return `{kind, children}` with each child's pointer and either its value or a preview and byte length. Use a narrower pointer or text mode when a single child is too large.
+- Continue with the **same file, format, and pointer** and the returned `cursor` until `complete` is true. Cursors expire when the file changes or the runtime restarts. Start again if the file still exists. Paging does not extend the lifetime of a temporary file or recover data omitted by the producer.
+
+Inside `exec`, the script receives the requested page, while nested history and live tool events record the path, page arguments and byte count, not another copy of the page. For example, to count records:
+
+```js
+let cursor, count = 0;
+do {
+  const page = JSON.parse(await tools.read({ file_path: path, page: { format: "json", pointer: "/samples", cursor } }));
+  count += page.value.children.length;
+  cursor = page.cursor;
+} while (cursor);
+return count;
+```
 
 ## Output limits
 

@@ -88,6 +88,26 @@ export {
 export { createRequestUserInputTool } from "./request-user-input";
 export { createSearchMemoryTool } from "./search-memory";
 export { createSkillTool, registerSkillTool, type SkillCatalog } from "./skill";
+export type {
+  Bm25Document,
+  Bm25Index,
+  Bm25Match,
+  ClassifiedToolEntry,
+  ClassifiedTools,
+  ToolSearchGroup,
+  ToolSearchMode,
+  ToolSearchPolicy,
+} from "./tool-search";
+export {
+  applyToolSearch,
+  buildDeferredDirectoryDescription,
+  classifyToolExposure,
+  createBm25Index,
+  DEFAULT_TOOL_SEARCH_LIMIT,
+  MAX_TOOL_SEARCH_LIMIT,
+  supportsClientToolSearch,
+  tokenizeIdentifierText,
+} from "./tool-search";
 export { createUpdateMemoryTool } from "./update-memory";
 export type { UserInputQuestion, UserInputRequest, UserInputResponse, UserInputSource } from "./user-input-types";
 export { createWebTool } from "./web";

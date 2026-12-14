@@ -19,6 +19,7 @@ export function createTestServer(opts: {
   tools?: Tool[];
   bundledToolProviders?: BundledToolProvider[];
   runtimeToolsConfig?: RuntimeConfig["diligent"]["tools"];
+  toolSearchPolicy?: Parameters<typeof createAppServerConfig>[0]["toolSearchPolicy"];
   runtimeConfigOverrides?: Partial<RuntimeConfig>;
 }): DiligentAppServer {
   const streamFn = opts.streamFunction ?? createSimpleStream("ok");
@@ -87,7 +88,12 @@ export function createTestServer(opts: {
     ...opts.runtimeConfigOverrides,
   };
 
-  const base = createAppServerConfig({ cwd: opts.cwd, runtimeConfig, bundledToolProviders: opts.bundledToolProviders });
+  const base = createAppServerConfig({
+    cwd: opts.cwd,
+    runtimeConfig,
+    bundledToolProviders: opts.bundledToolProviders,
+    toolSearchPolicy: opts.toolSearchPolicy,
+  });
 
   return new DiligentAppServer({
     ...base,

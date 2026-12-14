@@ -15,28 +15,44 @@ import {
 import { getDefaultModelRef, PROVIDER_MODEL_POLICIES } from "../../src/llm/provider-model-policy";
 
 describe("provider-scoped model catalog", () => {
+  it("exposes the documented Haiku 4.5 context limit for the pinned ID and alias", () => {
+    const card = resolveModel({ provider: "anthropic", modelId: "claude-haiku-4-5-20251001" });
+    expect(resolveModel({ provider: "anthropic", modelId: "claude-haiku-4-5" })).toBe(card);
+    expect(card.contextWindow).toBe(200_000);
+    expect(getModelInfoList().find((info) => sameModelRef(info, card))?.contextWindow).toBe(200_000);
+  });
+
+  it.each(["gpt-6.1-terra", "gpt-6-luna"] as const)(
+    "exposes the documented API context for %s without changing ChatGPT OAuth",
+    (modelId) => {
+      expect(resolveModel({ provider: "openai", modelId }).contextWindow).toBe(1_050_000);
+      expect(
+        getModelInfoList().find((info) => sameModelRef(info, { provider: "openai", modelId }))?.contextWindow,
+      ).toBe(1_050_000);
+      expect(resolveModel({ provider: "chatgpt", modelId }).contextWindow).toBe(500_000);
+    },
+  );
   it.each([
+    ["openai", "gpt-6.3-astra", 1_050_000],
+    ["chatgpt", "gpt-6.3-astra", 272_000],
     ["openai", "gpt-6.2-astra", 1_050_000],
     ["openai", "gpt-6.2-sol", 1_050_000],
     ["chatgpt", "gpt-6.2-astra", 272_000],
     ["chatgpt", "gpt-6.2-sol", 500_000],
-  ] as const)(
-    "resolves the GPT-6.2 wire identity %s/%s with its documented limits",
-    (provider, modelId, contextWindow) => {
-      const ref = { provider, modelId };
-      const card = resolveModel(ref);
-      expect(resolveModelSelector(`${provider}/${modelId}`)).toBe(card);
-      expect(getModelInfoList().find((info) => sameModelRef(info, ref))).toMatchObject({
-        ...ref,
-        contextWindow,
-        maxOutputTokens: 128_000,
-        supportsThinking: true,
-        supportedEfforts: ["low", "medium", "high", "xhigh", "max"],
-        supportsVision: true,
-        supportsFastMode: true,
-      });
-    },
-  );
+  ] as const)("resolves the wire identity %s/%s with its documented limits", (provider, modelId, contextWindow) => {
+    const ref = { provider, modelId };
+    const card = resolveModel(ref);
+    expect(resolveModelSelector(`${provider}/${modelId}`)).toBe(card);
+    expect(getModelInfoList().find((info) => sameModelRef(info, ref))).toMatchObject({
+      ...ref,
+      contextWindow,
+      maxOutputTokens: 128_000,
+      supportsThinking: true,
+      supportedEfforts: ["low", "medium", "high", "xhigh", "max"],
+      supportsVision: true,
+      supportsFastMode: true,
+    });
+  });
 
   it("registers Claude, Gemini, and Vertex models with their documented capabilities", () => {
     expect(resolveModel({ provider: "anthropic", modelId: "claude-fable-5-2" })).toMatchObject({

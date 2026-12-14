@@ -1,11 +1,13 @@
 // @summary Code mode tools (exec, exec_wait) and the model-facing tool assembly for tools.codeMode
 
 import type { ToolGate } from "@diligent/core/agent";
+import type { ProviderName } from "@diligent/core/provider-contract";
 import type { Tool, ToolOutputFileStore, ToolResult } from "@diligent/core/tool-contract";
 import { z } from "zod";
 import { hasBuiltinBashWait, isYieldingBash, restrictBash, supportsPrivateBash } from "../bash";
 import { createToolEndRenderPayloadFromInput } from "../render-strategies";
 import { TOOL_CAPABILITIES } from "../tool-metadata";
+import { applyToolSearch, type ToolSearchPolicy } from "../tool-search";
 import {
   buildExecDescription,
   DEFAULT_MAX_OUTPUT_TOKENS,
@@ -77,47 +79,68 @@ export interface CodeModeAssemblyOptions {
  * - `only`: nested-eligible tools are hidden from the model and reachable only through `exec`.
  * Tools flagged `codeModeDirect` and provider-native tools (`modelExposure`) are never nested.
  */
-export function applyCodeMode(tools: Tool[], options: CodeModeAssemblyOptions): Tool[] {
+export function assembleModelTools(
+  tools: Tool[],
+  options: CodeModeAssemblyOptions,
+  provider?: ProviderName,
+  policy?: ToolSearchPolicy,
+): Tool[] {
+  if (options.codeMode !== "off") {
+    tools = tools.filter((tool) => tool.name !== EXEC_TOOL_NAME && tool.name !== EXEC_WAIT_TOOL_NAME);
+  }
+  if (provider && policy) tools = applyToolSearch(tools, policy, provider);
   const canYieldBash = hasBuiltinBashWait(tools);
+  const deferredTools = tools.filter((tool) => tool.exposure === "deferred");
+  const eagerTools = tools.filter((tool) => tool.exposure !== "deferred");
   if (options.codeMode === "off") {
+    options.session.refreshCatalog(new Map());
     if (canYieldBash || !tools.some(isYieldingBash)) return tools;
     return tools.map((tool) => (isYieldingBash(tool) ? restrictBash(tool, "foreground") : tool));
   }
   // biome-ignore lint/plugin/no-tiny-function: several filters must agree on which tools are nested
   const isNested = (tool: Tool) => !tool.modelExposure && !TOOL_CAPABILITIES[tool.name]?.codeModeDirect;
-  const nestedTools = tools
+  const nestedTools = eagerTools
     .filter(isNested)
     .map((tool) => (isYieldingBash(tool) ? restrictBash(tool, "foreground") : tool));
-  const registry = new Map(nestedTools.map((tool) => [tool.name, tool]));
-  const bindings = bindNestedTools(nestedTools);
-  // A yielded cell keeps running nested calls while the model issues direct calls; direct calls of the
-  // same tools take the session gate so non-parallel tools never overlap across both paths.
-  const direct = tools
+  const deferredNested = deferredTools
+    .filter(isNested)
+    .map((tool) => (isYieldingBash(tool) ? restrictBash(tool, "foreground") : tool));
+  const catalog = new Map([...nestedTools, ...deferredNested].map((tool) => [tool.name, tool]));
+  options.session.refreshCatalog(catalog);
+  function snapshot(visible: Tool[]) {
+    const bindings = bindNestedTools(visible);
+    return { bindings, registry: new Map(bindings.map((binding) => [binding.name, catalog.get(binding.name)!])) };
+  }
+  const initial = snapshot(nestedTools);
+  function visibleTools() {
+    const found = deferredNested.filter((tool) => options.session.discoveredTools.has(tool.name));
+    return found.length ? snapshot([...nestedTools, ...found]) : initial;
+  }
+  const direct = eagerTools
     .filter(
       (tool) =>
-        tool.name !== EXEC_TOOL_NAME &&
-        tool.name !== EXEC_WAIT_TOOL_NAME &&
-        (options.codeMode === "on" ||
-          !isNested(tool) ||
-          supportsPrivateBash(tool) ||
-          (canYieldBash && isYieldingBash(tool))),
+        options.codeMode === "on" ||
+        !isNested(tool) ||
+        supportsPrivateBash(tool) ||
+        (canYieldBash && isYieldingBash(tool)),
     )
     .map((tool) => {
       if (isYieldingBash(tool)) {
         if (options.codeMode === "only") tool = restrictBash(tool, canYieldBash ? "background-or-private" : "private");
         else if (!canYieldBash) tool = restrictBash(tool, "foreground");
       }
-      return isNested(tool) ? gateDirectTool(tool, options.session.gate) : tool;
+      return tool;
     });
   const exec: Tool<typeof ExecParams> = {
     name: EXEC_TOOL_NAME,
     description: buildExecDescription(
       options.codeMode,
       nestedTools,
-      tools.filter((tool) => !isNested(tool)),
+      eagerTools.filter((tool) => !isNested(tool)),
     ),
     parameters: ExecParams,
     async execute(args, ctx) {
+      const { bindings, registry } = visibleTools();
       const snapshot = await options.session.exec(
         args.code,
         bindings,
@@ -133,7 +156,7 @@ export function applyCodeMode(tools: Tool[], options: CodeModeAssemblyOptions): 
     description: EXEC_WAIT_DESCRIPTION,
     parameters: ExecWaitParams,
     async execute(args, ctx) {
-      const driver = { ctx, registry, outputStore: options.outputStore };
+      const driver = { ctx, registry: visibleTools().registry, outputStore: options.outputStore };
       const snapshot = await options.session.wait(args.cell_id, driver, {
         yieldTimeMs: args.yield_time_ms,
         terminate: args.terminate === true,
@@ -145,8 +168,12 @@ export function applyCodeMode(tools: Tool[], options: CodeModeAssemblyOptions): 
     },
   };
 
-  return [...direct, exec, execWait];
+  return [...direct, exec, execWait, ...deferredTools].map((tool) =>
+    isNested(tool) ? gateDirectTool(tool, options.session.gate) : tool,
+  );
 }
+
+export { assembleModelTools as applyCodeMode };
 
 function gateDirectTool(tool: Tool, gate: ToolGate): Tool {
   return {

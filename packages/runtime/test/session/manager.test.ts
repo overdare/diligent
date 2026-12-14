@@ -7,13 +7,20 @@ import type { AgentLoopHook } from "@diligent/core/agent";
 import { Agent } from "@diligent/core/agent";
 import { EventStream } from "@diligent/core/event-stream";
 import type { AssistantMessage, Message } from "@diligent/core/message-contract";
-import type { Model, ProviderEvent, ProviderResult, StreamFunction } from "@diligent/core/provider-contract";
+import type {
+  FunctionToolDefinition,
+  Model,
+  ProviderEvent,
+  ProviderResult,
+  StreamFunction,
+} from "@diligent/core/provider-contract";
 import { ProviderError } from "@diligent/core/provider-contract";
 import type { Tool } from "@diligent/core/tool-contract";
 import { type LogRecord, resetDefaultLogSinkForTests, setDefaultLogSink } from "@diligent/logging";
 import { resolvePaths } from "@diligent/runtime/infrastructure";
 import type { SessionEntry, SessionManagerConfig } from "@diligent/runtime/session";
 import { appendEntry, createSessionFile, readSessionFile, SessionManager } from "@diligent/runtime/session";
+import { applyToolSearch } from "@diligent/runtime/tools";
 import { z } from "zod";
 import type { AgentEvent } from "../../src/agent-event";
 import { getSessionExecutionContext, runWithSessionExecutionContext } from "../../src/session/execution-context";
@@ -808,6 +815,81 @@ describe("SessionManager", () => {
     expect(ctx.length).toBeGreaterThanOrEqual(2);
     expect(ctx[0].role).toBe("user");
   });
+
+  test.each(["configure_rare", "unmatched_query"])(
+    "preserves discovered schemas through tool execution, persistence, and resumed provider context (%s)",
+    async (query) => {
+      const dir = await setupDir();
+      const inputSchema: FunctionToolDefinition["inputSchema"] = {
+        type: "object",
+        properties: { target: { type: "string" } },
+        required: ["target"],
+      };
+      const tools = applyToolSearch(
+        [
+          {
+            name: "configure_rare",
+            description: "Configure a specialized capability",
+            parameters: z.object({ target: z.string() }),
+            inputSchema,
+            async execute() {
+              return { output: "configured" };
+            },
+          },
+        ],
+        { mode: "client", coreTools: new Set(), groups: [] },
+      );
+      const expectedLoadedTools: FunctionToolDefinition[] = [];
+      if (query === "configure_rare") {
+        expectedLoadedTools.push({
+          kind: "function",
+          name: "configure_rare",
+          description: "Configure a specialized capability",
+          inputSchema,
+        });
+      }
+      const searchCall = makeAssistantMessage(
+        [{ type: "tool_call", id: "call-search", name: "tool_search", input: { query } }],
+        "tool_use",
+      );
+      const manager = new SessionManager({
+        cwd: dir,
+        paths: resolvePaths(dir),
+        agent: new Agent(TEST_MODEL, [], tools, {
+          llmMsgStreamFn: createMockStreamFn([searchCall, makeAssistant("Search complete")]),
+        }),
+      });
+      await manager.create();
+      const events = await runCollecting(manager, {
+        role: "user",
+        content: "Find a capability",
+        timestamp: Date.now(),
+      });
+      await manager.waitForWrites();
+
+      const persisted = await readSessionFile(manager.sessionPath!);
+      const result = persisted.entries.find(
+        (entry) => entry.type === "message" && entry.message.role === "tool_result",
+      );
+      expect(result).toMatchObject({ type: "message", message: { loadedTools: expectedLoadedTools } });
+      expect(events.find((event) => event.type === "tool_end")).toMatchObject({ loadedTools: expectedLoadedTools });
+
+      let resumedMessages: Message[] = [];
+      const resumed = new SessionManager(
+        makeManagerConfig(dir, (_model, context) => {
+          resumedMessages = context.messages;
+          return createProviderEventStream(makeAssistant("Resumed"));
+        }),
+      );
+      expect(await resumed.resume({ sessionId: manager.sessionId })).toBe(true);
+      await resumed.run({ role: "user", content: "Continue", timestamp: Date.now() });
+      await resumed.waitForWrites();
+      expect(resumedMessages.find((message) => message.role === "tool_result")).toMatchObject({
+        toolName: "tool_search",
+        loadedTools: expectedLoadedTools,
+      });
+    },
+  );
 
   test("resume() waits for orphaned tool call repairs to reach disk", async () => {
     const dir = await setupDir();

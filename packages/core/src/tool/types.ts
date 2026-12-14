@@ -1,6 +1,8 @@
 import type { z } from "zod";
-import type { ProviderBuiltinToolDefinition } from "../llm/types";
+import type { ClientToolSearchDefinition, FunctionToolDefinition, ProviderBuiltinToolDefinition } from "../llm/types";
 import type { ImageBlock, ToolRenderPayloadLike } from "../types";
+
+export type ToolExposure = "eager" | "deferred";
 
 // D013: Tool definition
 // biome-ignore lint/suspicious/noExplicitAny: generic default requires any for unparameterized Tool references
@@ -14,10 +16,15 @@ export interface Tool<TParams extends z.ZodType = any> {
    */
   inputSchema?: Record<string, unknown>;
   /**
+   * Controls whether this tool's schema is advertised upfront (`eager`, default) or withheld
+   * from initial model context until loaded via `tool_search` (`deferred`).
+   */
+  exposure?: ToolExposure;
+  /**
    * Overrides the default function-tool advertisement with a provider-native
    * semantic capability. The catalog name remains independent.
    */
-  modelExposure?: ProviderBuiltinToolDefinition;
+  modelExposure?: ProviderBuiltinToolDefinition | ClientToolSearchDefinition;
   execute: (args: z.infer<TParams>, ctx: ToolContext) => Promise<ToolResult>;
   supportParallel?: boolean; // D015: When true, tool can run concurrently with other parallel tools
   /** Custom arg parser. When provided, executor uses this instead of parameters.safeParse(). */
@@ -81,6 +88,8 @@ export interface ToolResult {
   endTurn?: boolean;
   /** Optional image content blocks returned alongside text. Provider support varies — Anthropic embeds them in tool_result content; other providers fall back to text-only. */
   outputImages?: ImageBlock[];
+  /** Dynamically discovered tool schemas emitted as `tool_search_output.tools` for client-executed tool search. */
+  loadedTools?: FunctionToolDefinition[];
   render?: ToolRenderPayloadLike;
   abortRequested?: boolean; // When true, tool signals the agent loop to stop after this result
   metadata?: Record<string, unknown>;

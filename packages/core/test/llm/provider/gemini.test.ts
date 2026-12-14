@@ -204,10 +204,16 @@ describe("Gemini tools", () => {
         description: "Read a file",
         inputSchema: { type: "object", properties: { path: { type: "string" } }, required: ["path"] },
       },
+      {
+        kind: "client_tool_search",
+        name: "tool_search",
+        description: "Search tools",
+        parameters: { type: "object", properties: { query: { type: "string" } }, required: ["query"] },
+      },
       { kind: "provider_builtin", capability: "web" },
     ];
 
-    expect(Object.keys(buildGeminiTools(tools))).toEqual(["read_file", "google_search", "url_context"]);
+    expect(Object.keys(buildGeminiTools(tools))).toEqual(["read_file", "tool_search", "google_search", "url_context"]);
   });
 
   test("folds a root union into one object schema even without native web tools", () => {

@@ -135,6 +135,7 @@ export class SessionManager {
             role: "tool_result",
             toolCallId: toolCall.id,
             toolName: toolCall.name,
+            responsesItemType: toolCall.responsesItemType,
             output: "[Cancelled]",
             isError: false,
             timestamp: entry.message.timestamp,

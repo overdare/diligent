@@ -1,10 +1,11 @@
-// @summary Tests for lazy MCP tools — search filtering/index/limit and run proxy validation
+// @summary Lazy MCP discovery, exact schema lookup, and run proxy validation
 
 import { describe, expect, test } from "bun:test";
 import type { ToolContext } from "@diligent/core/tool-contract";
 import type { McpConnectionManager } from "../../../src/tools/mcp/client";
 import { createMcpRunTool, createMcpSearchTool } from "../../../src/tools/mcp/tool-search";
 import type { McpCallResult, McpCatalogEntry, McpOutputLimit } from "../../../src/tools/mcp/types";
+import { applyToolSearch } from "../../../src/tools/tool-search";
 
 const limit: McpOutputLimit = { maxBytes: 1000, warnBytes: 500 };
 
@@ -22,9 +23,9 @@ const catalog: McpCatalogEntry[] = [
     inputSchema: { type: "object", properties: { title: { type: "string" } } },
   },
   {
-    server: "jira",
+    server: "tracker",
     tool: "get_issue",
-    description: "Fetch a Jira issue by key",
+    description: "Fetch an issue by key",
     inputSchema: { type: "object", properties: { key: { type: "string" } } },
   },
 ];
@@ -40,52 +41,88 @@ function fakeManager(onCall: (server: string, tool: string, args: unknown) => Mc
 }
 
 describe("createMcpSearchTool", () => {
-  test("description carries a compact server→tool index", () => {
-    const tool = createMcpSearchTool(catalog);
-    expect(tool.name).toBe("mcp_search_tools");
-    expect(tool.description).toContain("Available MCP tools by server:");
-    expect(tool.description).toContain("docs (2): search_docs, create_page");
-    expect(tool.description).toContain("jira (1): get_issue");
-  });
-
-  test("no args lists all tools with their input schemas", async () => {
-    const result = await createMcpSearchTool(catalog).execute({}, ctx);
-    const parsed = JSON.parse(result.output) as { server: string; tool: string; inputSchema: unknown }[];
-    expect(parsed.map((e) => e.tool).sort()).toEqual(["create_page", "get_issue", "search_docs"]);
-    expect(parsed.find((e) => e.tool === "get_issue")?.inputSchema).toEqual({
-      type: "object",
-      properties: { key: { type: "string" } },
+  test("browses compact summaries and filters them by server", async () => {
+    const search = createMcpSearchTool(catalog);
+    expect(search.description).toContain("docs");
+    expect(JSON.parse((await search.execute({}, ctx)).output)).toEqual({
+      total: 3,
+      matches: catalog.map(({ server, tool, description }) => ({ server, tool, description })),
     });
+    const scoped = JSON.parse((await search.execute({ server: "docs" }, ctx)).output);
+    expect(scoped.matches.map((entry: { tool: string }) => entry.tool)).toEqual(["search_docs", "create_page"]);
   });
 
-  test("query keyword-filters across name and description", async () => {
-    const result = await createMcpSearchTool(catalog).execute({ query: "jira issue" }, ctx);
-    const parsed = JSON.parse(result.output) as { tool: string }[];
-    expect(parsed).toHaveLength(1);
-    expect(parsed[0]?.tool).toBe("get_issue");
+  test("keeps keyword coverage and ranks exact identifiers ahead of description matches", async () => {
+    const entries = [{ ...catalog[0]!, tool: "lookup", description: "Fallback for search_docs." }, ...catalog];
+    const search = createMcpSearchTool(entries);
+    for (const [query, target] of [
+      ["search_docs", "search_docs"],
+      ["tracker issue", "get_issue"],
+      ["documentation page", "create_page"],
+    ] as const) {
+      const { matches } = JSON.parse((await search.execute({ query }, ctx)).output);
+      expect(matches[0].tool).toBe(target);
+      expect(matches[0]).not.toHaveProperty("inputSchema");
+    }
+    expect(JSON.parse((await search.execute({ query: "zzznope" }, ctx)).output)).toEqual({ total: 0, matches: [] });
   });
 
-  test("server scopes results to one server", async () => {
-    const result = await createMcpSearchTool(catalog).execute({ server: "docs" }, ctx);
-    const parsed = JSON.parse(result.output) as { server: string }[];
-    expect(parsed.every((e) => e.server === "docs")).toBe(true);
-    expect(parsed).toHaveLength(2);
+  test("returns the complete schema only for the exact server and raw name", async () => {
+    const inputSchema = { $defs: { title: { type: "string" } }, properties: { name: { $ref: "#/$defs/title" } } };
+    const entry = { ...catalog[0]!, server: "archive", inputSchema };
+    const search = createMcpSearchTool([...catalog, entry]);
+    const detail = await search.execute({ server: entry.server, tool: entry.tool }, ctx);
+    expect(JSON.parse(detail.output)).toEqual(entry);
+    for (const args of [
+      { tool: entry.tool },
+      { server: "missing", tool: entry.tool },
+      { server: entry.server, tool: "search" },
+      { server: entry.server, tool: entry.tool, query: "docs" },
+    ]) {
+      const rejected = await search.execute(args, ctx);
+      expect(rejected.metadata?.error).toBe(true);
+      expect(rejected.output).not.toContain("inputSchema");
+    }
   });
 
-  test("no match returns a helpful message, not JSON", async () => {
-    const result = await createMcpSearchTool(catalog).execute({ query: "zzznope" }, ctx);
-    expect(result.output).toContain("No MCP tools matched");
-  });
-
-  test("caps results and notes truncation", async () => {
-    const big: McpCatalogEntry[] = Array.from({ length: 30 }, (_, i) => ({
-      server: "big",
-      tool: `tool_${i}`,
-      description: "x",
-      inputSchema: { type: "object" },
+  test("bounds the advertised directory and pages summaries without losing raw identifiers", async () => {
+    const big = Array.from({ length: 100 }, (_, i) => ({
+      ...catalog[0]!,
+      server: `${"\u754c".repeat(i)}server-${i}`,
+      tool: `search_page_${i}`,
+      description: "A\n page   of text. ".repeat(100),
     }));
-    const result = await createMcpSearchTool(big).execute({}, ctx);
-    expect(result.output).toContain("Showing 25 of 30 matches");
+    const search = createMcpSearchTool(big);
+    expect(Buffer.byteLength(search.description)).toBeLessThan(1_024);
+    expect(search.description).not.toContain("search_page_");
+    const seen = [];
+    let offset: number | undefined = 0;
+    do {
+      const page = JSON.parse((await search.execute({ query: "page", offset }, ctx)).output);
+      expect(page.total).toBe(big.length);
+      expect(page.matches.length).toBeGreaterThan(0);
+      expect(page.matches.length).toBeLessThan(big.length);
+      for (const match of page.matches) {
+        expect(match.description).not.toMatch(/\n| {2}/);
+        expect(match.description.length).toBeLessThan(200);
+        expect(match).not.toHaveProperty("inputSchema");
+        seen.push([match.server, match.tool]);
+      }
+      if (page.nextOffset !== undefined) expect(page.nextOffset).toBe(offset + page.matches.length);
+      offset = page.nextOffset;
+    } while (offset !== undefined);
+    expect(seen).toEqual(big.map((entry) => [entry.server, entry.tool]));
+  });
+
+  test("provider tool search loads the MCP proxy schema, not downstream tool schemas", async () => {
+    const proxy = createMcpSearchTool(catalog);
+    const tools = applyToolSearch([proxy], { mode: "client", coreTools: new Set(), groups: [] });
+    const nativeSearch = tools.find(({ name }) => name === "tool_search")!;
+    expect(tools.find(({ name }) => name === proxy.name)?.exposure).toBe("deferred");
+    const result = await nativeSearch.execute({ query: proxy.name }, ctx);
+    expect(result.loadedTools?.map(({ name }) => name)).toEqual([proxy.name]);
+    expect(result.loadedTools?.[0]?.inputSchema.properties).toHaveProperty("tool");
+    expect(JSON.stringify(result.loadedTools)).not.toContain("get_issue");
   });
 });
 
@@ -97,10 +134,10 @@ describe("createMcpRunTool", () => {
       return { text: "issue body", images: [], isError: false };
     });
     const tool = createMcpRunTool({ catalog, manager, outputLimit: limit });
-    const result = await tool.execute({ server: "jira", tool: "get_issue", args: { key: "ABC-1" } }, ctx);
-    expect(seen).toEqual({ server: "jira", tool: "get_issue", args: { key: "ABC-1" } });
+    const result = await tool.execute({ server: "tracker", tool: "get_issue", args: { key: "example" } }, ctx);
+    expect(seen).toEqual({ server: "tracker", tool: "get_issue", args: { key: "example" } });
     expect(result.output).toBe("issue body");
-    expect(result.metadata).toMatchObject({ mcpServer: "jira", mcpTool: "get_issue", isError: false });
+    expect(result.metadata).toMatchObject({ mcpServer: "tracker", mcpTool: "get_issue", isError: false });
     expect(result.maxOutputBytes).toBe(1000);
   });
 
@@ -121,7 +158,7 @@ describe("createMcpRunTool", () => {
       return { text: "", images: [], isError: false };
     });
     const tool = createMcpRunTool({ catalog, manager, outputLimit: limit });
-    const result = await tool.execute({ server: "jira", tool: "nope", args: {} }, ctx);
+    const result = await tool.execute({ server: "tracker", tool: "nope", args: {} }, ctx);
     expect(called).toBe(false);
     expect(result.metadata).toMatchObject({ error: true });
     expect(result.output).toContain('Unknown MCP tool "nope"');

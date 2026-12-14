@@ -32,11 +32,12 @@ import {
 } from "../tools/bundled-provider";
 import { createRuntimeToolHost } from "../tools/capabilities";
 import { CodeModeSession } from "../tools/code-mode/session";
-import { applyCodeMode } from "../tools/code-mode/tools";
+import { assembleModelTools } from "../tools/code-mode/tools";
 import { buildDefaultTools } from "../tools/defaults";
 import { buildMcpNeedsAuthNote, getMcpManager } from "../tools/mcp";
 import type { PluginDiscoveryMode } from "../tools/plugin-loader";
 import { ShellProcessRegistry } from "../tools/shell-processes";
+import type { ToolSearchPolicy } from "../tools/tool-search";
 import type { ConfigReloadResult } from "./config-handlers";
 import type { CreateAgentArgs, DiligentAppServerConfig } from "./server";
 
@@ -131,6 +132,7 @@ interface AgentAssemblyOptions {
   bundledToolProviders?: BundledToolProvider[];
   pluginDiscovery: PluginDiscoveryMode;
   transformTools?: CreateAppServerConfigOptions["transformTools"];
+  toolSearchPolicy?: Omit<ToolSearchPolicy, "mode">;
   toolOutputStore?: ToolOutputFileStore;
 }
 
@@ -256,6 +258,10 @@ async function buildRuntimeAgentTools(
       provider: model.provider as ProviderName,
     });
   }
+  const toolSearchPolicy: ToolSearchPolicy | undefined = args.toolSearchPolicy && {
+    ...args.toolSearchPolicy,
+    mode: runtimeConfig.diligent.tools?.toolSearch ?? "client",
+  };
   if (toolsResult.registry) {
     toolsResult.registry.updateDeps({
       parentSystemPrompt,
@@ -267,6 +273,7 @@ async function buildRuntimeAgentTools(
       fastMode,
       agentDefinitions: runtimeConfig.agentDefinitions,
       parentTools: filteredTools,
+      toolSearchPolicy,
       getParentSessionId: getSessionId,
       approve,
       ask,
@@ -280,13 +287,17 @@ async function buildRuntimeAgentTools(
       getUserId,
     });
   }
-  // `filteredTools` stays the direct list: children inherit it and apply code mode to their own copy.
   const codeModeSession = existingAgent?.codeModeSession ?? new CodeModeSession({ cwd });
-  const tools = applyCodeMode(filteredTools, {
-    codeMode,
-    session: codeModeSession,
-    outputStore: selectedOutputStore ?? toolOutputStore,
-  });
+  const tools = assembleModelTools(
+    filteredTools,
+    {
+      codeMode,
+      session: codeModeSession,
+      outputStore: selectedOutputStore ?? toolOutputStore,
+    },
+    model.provider,
+    toolSearchPolicy,
+  );
   return { tools, registry: toolsResult.registry, codeModeSession, availableTools: filteredTools };
 }
 
@@ -366,6 +377,7 @@ export interface CreateAppServerConfigOptions {
   /** Whether plugin assembly includes globally discovered packages (default `global`). */
   pluginDiscovery?: PluginDiscoveryMode;
   transformTools?: (tools: Tool[], context: { cwd: string; mode: Mode; provider: ProviderName }) => Tool[];
+  toolSearchPolicy?: Omit<ToolSearchPolicy, "mode">;
   /** Optional assembly-owned store for full tool outputs; defaults to the production runtime store. */
   toolOutputStore?: ToolOutputFileStore;
   terminalSpawner?: DiligentAppServerConfig["terminalSpawner"];
@@ -384,6 +396,7 @@ export function createAppServerConfig(opts: CreateAppServerConfigOptions): Dilig
     bundledToolProviders = [],
     pluginDiscovery = "global",
     transformTools,
+    toolSearchPolicy,
     toolOutputStore,
     overrides,
   } = opts;
@@ -447,6 +460,7 @@ export function createAppServerConfig(opts: CreateAppServerConfigOptions): Dilig
     bundledToolProviders,
     pluginDiscovery,
     transformTools,
+    toolSearchPolicy,
     toolOutputStore,
   };
 
