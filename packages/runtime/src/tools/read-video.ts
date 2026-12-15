@@ -43,7 +43,8 @@ export function createReadVideoTool(inspect: VideoInspectionFn, host?: RuntimeTo
         { signal: ctx.signal, rememberApproval: false },
       );
       if (approval.decision === "reject") return resolveRejectedApproval(approval, ctx);
-      const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(180_000)]);
+      const lifetime = new AbortController();
+      const signal = AbortSignal.any([ctx.signal, AbortSignal.timeout(180_000), lifetime.signal]);
       try {
         const file = await realpath(file_path);
         if (!(await stat(file)).isFile()) throw new Error("Choose a regular video file.");
@@ -58,6 +59,8 @@ export function createReadVideoTool(inspect: VideoInspectionFn, host?: RuntimeTo
         if (signal.aborted) reason = "Inspection timed out.";
         else if (error instanceof Error) reason = error.message;
         return { output: `Video inspection failed: ${reason}`, metadata: { error: true } };
+      } finally {
+        lifetime.abort();
       }
     },
   };

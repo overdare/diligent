@@ -19,25 +19,31 @@ const metadataSchema = z.object({
   has_audio: z.boolean(),
 });
 
-// Only static bundled source enters the interpreter. No shell, user-supplied code or provider credentials.
-async function decode(request: object, signal: AbortSignal, maxBuffer: number) {
+// Only static bundled source enters the interpreter. Requests and paths are always data.
+type Decode = (request: object, maxBuffer: number) => Promise<string>;
+
+function createDecoder(path: string, signal: AbortSignal): Decode {
   signal.throwIfAborted();
   const { SystemRoot, TEMP, TMP, HOME, TMPDIR } = process.env;
-  const options = {
-    signal,
-    timeout: 45_000,
-    windowsHide: true,
-    maxBuffer,
-    encoding: "utf8" as const,
-    env: { SystemRoot, TEMP, TMP, HOME, TMPDIR, VIDEO_REQUEST: JSON.stringify(request) },
-  };
   if (process.platform === "darwin") {
-    return (await run("/usr/bin/swift", ["-suppress-warnings", "-e", macOS], options)).stdout;
+    return async (request, maxBuffer) => {
+      const env = { HOME, TMPDIR, VIDEO_REQUEST: JSON.stringify({ ...request, path }) };
+      return (
+        await run("/usr/bin/swift", ["-suppress-warnings", "-e", macOS], { env, signal, timeout: 45_000, maxBuffer })
+      ).stdout;
+    };
   }
   if (process.platform === "win32" && SystemRoot) {
     const exe = join(SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
     // Use the system profile directories for WinRT and PowerShell, not the project or user PATH.
-    const env: NodeJS.ProcessEnv = { ...options.env, WINDIR: SystemRoot, PATH: join(SystemRoot, "System32") };
+    const env: NodeJS.ProcessEnv = {
+      SystemRoot,
+      TEMP,
+      TMP,
+      VIDEO_PATH: path,
+      WINDIR: SystemRoot,
+      PATH: join(SystemRoot, "System32"),
+    };
     for (const key of [
       "ALLUSERSPROFILE",
       "APPDATA",
@@ -64,16 +70,48 @@ async function decode(request: object, signal: AbortSignal, maxBuffer: number) {
       if (value) env[key] = value;
     }
     env.PSModulePath = join(SystemRoot, "System32", "WindowsPowerShell", "v1.0", "Modules");
-    const args = ["-Mta", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", windows];
-    const worker = run(exe, args, { ...options, env });
-    worker.child.stdin?.end();
-    return (await worker).stdout;
+    // One WinRT session per approved file. The provider issues reads serially.
+    const worker = Bun.spawn([exe, "-Mta", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", windows], {
+      env,
+      signal,
+      stdin: "pipe",
+      stdout: "pipe",
+      stderr: "ignore",
+      windowsHide: true,
+    });
+    const reader = worker.stdout.getReader();
+    return async (request, maxBuffer) => {
+      signal.throwIfAborted();
+      const timer = setTimeout(() => worker.kill(), 45_000);
+      try {
+        worker.stdin.write(`${JSON.stringify(request)}\n`);
+        await worker.stdin.flush();
+        const chunks: string[] = [];
+        let length = 0;
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) throw Object.assign(new Error("Video worker stopped."), { code: await worker.exited });
+          length += value.length;
+          if (length > maxBuffer + 1) {
+            worker.kill();
+            throw new Error(smaller);
+          }
+          // ASCII record separator cannot occur in JSON metadata or a base64 sample.
+          const last = value.at(-1) === 30;
+          chunks.push(Buffer.from(value.buffer, value.byteOffset, value.length - Number(last)).toString("ascii"));
+          if (last) return chunks.join("");
+        }
+      } finally {
+        clearTimeout(timer);
+      }
+    };
   }
   throw new Error("Native video decoding requires macOS or Windows.");
 }
 
 export async function openVideoSource(path: string, signal: AbortSignal): Promise<VideoSource> {
-  const raw = await decode({ path }, signal, 4096).catch(() => {
+  const decode = createDecoder(path, signal);
+  const raw = await decode({}, 4096).catch(() => {
     signal.throwIfAborted();
     if (process.platform === "darwin")
       throw new Error("Cannot open video. Check the codec and install the Swift command line tools.");
@@ -121,7 +159,7 @@ export async function openVideoSource(path: string, signal: AbortSignal): Promis
       }
       if (!remaining) return smaller;
       try {
-        const output = await decode({ path, timestamps, crop, size, audio }, signal, remaining);
+        const output = await decode({ timestamps, crop, size, audio }, remaining);
         const lines = output.trimEnd().split(/\r?\n/);
         if (lines.length !== (timestamps?.length ?? 0) + Number(!!audio))
           return "The decoder returned incomplete media.";
@@ -146,7 +184,7 @@ export async function openVideoSource(path: string, signal: AbortSignal): Promis
       } catch (error) {
         signal.throwIfAborted();
         // Only expose the worker's numeric stage, never paths or raw system diagnostics.
-        const code = (error as NodeJS.ErrnoException).code;
+        const code = error instanceof Error && "code" in error ? error.code : undefined;
         if (typeof code === "number" && code >= 10 && code <= 19)
           return `Could not decode the requested frames (stage ${code}). Try a shorter interval or smaller frames.`;
         if (typeof code === "number" && code >= 20 && code <= 29)
