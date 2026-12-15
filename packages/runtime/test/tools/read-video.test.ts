@@ -1,10 +1,12 @@
 // @summary Exercise local video approval, bounded sample extraction and tool visibility.
 import { expect, test } from "bun:test";
-import { execFileSync } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { copyFile, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { VideoInspectionFn } from "@diligent/core/provider-contract";
+// @ts-expect-error -- file import yields a path string at runtime
+import pngWasm from "@jsquash/png/codec/pkg/squoosh_png_bg.wasm" with { type: "file" };
+import decodePng, { init as initPngDecode } from "@jsquash/png/decode";
 import { buildDefaultTools } from "../../src/tools/defaults";
 import { createReadVideoTool } from "../../src/tools/read-video";
 
@@ -36,30 +38,15 @@ test("a rejected video does not reach the decoder or provider", async () => {
   expect(aborted).toBe(true);
 });
 
-const ffmpeg = Bun.which("ffmpeg");
-test.skipIf(!ffmpeg || !Bun.which("ffprobe"))(
+test.skipIf(process.platform !== "darwin" && process.platform !== "win32")(
   "samples a real clip at the requested times, crops before scaling, and limits inline audio and frames",
   async () => {
     const dir = await mkdtemp(join(tmpdir(), "video-test-"));
     try {
-      const file = join(dir, "a clip.mp4");
-      execFileSync(ffmpeg!, [
-        "-loglevel",
-        "error",
-        "-f",
-        "lavfi",
-        "-i",
-        "color=red:s=160x90:d=2:r=10,drawbox=x=80:y=0:w=80:h=90:c=blue:t=fill:enable=gte(t\\,1)",
-        "-f",
-        "lavfi",
-        "-i",
-        "sine=frequency=440:duration=2",
-        "-c:v",
-        "mpeg4",
-        "-c:a",
-        "aac",
-        file,
-      ]);
+      // Synthetic H.264 + AAC. The right half turns blue at 1s; the left stays red.
+      const file = join(dir, "녹화 'a clip'.mp4");
+      await copyFile(join(import.meta.dir, "../fixtures/color-change.mp4"), file);
+      await initPngDecode(await WebAssembly.compile(await Bun.file(pngWasm).arrayBuffer()));
       const inspectVideo: VideoInspectionFn = async (question, source) => {
         expect(question).toBe("When?");
         expect(source.metadata).toMatchObject({ width: 160, height: 90, source_fps: 10, has_audio: true });
@@ -74,21 +61,26 @@ test.skipIf(!ffmpeg || !Bun.which("ffprobe"))(
         });
         if (typeof data === "string") throw new Error(data);
         expect(data.frames?.map((f) => f.timestamp_seconds)).toEqual([0.5, 1, 1.5]);
-        const colors = data.frames!.map((frame) => {
-          const input = Buffer.from(frame.image_url.split(",")[1]!, "base64");
-          const bytes = execFileSync(
-            ffmpeg!,
-            ["-loglevel", "error", "-i", "pipe:0", "-f", "rawvideo", "-pix_fmt", "rgb24", "pipe:1"],
-            { input },
-          );
-          expect(bytes.length).toBe(32 * 32 * 3);
-          return bytes[0]! > bytes[2]! ? "red" : "blue";
-        });
+        const colors: string[] = [];
+        for (const frame of data.frames!) {
+          expect(frame.image_url).toStartWith("data:image/png;base64,");
+          const png = Uint8Array.fromBase64(frame.image_url.split(",")[1]!);
+          const { width, height, data: pixels } = await decodePng(png.buffer);
+          expect([width, height]).toEqual([32, 32]);
+          colors.push(pixels[0]! > pixels[2]! ? "red" : "blue");
+        }
         expect(colors).toEqual(["red", "blue", "blue"]);
         expect(data.audio?.start_seconds).toBe(0.5);
         const wav = Buffer.from(data.audio!.audio_url.split(",")[1]!, "base64");
         expect(wav.toString("ascii", 0, 4)).toBe("RIFF");
-        expect(wav.length).toBeGreaterThan(48000);
+        expect(wav.toString("ascii", 8, 12)).toBe("WAVE");
+        const bytesPerSecond = wav.readUInt32LE(wav.indexOf("fmt ") + 16);
+        const payload = wav.indexOf("data") + 8;
+        expect((wav.length - payload) / bytesPerSecond).toBeCloseTo(1.5, 1);
+        expect(wav.subarray(payload).some((byte) => byte !== 0)).toBe(true);
+        const audioOnly = await source.read({ start_seconds: 0, end_seconds: 0.25, modalities: ["audio"] });
+        expect(audioOnly).toMatchObject({ audio: { start_seconds: 0 } });
+        expect(audioOnly).not.toHaveProperty("frames");
         expect(await source.read({ ...interval, frames: { fps: 1000 } })).toMatch(/limit|fewer/i);
         expect(
           await source.read({ ...interval, frames: { fps: 1, crop: { x: 160, y: 0, width: 5, height: 10 } } }),
@@ -111,4 +103,5 @@ test.skipIf(!ffmpeg || !Bun.which("ffprobe"))(
       await rm(dir, { recursive: true, force: true });
     }
   },
+  60_000,
 );

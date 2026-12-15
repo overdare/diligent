@@ -161,7 +161,6 @@ export async function buildDefaultTools(options: BuildDefaultToolsOptions): Prom
       createSkillTool(skills),
       createReadTool(),
       createReadImageTool(),
-      ...(options.inspectVideo ? [createReadVideoTool(options.inspectVideo, host)] : []),
       ...createProviderEditTools(provider, cwd, host),
       createLsTool(),
       createGlobTool(cwd),
@@ -170,6 +169,10 @@ export async function buildDefaultTools(options: BuildDefaultToolsOptions): Prom
       createRequestUserInputTool(host),
       ...(options.goalHost ? createGoalTools(options.goalHost) : []),
     ];
+
+    if (options.inspectVideo && (process.platform === "darwin" || process.platform === "win32")) {
+      builtinTools.push(createReadVideoTool(options.inspectVideo, host));
+    }
 
     if (webEnabled) {
       builtinTools.push(createWebTool());

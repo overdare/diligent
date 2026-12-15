@@ -100,7 +100,9 @@ describe("createAppServerConfig", () => {
       ask: async () => null,
     };
     const agent = await config.createAgent(request);
-    expect(agent.tools.some((tool) => tool.name === "read_video")).toBe(true);
+    expect(agent.tools.some((tool) => tool.name === "read_video")).toBe(
+      process.platform === "darwin" || process.platform === "win32",
+    );
     await config.refreshAgentTools!(agent, { ...request, model: { ...request.model, provider: "chatgpt" } });
     expect(agent.tools.some((tool) => tool.name === "read_video")).toBe(false);
   });

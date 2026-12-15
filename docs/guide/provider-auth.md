@@ -44,8 +44,10 @@ access. Availability still depends on the provider rollout and subscription.
 
 With `openai/gpt-6.3-astra` and an API key, paste an absolute path and ask, for example:
 “Use `read_video` on `/tmp/review.mp4`. When does the alert sound, and what changes on screen?”
-Install `ffmpeg` and `ffprobe` on the runtime host's PATH. Use only trusted local recordings.
-The tool accepts MP4, M4V, MOV, MKV, WebM, AVI and WMV when the local decoder supports the codec.
+Use only trusted local recordings. Windows uses the system media APIs through Windows PowerShell.
+macOS uses AVFoundation through the Swift toolchain (install Command Line Tools or Xcode).
+The tool is not offered on Linux. MP4, M4V, MOV, MKV, WebM, AVI and WMV support depends on
+the host's installed codecs. An unsupported file fails locally instead of switching to an upload.
 The subscription transport rejects `video_read`; selecting `chatgpt/gpt-6.3-astra` does not enable it
 or switch billing to an API key.
 

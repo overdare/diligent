@@ -37,7 +37,7 @@ export function createReadVideoTool(inspect: VideoInspectionFn, host?: RuntimeTo
         {
           permission: "execute",
           toolName: "read_video",
-          description: `Decode ${file_path} with ffmpeg and send requested frames and audio to the selected provider (billable).`,
+          description: `Decode ${file_path} locally and send requested frames and audio to the selected provider (billable).`,
           details: { file_path, question },
         },
         { signal: ctx.signal, rememberApproval: false },
