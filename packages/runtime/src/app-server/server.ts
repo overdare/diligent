@@ -1011,16 +1011,19 @@ export class DiligentAppServer {
     return this.lastUsedModelByCwd.get(cwd) ?? this.currentModel;
   }
 
-  private async resolveToolsContext(
-    threadId?: string,
-  ): Promise<{ cwd: string; tools: DiligentConfig["tools"] | undefined; modelProvider?: ProviderName }> {
+  private async resolveToolsContext(threadId?: string) {
     const manager = this.config.toolConfig;
     if (!manager) throw Object.assign(new Error("Tool config not available"), { code: -32601 });
 
     if (threadId || this.activeThreadId) {
       try {
         const runtime = await this.resolveThreadRuntime(threadId);
-        return { cwd: runtime.cwd, tools: manager.getTools(), modelProvider: runtime.model.provider as ProviderName };
+        return {
+          cwd: runtime.cwd,
+          tools: manager.getTools(),
+          modelProvider: runtime.model.provider as ProviderName,
+          inspectVideo: this.config.providerManager?.createVideoInspection(runtime.model),
+        };
       } catch {
         // A stale thread pointer (e.g. a deleted thread still referenced by the
         // connection or the global active id) must not break the read-only tools
@@ -1030,7 +1033,12 @@ export class DiligentAppServer {
 
     const cwd = this.config.cwd ?? process.cwd();
     this.knownCwds.add(cwd);
-    return { cwd, tools: manager.getTools(), modelProvider: this.currentModel?.provider as ProviderName | undefined };
+    return {
+      cwd,
+      tools: manager.getTools(),
+      modelProvider: this.currentModel?.provider as ProviderName | undefined,
+      inspectVideo: this.config.providerManager?.createVideoInspection(this.currentModel),
+    };
   }
 
   private async resolveSkillSettingsCwd(threadId?: string): Promise<string> {

@@ -231,6 +231,7 @@ async function buildRuntimeAgentTools(
     host: createRuntimeToolHost(approve, ask),
     shellProcesses,
     goalHost: request.goalHost,
+    inspectVideo: runtimeConfig.providerManager.createVideoInspection(model),
     generateImage: (input, options) =>
       runtimeConfig.providerManager.generateImage(model.provider as ProviderName, input, options),
     generateText,

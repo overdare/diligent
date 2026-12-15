@@ -40,8 +40,25 @@ verified account, `0.167.0` and `0.171.0` omitted Astra from the accessible cata
 verified compatible version, not a documented minimum or a guarantee of account
 access. Availability still depends on the provider rollout and subscription.
 
-Native audio input, video inspection, and persistent reasoning are separate API
-features, not additional model IDs or capabilities exposed by this registration.
+#### Inspect a local video
+
+With `openai/gpt-6.3-astra` and an API key, paste an absolute path and ask, for example:
+“Use `read_video` on `/tmp/review.mp4`. When does the alert sound, and what changes on screen?”
+Install `ffmpeg` and `ffprobe` on the runtime host's PATH. Use only trusted local recordings.
+The tool accepts MP4, M4V, MOV, MKV, WebM, AVI and WMV when the local decoder supports the codec.
+The subscription transport rejects `video_read`; selecting `chatgpt/gpt-6.3-astra` does not enable it
+or switch billing to an API key.
+
+The [client-side video tool](https://developers.openai.com/api/docs/guides/tools-video-understanding)
+keeps the original file local. Approval covers running the decoder and sending the requested frames,
+audio and metadata, potentially across the entire clip. The chat still contains the path you paste.
+Each question starts a separate billable analysis. Earlier reads count again on subsequent requests
+within that analysis. Only the answer and usage summary return to the agent, not media or replay data.
+The inspection's token counts are in the tool metadata, separate from the main conversation's usage.
+
+Ask about a specific interval to reduce cost. Each inspection allows up to eight metadata or read calls,
+32 MiB of encoded media and 40 million sampled pixels. A single read allows up to 96 frames and
+five minutes of audio. Disable the tool with `tools.builtin.read_video: false`.
 
 ## Auth storage
 

@@ -2,7 +2,7 @@
 
 import { toSerializableError } from "@diligent/core/agent";
 import { normalizeThinkingEffort, resolveModel, supportsThinkingEffort } from "@diligent/core/model-registry";
-import type { ProviderName } from "@diligent/core/provider-contract";
+import type { ProviderName, VideoInspectionFn } from "@diligent/core/provider-contract";
 import type { RuntimeAgent } from "../agent/runtime-agent";
 import type { DiligentConfig } from "../config/schema";
 import { calculateUsageCost } from "../cost";
@@ -135,6 +135,7 @@ export interface ThreadHandlersContext {
     cwd: string;
     tools: DiligentConfig["tools"] | undefined;
     modelProvider?: ProviderName;
+    inspectVideo?: VideoInspectionFn;
   }>;
   resolveSkillSettingsCwd: (threadId?: string) => Promise<string>;
   resolveSubagentSettingsCwd: (threadId?: string) => Promise<string>;
