@@ -42,18 +42,7 @@ jobs:
         run: choco install ripgrep --yes --no-progress
       - run: bun install
       - name: Check native video decoding (Windows)
-        id: video
         if: runner.os == 'Windows'
         run: bun test ./packages/runtime/test/tools/read-video.test.ts
-      - name: Diagnose system media support on the synthetic clip
-        if: failure() && steps.video.outcome == 'failure'
-        shell: powershell
-        run: |
-          $path = (Resolve-Path 'packages/runtime/test/fixtures/color-change.mp4').Path
-          $worker = 'packages/runtime/src/tools/video/windows.ps1'
-          $env:VIDEO_REQUEST = @{path=$path} | ConvertTo-Json -Compress
-          powershell.exe -Mta -NonInteractive -NoProfile -File $worker
-          $env:VIDEO_REQUEST = @{path=$path; timestamps=@(0.5,1,1.5); crop=@{x=80;y=0;width=80;height=90}; size=@{width=32;height=32}; audio=@{start=0.5;end=2}} | ConvertTo-Json -Compress
-          powershell.exe -Mta -NonInteractive -NoProfile -File $worker | ForEach-Object { "Encoded sample length: $($_.Length)" }
       - name: Run E2E tests
         run: bun run test:e2e
