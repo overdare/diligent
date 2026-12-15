@@ -4,6 +4,26 @@ import type { SystemSection } from "../../types";
 /** The API version SDK 1.x sends; raw-fetch requests send the same so every Anthropic path follows one contract. */
 export const ANTHROPIC_API_VERSION = "2026-10-21";
 
+// Streams and native compaction both replay signed thinking after edits to earlier messages.
+// https://platform.claude.com/docs/en/build-with-claude/preserved-thinking
+const THINKING_BINDING = {
+  beta: "thinking-binding-controls-2026-08-01",
+  thinking: { type: "adaptive", display: "summarized", block_binding: { prefix_mismatch_behavior: "drop_block" } },
+} as const;
+
+export function anthropicThinkingBinding(modelId: string) {
+  switch (modelId) {
+    case "claude-fable-5-2":
+    case "claude-fable-5-1":
+    case "claude-opus-5-5":
+    case "claude-sonnet-5-5":
+    case "claude-haiku-5-5":
+      return THINKING_BINDING;
+    default:
+      return undefined;
+  }
+}
+
 /**
  * SDK 1.x sends an API key as `Authorization: Bearer`. These default headers keep it in `X-Api-Key`, where
  * the raw-fetch paths send it and where gateways behind a custom base URL may read it. The API accepts both.

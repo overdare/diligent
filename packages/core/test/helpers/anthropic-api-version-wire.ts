@@ -67,13 +67,25 @@ const context: StreamContext = {
     },
     {
       role: "assistant",
-      content: [{ type: "text", text: "Earlier answer" }],
+      content: [
+        { type: "thinking", thinking: "Earlier reasoning", signature: "signed-before-prefix-edit" },
+        { type: "tool_call", id: "capture_1", name: "capture", input: {} },
+      ],
       model: catalogModel,
       usage: { inputTokens: 1, outputTokens: 1, cacheReadTokens: 0, cacheWriteTokens: 0 },
-      stopReason: "end_turn",
+      stopReason: "tool_use",
       timestamp: 2,
     },
-    { role: "user", content: "Follow up", timestamp: 3 },
+    {
+      role: "tool_result",
+      toolCallId: "capture_1",
+      toolName: "capture",
+      output: "Capture failed",
+      outputImages: [{ type: "image", source: { type: "base64", media_type: "image/png", data: "ZXJyb3I=" } }],
+      isError: true,
+      timestamp: 3,
+    },
+    { role: "user", content: "Follow up", timestamp: 4 },
   ],
   tools: [],
 };
@@ -94,6 +106,10 @@ function assertAcceptedMessages(body: Record<string, unknown>): void {
     }
   }
   assert.deepEqual(messages[0].content[1].source, { type: "file", file_id: "file_wire" });
+  assert.equal(messages[1].content[0].signature, "signed-before-prefix-edit");
+  assert.deepEqual(messages[2].content, [
+    { type: "tool_result", tool_use_id: "capture_1", is_error: true, content: "Capture failed" },
+  ]);
 }
 
 const stream = createAnthropicStream(apiKey);
@@ -117,7 +133,15 @@ assert.equal(compaction.status, "ok");
 const compactionRequest = requests.at(-1);
 assert(compactionRequest?.body);
 assertKeyHeaders(compactionRequest.headers);
-assert.equal(compactionRequest.headers.get("anthropic-beta"), "compact-2026-01-12,files-api-2025-04-14");
+const betas = new Set(compactionRequest.headers.get("anthropic-beta")?.split(","));
+assert(betas.has("compact-2026-01-12"));
+assert(betas.has("files-api-2025-04-14"));
+assert(betas.has("thinking-binding-controls-2026-08-01"));
+assert.deepEqual(compactionRequest.body.thinking, {
+  type: "adaptive",
+  display: "summarized",
+  block_binding: { prefix_mismatch_behavior: "drop_block" },
+});
 assertAcceptedMessages(compactionRequest.body);
 
 const uploads = requests.filter((request) => request.path === "/v1/files");

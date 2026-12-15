@@ -10,7 +10,7 @@ import { CONTEXT_OVERFLOW_ERROR_MESSAGE, ProviderError, ProviderErrorReason, Pro
 import { PROVIDER_RESPONSE_HEADER_TIMEOUT_MS } from "../timeouts";
 import { ANTHROPIC_FILES_BETA, getAnthropicImageFiles, isFileSourceRejection } from "./image-files";
 import { convertMessages } from "./messages";
-import { anthropicApiKeyHeaders, toAnthropicBlocks } from "./request";
+import { anthropicApiKeyHeaders, anthropicThinkingBinding, toAnthropicBlocks } from "./request";
 import {
   convertTools,
   createProviderToolUseBlock,
@@ -38,10 +38,6 @@ export function getAnthropicInstrumentationTarget() {
 
 type TextBlock = Extract<ContentBlock, { type: "text" }>;
 type TextCitation = NonNullable<TextBlock["citations"]>[number];
-// The installed SDK types do not yet expose the documented `block_binding` thinking field.
-type ThinkingConfigWithBinding = Anthropic.ThinkingConfigParam & {
-  block_binding?: { prefix_mismatch_behavior: "drop_block" };
-};
 
 export function createAnthropicStream(apiKey?: string, baseUrl?: string): StreamFunction {
   const resolvedApiKey = resolveAnthropicApiKey(apiKey);
@@ -71,25 +67,14 @@ export function createAnthropicStream(apiKey?: string, baseUrl?: string): Stream
       try {
         const maxTokens = options.maxTokens ?? model.maxOutputTokens;
         const effort = options.effort ?? "medium";
-        // These models bind replayed thinking to its prefix. Request server-side dropping after edits.
-        // https://platform.claude.com/docs/en/build-with-claude/preserved-thinking
-        const usesThinkingBindingControls =
-          model.modelId === "claude-fable-5-2" ||
-          model.modelId === "claude-fable-5-1" ||
-          model.modelId === "claude-opus-5-5" ||
-          model.modelId === "claude-sonnet-5-5" ||
-          model.modelId === "claude-haiku-5-5";
+        const binding = anthropicThinkingBinding(model.modelId);
 
         // API version 2026-10-21 rejects temperature, top_p, and top_k with a 400, so options.temperature is not sent.
         let thinkingConfig: Record<string, unknown> = {};
         if (model.supportsThinking) {
           if (model.supportsAdaptiveThinking) {
             thinkingConfig = {
-              thinking: {
-                type: "adaptive",
-                display: "summarized",
-                ...(usesThinkingBindingControls && { block_binding: { prefix_mismatch_behavior: "drop_block" } }),
-              } as ThinkingConfigWithBinding,
+              thinking: binding?.thinking ?? { type: "adaptive", display: "summarized" },
               output_config: { effort: effort === "xhigh" && !model.supportsXhighEffort ? "max" : effort },
             };
           } else {
@@ -110,7 +95,7 @@ export function createAnthropicStream(apiKey?: string, baseUrl?: string): Stream
                 type: "enabled",
                 budget_tokens: budgetTokens,
                 display: "summarized",
-              } as ThinkingConfigWithBinding,
+              },
             };
           }
         }
@@ -135,10 +120,7 @@ export function createAnthropicStream(apiKey?: string, baseUrl?: string): Stream
         };
 
         const send = (messages: Anthropic.MessageParam[], usesFiles: boolean): Promise<Anthropic.Message> => {
-          const betas = [
-            ...(usesThinkingBindingControls ? ["thinking-binding-controls-2026-08-01"] : []),
-            ...(usesFiles ? [ANTHROPIC_FILES_BETA] : []),
-          ];
+          const betas = [...(binding ? [binding.beta] : []), ...(usesFiles ? [ANTHROPIC_FILES_BETA] : [])];
           const requestParams = {
             model: model.modelId,
             max_tokens: maxTokens,
