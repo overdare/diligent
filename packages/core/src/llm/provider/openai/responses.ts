@@ -2,6 +2,7 @@
 import type { ResponseInputItem, ResponseInputMessageContentList } from "openai/resources/responses/responses";
 import type { Message, StopReason, ToolCallBlock, ToolResultMessage, Usage } from "../../../types";
 import { type LocalImageLoader, materializeUserContentBlocks } from "../../image-io";
+import { toolResultForModel } from "../../model-messages";
 import { isToolSearchResult, toolSearchResultItems } from "../../tool-search-output";
 import {
   CLIENT_TOOL_SEARCH_NAME,
@@ -65,19 +66,20 @@ export async function convertMessages(
     } else if (msg.role === "tool_result") {
       const call = pendingCalls.get(msg.toolCallId);
       pendingCalls.delete(msg.toolCallId);
-      if (call ? call.kind === "tool_search" : isToolSearchResult(msg, hasNamedFunction)) {
-        result.push(...toolSearchResultItems(msg.toolCallId, msg, provider));
+      const toolResult = toolResultForModel(msg);
+      if (call ? call.kind === "tool_search" : isToolSearchResult(toolResult, hasNamedFunction)) {
+        result.push(...toolSearchResultItems(msg.toolCallId, toolResult, provider));
       } else {
         result.push({
           type: "function_call_output",
           call_id: msg.toolCallId,
-          output: msg.output,
+          output: toolResult.output,
         });
       }
       // OpenAI's function_call_output is text-only; attach any image content
       // as a follow-up user message so the model can actually see it.
-      if (msg.outputImages && msg.outputImages.length > 0) {
-        const imageContent: ResponseInputMessageContentList = msg.outputImages.map((img) => ({
+      if (toolResult.outputImages?.length) {
+        const imageContent: ResponseInputMessageContentList = toolResult.outputImages.map((img) => ({
           type: "input_image",
           image_url: `data:${img.source.media_type};base64,${img.source.data}`,
           detail: imageDetail,

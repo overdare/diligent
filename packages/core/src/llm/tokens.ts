@@ -1,6 +1,7 @@
 // @summary Token estimation utility — chars/4 heuristic (D038, matches pi-agent)
 
 import type { Message } from "../types";
+import { toolResultForModel } from "./model-messages";
 import {
   buildGeminiFunctionDeclaration,
   estimateToolSearchResultChars,
@@ -47,12 +48,13 @@ export function estimateTokens(messages: Message[], provider?: ProviderName, pre
         else if (block.type === "tool_call") chars += JSON.stringify(block.input).length + block.name.length;
       }
     } else if (msg.role === "tool_result") {
-      if ((provider === undefined || provider === "openai" || provider === "chatgpt") && isToolSearchResult(msg)) {
-        chars += estimateToolSearchResultChars(msg, provider);
+      const result = toolResultForModel(msg);
+      if ((provider === undefined || provider === "openai" || provider === "chatgpt") && isToolSearchResult(result)) {
+        chars += estimateToolSearchResultChars(result, provider);
       } else {
-        chars += msg.output.length;
+        chars += result.output.length;
       }
-      imageTokens += (msg.outputImages?.length ?? 0) * IMAGE_TOKEN_ESTIMATE;
+      imageTokens += (result.outputImages?.length ?? 0) * IMAGE_TOKEN_ESTIMATE;
     }
   }
   if (provider === "gemini") {

@@ -1,6 +1,7 @@
 // @summary Agent-layer compaction helpers — shouldCompact, message selection, runCompaction
 
 import { COMPACTION_MIN_INPUT_TOKENS, compact as llmCompact } from "../llm/compaction";
+import { toolResultForModel } from "../llm/model-messages";
 import type { NativeCompactFn } from "../llm/provider/native-compaction";
 import { estimateTokens } from "../llm/tokens";
 import type { Model, ProviderName, StreamFunction, SystemSection } from "../llm/types";
@@ -101,6 +102,7 @@ export function shouldCompact(
 function stripOutputImagesForSummarization(messages: Message[]): Message[] {
   return messages.map((msg) => {
     if (msg.role !== "tool_result") return msg;
+    if (msg.isError) return toolResultForModel(msg);
     if (!msg.outputImages || msg.outputImages.length === 0) return msg;
     const count = msg.outputImages.length;
     const marker = `\n[${count} image${count > 1 ? "s" : ""} omitted from compaction]`;

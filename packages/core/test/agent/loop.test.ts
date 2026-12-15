@@ -578,6 +578,49 @@ describe("Agent loop", () => {
     expect(toolEnd.output).toContain("Unknown tool");
   });
 
+  test("keeps partial images in events and history but not in live or restored model input", async () => {
+    const image = {
+      type: "image" as const,
+      source: { type: "base64" as const, media_type: "image/png" as const, data: "cGFydGlhbA==" },
+    };
+    const capture: Tool = {
+      name: "capture",
+      description: "Capture a frame",
+      parameters: z.object({ fail: z.boolean() }),
+      async execute({ fail }: { fail: boolean }) {
+        return { output: fail ? "Timed out" : "Done", outputImages: [image], metadata: { error: fail } };
+      },
+    };
+    const reply = makeAssistant([{ type: "text", text: "Done" }]);
+    const stream = createMockStreamFunction([
+      makeAssistant(
+        [
+          { type: "tool_call", id: "ok", name: "capture", input: { fail: false } },
+          { type: "tool_call", id: "failed", name: "capture", input: { fail: true } },
+        ],
+        "tool_use",
+      ),
+      reply,
+      reply,
+    ]);
+    const options = { effort: "medium" as const, llmMsgStreamFn: stream };
+    const agent = new Agent(TEST_MODEL, [], [capture], options);
+    const { events, result } = await runAgent(agent, { role: "user", content: "Capture", timestamp: 1 });
+    const failure = { toolCallId: "failed", output: "Timed out", isError: true };
+    expect(events).toContainEqual(expect.objectContaining({ type: "tool_end", ...failure, outputImages: [image] }));
+    const resumed = new Agent(TEST_MODEL, [], [capture], options);
+    resumed.restore(result);
+    await resumed.prompt({ role: "user", content: "Continue", timestamp: 2 });
+
+    for (const context of [stream.contexts[1], stream.contexts[2]]) {
+      const results = context.messages.filter((m) => m.role === "tool_result");
+      expect(results[0]).toMatchObject({ toolCallId: "ok", outputImages: [image] });
+      expect(results[1]).toMatchObject(failure);
+      expect(results[1].outputImages).toBeUndefined();
+    }
+    expect(resumed.getMessages()).toContainEqual(expect.objectContaining({ ...failure, outputImages: [image] }));
+  });
+
   test("tool metadata is preserved on tool_end and tool_result messages", async () => {
     const toolCallMsg = makeAssistant(
       [{ type: "tool_call", id: "tc_1", name: "scope_error", input: { path: "/" } }],

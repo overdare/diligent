@@ -48,6 +48,21 @@ async function* makeAsyncIter(payloads: Record<string, unknown>[]): AsyncIterabl
 // ---------------------------------------------------------------------------
 
 describe("buildOpenAICompatibleMessages", () => {
+  test("keeps the error response without a follow-up image on failed tools", async () => {
+    const messages = await buildOpenAICompatibleMessages([
+      {
+        role: "tool_result",
+        toolCallId: "tc_1",
+        toolName: "capture",
+        output: "Capture failed",
+        outputImages: [{ type: "image", source: { type: "base64", media_type: "image/png", data: "cGFydGlhbA==" } }],
+        isError: true,
+        timestamp: 1,
+      },
+    ]);
+    expect(messages).toEqual([{ role: "tool", tool_call_id: "tc_1", name: "capture", content: "Capture failed" }]);
+  });
+
   test("converts a simple string user message", async () => {
     const messages = await buildOpenAICompatibleMessages([{ role: "user", content: "hello world", timestamp: 1 }]);
     expect(messages).toEqual([{ role: "user", content: "hello world" }]);

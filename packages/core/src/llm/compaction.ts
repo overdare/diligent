@@ -3,6 +3,7 @@
 import { createLogger } from "@diligent/logging";
 import { truncateHeadTail } from "../tool/truncation";
 import type { Message, TextBlock } from "../types";
+import { messagesForModel } from "./model-messages";
 import type { NativeCompactFn } from "./provider/native-compaction";
 import { resolveStream } from "./stream-resolver";
 import { estimateTokens } from "./tokens";
@@ -212,7 +213,7 @@ export async function generateSummary(
 
   const context: StreamContext = {
     systemPrompt: [{ label: "system", content: prompt }],
-    messages: summaryMessages,
+    messages: messagesForModel(summaryMessages),
     tools: [],
   };
 
@@ -322,7 +323,7 @@ export async function compact(input: LLMCompactInput): Promise<LLMCompactResult>
         nativeCompactFn({
           model: input.model,
           systemPrompt: input.systemPrompt,
-          messages: input.messages,
+          messages: messagesForModel(input.messages),
           tools: input.tools,
           compactionSummary: input.compactionSummary,
           sessionId: input.sessionId,

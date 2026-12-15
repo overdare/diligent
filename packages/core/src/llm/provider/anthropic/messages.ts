@@ -2,6 +2,7 @@
 import type Anthropic from "@anthropic-ai/sdk";
 import type { ContentBlock, Message } from "../../../types";
 import { type LocalImageLoader, materializeUserContentBlocks } from "../../image-io";
+import { toolResultForModel } from "../../model-messages";
 
 type ProviderToolUseBlock = Extract<ContentBlock, { type: "provider_tool_use" }>;
 type WebSearchResultBlock = Extract<ContentBlock, { type: "web_search_result" }>;
@@ -140,14 +141,12 @@ export async function convertAnthropicMessage(
     };
   }
 
-  let toolResultContent: Anthropic.ToolResultBlockParam["content"] = message.output;
-  if (message.isError) {
-    // A script can capture images before failing. Anthropic requires a matching, text-only error result.
-    toolResultContent = message.output || "Tool execution failed.";
-  } else if (message.outputImages?.length) {
+  const { output, outputImages } = toolResultForModel(message);
+  let toolResultContent: Anthropic.ToolResultBlockParam["content"] = output;
+  if (outputImages?.length) {
     toolResultContent = [
-      ...(message.output ? [{ type: "text" as const, text: message.output }] : []),
-      ...message.outputImages.map(
+      ...(output ? [{ type: "text" as const, text: output }] : []),
+      ...outputImages.map(
         (image): Anthropic.ImageBlockParam => ({
           type: "image",
           source: {

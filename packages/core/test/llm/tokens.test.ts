@@ -57,6 +57,8 @@ describe("estimateTokens", () => {
     const one = estimateTokens([{ ...baseToolResult, outputImages: [img] }]);
     const three = estimateTokens([{ ...baseToolResult, outputImages: [img, img, img] }]);
     expect(three).toBeGreaterThan(one * 2); // roughly 3x the per-image estimate
+    const failure = { ...baseToolResult, isError: true, output: "Capture failed" };
+    expect(estimateTokens([{ ...failure, outputImages: [img, img] }])).toBe(estimateTokens([failure]));
   });
 
   test("still counts assistant text and tool_call input", () => {
