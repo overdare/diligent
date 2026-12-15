@@ -1011,19 +1011,16 @@ export class DiligentAppServer {
     return this.lastUsedModelByCwd.get(cwd) ?? this.currentModel;
   }
 
-  private async resolveToolsContext(threadId?: string) {
+  private async resolveToolsContext(
+    threadId?: string,
+  ): Promise<{ cwd: string; tools: DiligentConfig["tools"] | undefined; modelProvider?: ProviderName }> {
     const manager = this.config.toolConfig;
     if (!manager) throw Object.assign(new Error("Tool config not available"), { code: -32601 });
 
     if (threadId || this.activeThreadId) {
       try {
         const runtime = await this.resolveThreadRuntime(threadId);
-        return {
-          cwd: runtime.cwd,
-          tools: manager.getTools(),
-          modelProvider: runtime.model.provider as ProviderName,
-          inspectVideo: this.config.providerManager?.createVideoInspection(runtime.model),
-        };
+        return { cwd: runtime.cwd, tools: manager.getTools(), modelProvider: runtime.model.provider as ProviderName };
       } catch {
         // A stale thread pointer (e.g. a deleted thread still referenced by the
         // connection or the global active id) must not break the read-only tools
@@ -1033,12 +1030,7 @@ export class DiligentAppServer {
 
     const cwd = this.config.cwd ?? process.cwd();
     this.knownCwds.add(cwd);
-    return {
-      cwd,
-      tools: manager.getTools(),
-      modelProvider: this.currentModel?.provider as ProviderName | undefined,
-      inspectVideo: this.config.providerManager?.createVideoInspection(this.currentModel),
-    };
+    return { cwd, tools: manager.getTools(), modelProvider: this.currentModel?.provider as ProviderName | undefined };
   }
 
   private async resolveSkillSettingsCwd(threadId?: string): Promise<string> {
@@ -1197,6 +1189,45 @@ export class DiligentAppServer {
 
   private buildThreadHandlersContext() {
     return {
+      confirmVideoUpload: async (
+        threadId: string,
+        path: string,
+        size: number,
+        origin: string,
+        signal?: AbortSignal,
+      ) => {
+        const description = `Send the entire original video ${JSON.stringify(path)} (${size} bytes), including audio, to ${origin} as input for this turn?`;
+        const policy = this.config.permissionEngine?.evaluate({
+          permission: "execute",
+          toolName: "video_upload",
+          description,
+          details: { file_path: path, origin },
+        });
+        if (policy === "deny") return false;
+        // Unattended clients can automatically approve tools but return no user-input answer.
+        const { answers } = await this.requestUserInput(
+          threadId,
+          {
+            questions: [
+              {
+                id: "video_upload",
+                header: "Video upload",
+                question: description,
+                options: [
+                  { label: "Cancel", value: "cancel", description: "Do not send this video." },
+                  {
+                    label: "Upload once",
+                    value: "confirm",
+                    description: "Send the original for billable analysis and request deletion after the turn.",
+                  },
+                ],
+              },
+            ],
+          },
+          { signal },
+        );
+        return answers.video_upload === "confirm";
+      },
       ensureGoal: (runtime: ThreadRuntime) => this.ensureGoal(runtime),
       getGoalsConfig: () => this.config.getGoalsConfig?.(),
       activeThreadId: this.activeThreadId,

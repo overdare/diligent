@@ -17,7 +17,7 @@ export async function handleToolsList(
   tools: ToolDescriptor[];
   plugins: PluginDescriptor[];
 }> {
-  const { cwd, tools, modelProvider, inspectVideo } = await ctx.resolveToolsContext(threadId);
+  const { cwd, tools, modelProvider } = await ctx.resolveToolsContext(threadId);
   const paths = await ctx.resolvePaths(cwd);
   const result = await buildDefaultTools({
     cwd,
@@ -25,7 +25,6 @@ export async function handleToolsList(
     toolsConfig: tools,
     bundledToolProviders: ctx.getBundledToolProviders(),
     provider: modelProvider,
-    inspectVideo,
     disabledToolNames: ctx.getDisabledToolNames?.(),
     mcpServers: ctx.getMcpServers(),
   });
@@ -61,7 +60,7 @@ export async function handleToolsSet(
   tools: ToolDescriptor[];
   plugins: PluginDescriptor[];
 }> {
-  const { cwd, modelProvider, inspectVideo } = await ctx.resolveToolsContext(threadId);
+  const { cwd, modelProvider } = await ctx.resolveToolsContext(threadId);
   const writeResult = await writeGlobalToolsConfig({
     web_action: params.web_action,
     builtin: params.builtin,
@@ -78,7 +77,6 @@ export async function handleToolsSet(
     toolsConfig: writeResult.config.tools,
     bundledToolProviders: ctx.getBundledToolProviders(),
     provider: modelProvider,
-    inspectVideo,
     disabledToolNames: ctx.getDisabledToolNames?.(),
     mcpServers: ctx.getMcpServers(),
   });

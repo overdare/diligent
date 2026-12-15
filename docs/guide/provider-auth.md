@@ -40,27 +40,26 @@ verified account, `0.167.0` and `0.171.0` omitted Astra from the accessible cata
 verified compatible version, not a documented minimum or a guarantee of account
 access. Availability still depends on the provider rollout and subscription.
 
-#### Inspect a local video
+#### Native video input
 
-With `openai/gpt-6.3-astra` and an API key, paste an absolute path and ask, for example:
-“Use `read_video` on `/tmp/review.mp4`. When does the alert sound, and what changes on screen?”
-Use only trusted local recordings. Windows uses the system media APIs through Windows PowerShell.
-macOS uses AVFoundation through the Swift toolchain (install Command Line Tools or Xcode).
-The tool is not offered on Linux. MP4, M4V, MOV, MKV, WebM, AVI and WMV support depends on
-the host's installed codecs. An unsupported file fails locally instead of switching to an upload.
-The subscription transport rejects `video_read`; selecting `chatgpt/gpt-6.3-astra` does not enable it
-or switch billing to an API key.
+With `openai/gpt-6.3-astra` and an API key, paste an absolute video path into your message.
+Quote paths containing spaces. For example: `When does the alert sound in "/tmp/game review.mp4"?`
+No separate analysis command or local decoder is required.
 
-The [client-side video tool](https://developers.openai.com/api/docs/guides/tools-video-understanding)
-keeps the original file local. Approval covers running the decoder and sending the requested frames,
-audio and metadata, potentially across the entire clip. The chat still contains the path you paste.
-Each question starts a separate billable analysis. Earlier reads count again on subsequent requests
-within that analysis. Only the answer and usage summary return to the agent, not media or replay data.
-The inspection's token counts are in the tool metadata, separate from the main conversation's usage.
+Choose **Upload once** to send the entire original file, including audio, to the endpoint shown
+in the confirmation. A time range limits the question, not the upload. Cancel to stop the request.
+Each new submission requires confirmation, even with automatic approvals. The subscription
+transport does not enable native video or switch to API billing.
 
-Ask about a specific interval to reduce cost. Each inspection allows up to eight metadata or read calls,
-32 MiB of encoded media and 40 million sampled pixels. A single read allows up to 96 frames and
-five minutes of audio. Disable the tool with `tools.builtin.read_video: false`.
+The video is [part of the normal model input](https://developers.openai.com/api/docs/guides/tools-video-understanding).
+The model can inspect it alongside text and images and use the other tools in the same turn.
+Use a video up to 512 MiB in an MP4, M4V, MOV, MKV, WebM, AVI or WMV container.
+Codec support depends on the server.
+
+The runtime reuses the uploaded file during the turn and requests deletion at the end, including
+on failure or interruption. It also requests a one-hour expiry in case cleanup fails.
+The path remains in chat history, but replaying history does not upload the file again.
+To inspect the video in a later turn, include the path again.
 
 ## Auth storage
 

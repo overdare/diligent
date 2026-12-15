@@ -1,154 +1,106 @@
-// @summary Stateless Responses video inspection. Media and encrypted replay live only for one question.
-import OpenAI from "openai";
-import { z } from "zod";
+// @summary Carry approved video references on the current user message for one streamed Responses turn.
+import OpenAI, { toStreamingFile } from "openai";
+import type { Message, UserMessage } from "../../../types";
+import type { StreamTurnScope } from "../../turn-scope";
+import type { ModelRef } from "../../types";
 
-const dimensions = z.object({ width: z.number().int().positive(), height: z.number().int().positive() });
-const interval = z.object({
-  start_seconds: z.number().nonnegative(),
-  end_seconds: z.number().positive(),
-  modalities: z.array(z.enum(["frames", "audio"])).min(1),
-  frames: z
-    .object({
-      fps: z.number().positive(),
-      size: dimensions.nullish(),
-      crop: dimensions.extend({ x: z.number().int().nonnegative(), y: z.number().int().nonnegative() }).nullish(),
-    })
-    .nullish(),
-});
+export type HostedVideoInputs = ReadonlyMap<Message, readonly string[]>;
 
-export interface VideoMedia {
-  frames?: { timestamp_seconds: number; image_url: string }[];
-  audio?: { start_seconds: number; audio_url: string };
+interface VideoUpload {
+  extension: string;
+  mediaType: string;
+  data: AsyncIterable<Uint8Array>;
 }
 
-export interface VideoSource {
-  metadata: { duration_seconds: number; width: number; height: number; source_fps: number; has_audio: boolean };
-  /** A diagnostic must be safe to send to the provider. Never include paths or raw decoder errors. */
-  read(request: z.infer<typeof interval>): Promise<VideoMedia | string>;
+type PrepareVideo = (
+  destination: string,
+  upload: (file: VideoUpload) => Promise<void>,
+  signal?: AbortSignal,
+) => Promise<void>;
+
+// Never serialize an upload capability, file ID or media bytes into session history. Only a fresh
+// user message can carry one, and its first provider turn consumes it even on failure.
+const pending = new WeakMap<UserMessage, PrepareVideo>();
+const uploadsKey = Symbol("hosted-video-inputs");
+
+export function supportsHostedVideo(model: ModelRef): boolean {
+  return model.provider === "openai" && model.modelId === "gpt-6.3-astra";
 }
 
-export type VideoInspectionFn = (
-  question: string,
-  source: VideoSource,
-  signal: AbortSignal,
-) => Promise<{
-  text: string;
-  reads: number;
-  inputTokens: number;
-  outputTokens: number;
-}>;
+export function bindVideoInput(message: UserMessage, prepare: PrepareVideo): void {
+  pending.set(message, prepare);
+}
 
-const responseSchema = z.object({
-  status: z.string(),
-  output: z.array(z.looseObject({ type: z.string() })),
-  usage: z.object({ input_tokens: z.number(), output_tokens: z.number() }).nullish(),
-});
-const message = z.object({
-  content: z.array(z.object({ type: z.string(), text: z.string().optional(), refusal: z.string().optional() })),
-});
-const videoId = "clip";
-const maxCalls = 8;
-
-export async function inspectOpenAIVideo(
-  client: OpenAI,
-  model: string,
-  question: string,
-  source: VideoSource,
-  signal: AbortSignal,
-) {
-  const input: unknown[] = [
-    {
-      role: "user",
-      content: [
-        { type: "input_text", text: question },
-        { type: "input_video_reference", execution: "client", video_id: videoId },
-      ],
-    },
-  ];
-  let calls = 0;
-  let reads = 0;
-  let inputTokens = 0;
-  let outputTokens = 0;
-  while (true) {
-    signal.throwIfAborted();
-    // The pinned SDK does not yet type the video items. Use its authenticated JSON transport.
-    const payload = await client
-      .post<unknown>("/responses", {
-        signal,
-        body: {
-          model,
-          input,
-          store: false,
-          include: ["reasoning.encrypted_content"],
-          parallel_tool_calls: false,
-          tools: [{ type: "video_read", execution: "client" }],
-          max_output_tokens: 4096,
-        },
-      })
-      .catch((error: unknown) => {
-        signal.throwIfAborted();
-        // Provider errors may echo inline data or credentials. Never copy them into the transcript.
-        const status = error instanceof OpenAI.APIError && error.status ? ` (HTTP ${error.status})` : "";
-        throw new Error(`Video provider request failed${status}. Check access to video_read.`);
-      });
-    const parsed = responseSchema.safeParse(payload);
-    if (!parsed.success || parsed.data.status !== "completed") throw new Error("Video inspection did not complete.");
-    const response = parsed.data;
-    inputTokens += response.usage?.input_tokens ?? 0;
-    outputTokens += response.usage?.output_tokens ?? 0;
-    const pending = response.output.filter(
-      (item) => item.type === "video_metadata_call" || item.type === "video_read_call",
+async function removeUpload(client: OpenAI, id: string) {
+  const result = await client.files.delete(id, { timeout: 15_000 }).catch((error: unknown) => {
+    if (error instanceof OpenAI.NotFoundError) return { deleted: true, id };
+    return undefined;
+  });
+  if (!result?.deleted || result.id !== id)
+    throw new Error(
+      `Could not confirm deletion of ${id}. Check the provider's file list. A one-hour expiry was requested.`,
     );
-    if (!pending.length) {
-      const parts = response.output
-        .filter((item) => item.type === "message")
-        .flatMap((item) => message.parse(item).content);
-      const text = parts
-        .map((part) => (part.type === "output_text" ? part.text : part.refusal))
-        .filter(Boolean)
-        .join("\n");
-      if (!text) throw new Error("Video inspection returned no answer.");
-      if (!reads) throw new Error("The model did not inspect any video media.");
-      return { text, reads, inputTokens, outputTokens };
+}
+
+export async function hostedVideoInputs(
+  client: OpenAI,
+  messages: Message[],
+  scope: StreamTurnScope,
+  signal?: AbortSignal,
+) {
+  const state = scope.getOrCreate(uploadsKey, () => {
+    const inputs = new Map<Message, string[]>();
+    const work = new Map<Message, Promise<void>>();
+    const ids: string[] = [];
+    return {
+      value: { client, inputs, work, ids },
+      async dispose() {
+        // A stream can be interrupted before its inner upload has settled. Delete independently of its signal.
+        await Promise.allSettled(work.values());
+        await Promise.all(ids.map((id) => removeUpload(client, id)));
+      },
+    };
+  });
+  for (const message of messages) {
+    if (message.role !== "user") continue;
+    const prepare = pending.get(message);
+    if (prepare) {
+      pending.delete(message);
+      const task = prepare(
+        new URL(client.baseURL).origin,
+        async (source) => {
+          signal?.throwIfAborted();
+          // Expiry also covers an interrupted upload where the server never returned the file ID.
+          const file = await client.files
+            .create(
+              {
+                file: toStreamingFile(source.data, `clip${source.extension}`, { type: source.mediaType }),
+                purpose: "user_data",
+                expires_after: { anchor: "created_at", seconds: 3600 },
+              },
+              { signal },
+            )
+            .catch((error: unknown) => {
+              signal?.throwIfAborted();
+              const status = error instanceof OpenAI.APIError && error.status ? ` (HTTP ${error.status})` : "";
+              throw new Error(`Video upload failed${status}.`);
+            });
+          if (!file.id) throw new Error("Video upload returned no file ID. Deletion could not be confirmed.");
+          state.ids.push(file.id);
+          const ids = state.inputs.get(message);
+          if (ids) ids.push(file.id);
+          else state.inputs.set(message, [file.id]);
+        },
+        signal,
+      );
+      state.work.set(message, task);
     }
-    calls += pending.length;
-    if (calls > maxCalls) throw new Error("Video inspection reached its call limit. Ask about a shorter interval.");
-    // Replay the whole output, including reasoning and frame compression, before any results.
-    for (const call of pending) {
-      if (
-        call.video_id !== videoId ||
-        call.file_id != null ||
-        typeof call.call_id !== "string" ||
-        !call.call_id ||
-        (call.execution !== "client" && !(call.type === "video_read_call" && call.execution == null)) ||
-        (call.type === "video_read_call" && call.status !== "completed")
-      )
-        throw new Error("Unexpected video call or unknown reference.");
-      call.execution = "client";
-    }
-    input.push(...response.output);
-    for (const call of pending) {
-      signal.throwIfAborted();
-      if (call.type === "video_metadata_call") {
-        input.push({
-          type: "video_metadata_call_output",
-          execution: "client",
-          call_id: call.call_id,
-          output: source.metadata,
-        });
-        continue;
-      }
-      const request = interval.safeParse(call);
-      let output: VideoMedia | string = "Specify a valid time range, modalities and frame options.";
-      if (request.success) output = await source.read(request.data);
-      if (typeof output !== "string") reads++;
-      input.push({
-        type: "video_read_call_output",
-        execution: "client",
-        call_id: call.call_id,
-        status: "completed",
-        output,
-      });
+    const task = state.work.get(message);
+    if (task) {
+      if (state.client !== client) throw new Error("Provider changed during video analysis. Start a new turn.");
+      await task;
+      signal?.throwIfAborted();
     }
   }
+  return state.inputs;
 }

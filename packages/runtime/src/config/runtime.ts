@@ -189,7 +189,6 @@ export async function loadRuntimeConfig(
       // built-ins — otherwise shipped agents emit false "unknown tool" warnings.
       bundledToolProviders: options?.bundledToolProviders,
       provider: model?.provider as ProviderName | undefined,
-      inspectVideo: providerManager.createVideoInspection(model),
       disabledToolNames,
     });
     const result = await discoverAgents({

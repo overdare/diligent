@@ -46,8 +46,6 @@ export const TOOL_CAPABILITIES: Record<string, ToolCapabilities> = {
   // Read-only filesystem tools.
   read: { hasCustomRender: true },
   read_image: { codeModeDirect: true },
-  // Bound to the selected model and its credentials; a child may use a different provider.
-  read_video: { codeModeDirect: true, rootOnly: true },
   glob: {},
   grep: {},
   ls: {},

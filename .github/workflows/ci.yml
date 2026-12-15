@@ -41,8 +41,5 @@ jobs:
         if: runner.os == 'Windows'
         run: choco install ripgrep --yes --no-progress
       - run: bun install
-      - name: Check native video decoding (Windows)
-        if: runner.os == 'Windows'
-        run: bun test ./packages/runtime/test/tools/read-video.test.ts
       - name: Run E2E tests
         run: bun run test:e2e

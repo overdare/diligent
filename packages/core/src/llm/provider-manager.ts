@@ -5,15 +5,13 @@ import { createAnthropicNativeCompaction, createAnthropicStream } from "./provid
 import { createGeminiStream } from "./provider/gemini";
 import type { ImageGenerationFn, ImageGenerationInput, ImageGenerationOptions } from "./provider/image-generation";
 import type { NativeCompactionLookup } from "./provider/native-compaction";
-import { createOpenAIClient, createOpenAINativeCompaction, createOpenAIStream } from "./provider/openai";
+import { createOpenAINativeCompaction, createOpenAIStream } from "./provider/openai";
 import type { OpenAIImageDetail } from "./provider/openai/responses";
-import { inspectOpenAIVideo, type VideoInspectionFn } from "./provider/openai/video";
 import { validateProviderApiKey } from "./provider/validate-key";
 import { createVertexStream } from "./provider/vertex";
 import { createZaiCodingPlanStream } from "./provider/zai-coding-plan";
 import { getDefaultModelRef } from "./provider-model-policy";
 import {
-  type ModelRef,
   ProviderError,
   ProviderErrorReason,
   ProviderErrorType,
@@ -245,23 +243,6 @@ export class ProviderManager {
   removeExternalAuth(provider: ProviderName): void {
     this.streamCache.invalidateProvider(provider);
     this.authState.removeExternalAuth(provider);
-  }
-
-  createVideoInspection(model?: ModelRef): VideoInspectionFn | undefined {
-    // Subscription transports reject the native tool even for the same model ID.
-    if (
-      model?.provider !== "openai" ||
-      model.modelId !== "gpt-6.3-astra" ||
-      !this.getApiKey("openai") ||
-      this.authState.getExternalAuth("openai")
-    )
-      return undefined;
-    return async (question, source, signal) => {
-      const key = this.getApiKey("openai");
-      if (!key || this.authState.getExternalAuth("openai")) throw new Error("Video inspection requires an API key.");
-      const client = createOpenAIClient(key, this.baseUrls.openai);
-      return inspectOpenAIVideo(client, model.modelId, question, source, signal);
-    };
   }
 
   async generateImage(provider: ProviderName, input: ImageGenerationInput, options: ImageGenerationOptions = {}) {

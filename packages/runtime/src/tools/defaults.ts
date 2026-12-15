@@ -1,7 +1,7 @@
 // @summary Shared default tool assembly used by both CLI and Web server
 
 import { dirname, join } from "node:path";
-import type { ImageGenerationFn, ProviderName, VideoInspectionFn } from "@diligent/core/provider-contract";
+import type { ImageGenerationFn, ProviderName } from "@diligent/core/provider-contract";
 import type { Tool } from "@diligent/core/tool-contract";
 import { openBrowser } from "../auth";
 import type { AgentRegistry, CollabToolDeps } from "../collab";
@@ -25,7 +25,6 @@ import { createPlanTool } from "./plan";
 import type { PluginDiscoveryMode } from "./plugin-loader";
 import { createReadTool } from "./read";
 import { createReadImageTool } from "./read-image";
-import { createReadVideoTool } from "./read-video";
 import { createRequestUserInputTool } from "./request-user-input";
 import { createSearchMemoryTool } from "./search-memory";
 import { ShellProcessRegistry } from "./shell-processes";
@@ -62,7 +61,6 @@ export interface BuildDefaultToolsOptions {
   disabledToolNames?: ReadonlySet<string>;
   provider?: ProviderName;
   generateImage?: ImageGenerationFn;
-  inspectVideo?: VideoInspectionFn;
   generateText?: TextGenerationFn;
   sessionId?: string;
   /** Whether plugin assembly includes globally discovered packages (default `global`). */
@@ -169,10 +167,6 @@ export async function buildDefaultTools(options: BuildDefaultToolsOptions): Prom
       createRequestUserInputTool(host),
       ...(options.goalHost ? createGoalTools(options.goalHost) : []),
     ];
-
-    if (options.inspectVideo && (process.platform === "darwin" || process.platform === "win32")) {
-      builtinTools.push(createReadVideoTool(options.inspectVideo, host));
-    }
 
     if (webEnabled) {
       builtinTools.push(createWebTool());

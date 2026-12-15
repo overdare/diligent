@@ -85,28 +85,6 @@ afterEach(async () => {
 });
 
 describe("createAppServerConfig", () => {
-  it("removes billable video inspection when switching from the API to a subscription with the same model ID", async () => {
-    const cwd = await mkdtemp(join(tmpdir(), "video-provider-"));
-    tempHomes.push(cwd);
-    const runtimeConfig = makeRuntimeConfig({ diligent: { tools: { codeMode: "only" } } });
-    runtimeConfig.providerManager.setApiKey("openai", "test-key");
-    const config = createAppServerConfig({ cwd, runtimeConfig, pluginDiscovery: "explicit" });
-    const request = {
-      cwd,
-      mode: "default" as const,
-      effort: "medium" as const,
-      model: { provider: "openai", modelId: "gpt-6.3-astra" } as const,
-      approve: async () => ({ decision: "once" as const }),
-      ask: async () => null,
-    };
-    const agent = await config.createAgent(request);
-    expect(agent.tools.some((tool) => tool.name === "read_video")).toBe(
-      process.platform === "darwin" || process.platform === "win32",
-    );
-    await config.refreshAgentTools!(agent, { ...request, model: { ...request.model, provider: "chatgpt" } });
-    expect(agent.tools.some((tool) => tool.name === "read_video")).toBe(false);
-  });
-
   it("refreshes memory guidance from the mode-filtered catalog and propagates shared instructions to children", async () => {
     const root = await mkdtemp(join(tmpdir(), "prompt-assembly-"));
     tempHomes.push(root);

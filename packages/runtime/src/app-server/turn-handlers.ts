@@ -16,6 +16,7 @@ import {
 import type { SessionRunOutcome } from "../session/types";
 import { generateEntryId } from "../session/types";
 import { resetTurnRuntimeState, type ThreadHandlersContext, type ThreadRuntime } from "./thread-handlers";
+import { prepareVideoInput } from "./video-input";
 
 const BUILTIN_COMMAND_NAMES = new Set([
   "goal",
@@ -342,6 +343,15 @@ export async function handleTurnStart(
       userMessage = await prepareTurnMessage(ctx, params, runtime);
       if (!isCurrent()) return { accepted: true };
       userMessage = await applyUserPromptHooks(ctx, params, runtime, userMessage, turnId, userItemId);
+      if (userMessage && !runtime.isChildSession) {
+        let text = params.message;
+        if (params.content?.length)
+          text = params.content
+            .filter((block) => block.type === "text")
+            .map((block) => block.text)
+            .join("\n");
+        prepareVideoInput(userMessage, text, effectiveModel, runtime.id, ctx.confirmVideoUpload);
+      }
     }
     if (!userMessage || !isCurrent()) return { accepted: true };
     if (goal) {
@@ -543,6 +553,15 @@ export async function handleTurnSteer(
     ];
   }
   const message = { role: "user" as const, content: messageContent, timestamp: Date.now() };
+  if (!runtime.isChildSession) {
+    prepareVideoInput(
+      message,
+      content,
+      runtime.runningModelSnapshot ?? runtime.model,
+      runtime.id,
+      ctx.confirmVideoUpload,
+    );
+  }
   const queuedSteerId = runtime.manager.steer(message, steerId);
   return { queued: true, steerId: queuedSteerId };
 }

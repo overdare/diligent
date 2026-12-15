@@ -11,6 +11,7 @@ import { PROVIDER_RESPONSE_HEADER_TIMEOUT_MS } from "../timeouts";
 import { buildResponsesRequestBody, type OpenAIImageDetail } from "./responses";
 import { classifyOpenAIFamilyError, iterateOpenAIStreamWithIdleTimeout, parseOpenAIRetryAfter } from "./shared";
 import { handleResponsesAPIEvents } from "./sse";
+import { type HostedVideoInputs, hostedVideoInputs, supportsHostedVideo } from "./video";
 
 const OPENAI_STREAM_IDLE_TIMEOUT_MS = 300_000;
 
@@ -46,7 +47,12 @@ export function createOpenAIStream(
     const work = (async () => {
       try {
         const useReasoning = model.supportsThinking;
+        let videos: HostedVideoInputs | undefined;
+        if (options.turnScope && supportsHostedVideo(model)) {
+          videos = await hostedVideoInputs(client, context.messages, options.turnScope, options.signal);
+        }
         const requestBody = await buildResponsesRequestBody({
+          videos,
           model: model.modelId,
           systemInstructions: flattenSections(context.systemPrompt),
           messages: context.messages,

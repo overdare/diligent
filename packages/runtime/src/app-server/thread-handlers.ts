@@ -2,7 +2,7 @@
 
 import { toSerializableError } from "@diligent/core/agent";
 import { normalizeThinkingEffort, resolveModel, supportsThinkingEffort } from "@diligent/core/model-registry";
-import type { ProviderName, VideoInspectionFn } from "@diligent/core/provider-contract";
+import type { ProviderName } from "@diligent/core/provider-contract";
 import type { RuntimeAgent } from "../agent/runtime-agent";
 import type { DiligentConfig } from "../config/schema";
 import { calculateUsageCost } from "../cost";
@@ -109,6 +109,13 @@ export interface ThreadHandlersContext {
   hooks?: DiligentConfig["hooks"];
   /** Returns the user ID for a given connection, falling back to config userId or OS username. */
   getUserId: (connectionId: string | undefined) => string;
+  confirmVideoUpload?: (
+    threadId: string,
+    path: string,
+    size: number,
+    origin: string,
+    signal?: AbortSignal,
+  ) => Promise<boolean>;
   /** Collect lifecycle hook handlers exported by enabled plugins for the given cwd. */
   getPluginHooks: (cwd: string) => Promise<CollectedPluginHooks>;
   resolvePaths: (cwd: string) => Promise<DiligentPaths>;
@@ -135,7 +142,6 @@ export interface ThreadHandlersContext {
     cwd: string;
     tools: DiligentConfig["tools"] | undefined;
     modelProvider?: ProviderName;
-    inspectVideo?: VideoInspectionFn;
   }>;
   resolveSkillSettingsCwd: (threadId?: string) => Promise<string>;
   resolveSubagentSettingsCwd: (threadId?: string) => Promise<string>;
