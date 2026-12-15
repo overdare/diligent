@@ -37,7 +37,9 @@ async function decode(request: object, signal: AbortSignal, maxBuffer: number) {
   if (process.platform === "win32" && SystemRoot) {
     const exe = join(SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
     const encoded = Buffer.from(windows, "utf16le").toString("base64");
-    return (await run(exe, ["-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded], options)).stdout;
+    // Synchronous waits on WinRT media operations must not block an STA dispatcher.
+    const args = ["-Mta", "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded];
+    return (await run(exe, args, options)).stdout;
   }
   throw new Error("Native video decoding requires macOS or Windows.");
 }
@@ -113,8 +115,14 @@ export async function openVideoSource(path: string, signal: AbortSignal): Promis
         remaining -= bytes;
         pixels -= (timestamps?.length ?? 0) * area;
         return result;
-      } catch {
+      } catch (error) {
         signal.throwIfAborted();
+        // Only expose the worker's numeric stage, never paths or raw system diagnostics.
+        const code = (error as NodeJS.ErrnoException).code;
+        if (typeof code === "number" && code >= 10 && code <= 19)
+          return `Could not decode the requested frames (stage ${code}). Try a shorter interval or smaller frames.`;
+        if (typeof code === "number" && code >= 20 && code <= 29)
+          return `Could not decode the audio (stage ${code}). Try a shorter interval or request frames only.`;
         return "Could not decode the requested media. Try a shorter interval or smaller frames.";
       }
     },

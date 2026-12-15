@@ -1,5 +1,7 @@
 # Windows PowerShell projects the system WinRT media APIs. Never evaluate request data as code.
 $ErrorActionPreference = 'Stop'
+$stage = 1
+trap { exit $stage }
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 Add-Type -AssemblyName System.Drawing
 $null = [Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime]
@@ -17,6 +19,7 @@ $operation = $methods | Where-Object { $_.GetParameters()[0].ParameterType.Name 
 $progress = $methods | Where-Object { $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncActionWithProgress`1' }
 function Await-Result($action, [Type]$type) {
     $task = $operation.MakeGenericMethod($type).Invoke($null, @($action))
+    if (!$task.Wait(15000)) { throw 'Media operation timed out' }
     return $task.GetAwaiter().GetResult()
 }
 
@@ -37,18 +40,23 @@ if ($null -eq $request.timestamps -and $null -eq $request.audio) {
 }
 
 if ($null -ne $request.timestamps) {
+    $stage = 10
     $clip = Await-Result ([Windows.Media.Editing.MediaClip]::CreateFromFileAsync($file)) ([Windows.Media.Editing.MediaClip])
     $composition = [Windows.Media.Editing.MediaComposition]::new()
-    $composition.Clips.Add($clip)
+    $null = $composition.Clips.Add($clip)
+    $props = $clip.GetVideoEncodingProperties()
     $crop = $request.crop
     $size = $request.size
     $rect = [Drawing.Rectangle]::new(0, 0, $size.width, $size.height)
     foreach ($time in $request.timestamps) {
         $when = [TimeSpan]::FromTicks([long]($time * 10000000))
-        $thumbnail = Await-Result ($composition.GetThumbnailAsync($when, 0, 0, 'NearestFrame')) ([Windows.Graphics.Imaging.ImageStream])
+        $stage = 11
+        $thumbnail = Await-Result ($composition.GetThumbnailAsync($when, $props.Width, $props.Height, 'NearestFrame')) ([Windows.Graphics.Imaging.ImageStream])
+        $stage = 12
         $stream = [IO.WindowsRuntimeStreamExtensions]::AsStreamForRead($thumbnail)
         $image = [Drawing.Image]::FromStream($stream)
         $bitmap = [Drawing.Bitmap]::new($size.width, $size.height)
+        $stage = 13
         $graphics = [Drawing.Graphics]::FromImage($bitmap)
         $png = [IO.MemoryStream]::new()
         try {
@@ -62,16 +70,21 @@ if ($null -ne $request.timestamps) {
 }
 
 if ($null -ne $request.audio) {
+    $stage = 20
     $inputStream = Await-Result ($file.OpenReadAsync()) ([Windows.Storage.Streams.IRandomAccessStreamWithContentType, Windows.Storage.Streams, ContentType=WindowsRuntime])
+    $stage = 21
     $outputStream = [Windows.Storage.Streams.InMemoryRandomAccessStream]::new()
     $transcoder = [Windows.Media.Transcoding.MediaTranscoder]::new()
     $transcoder.TrimStartTime = [TimeSpan]::FromSeconds($request.audio.start)
     $transcoder.TrimStopTime = [TimeSpan]::FromSeconds($request.audio.end)
     $profile = [Windows.Media.MediaProperties.MediaEncodingProfile]::CreateWav('Low')
+    $stage = 22
     $prepared = Await-Result ($transcoder.PrepareStreamTranscodeAsync($inputStream, $outputStream, $profile)) ([Windows.Media.Transcoding.PrepareTranscodeResult, Windows.Media.Transcoding, ContentType=WindowsRuntime])
     if (!$prepared.CanTranscode) { throw 'Unsupported audio track' }
+    $stage = 23
     $task = $progress.MakeGenericMethod([double]).Invoke($null, @($prepared.TranscodeAsync()))
-    $null = $task.GetAwaiter().GetResult()
+    if (!$task.Wait(30000)) { throw 'Audio transcode timed out' }
+    $stage = 24
     if ($outputStream.Size -gt 24MB) { throw 'Audio output too large' }
     $outputStream.Seek(0)
     $wav = [IO.MemoryStream]::new()
