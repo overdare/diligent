@@ -48,7 +48,7 @@ export function createOpenAIStream(
       try {
         const useReasoning = model.supportsThinking;
         let videos: HostedVideoInputs | undefined;
-        if (options.turnScope && supportsHostedVideo(model)) {
+        if (model.provider === "openai" && options.turnScope && supportsHostedVideo(model)) {
           videos = await hostedVideoInputs(client, context.messages, options.turnScope, options.signal);
         }
         const requestBody = await buildResponsesRequestBody({

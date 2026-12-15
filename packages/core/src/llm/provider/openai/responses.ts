@@ -56,6 +56,13 @@ export async function convertMessages(
       const ids = videos?.get(msg);
       if (ids) {
         for (const file_id of ids) {
+          if (provider === "chatgpt") {
+            content.push({
+              type: "input_text",
+              text: `Attached video: ${file_id}. Inspect it with video_view. Do not open the local path.`,
+            });
+            continue;
+          }
           // The pinned SDK predates hosted video parts. Keep the wire extension at this boundary.
           const reference = { type: "input_video_reference", execution: "server", file_id } as const;
           content.push(reference as unknown as ResponseInputMessageContentList[number]);
@@ -400,7 +407,7 @@ export async function buildResponsesRequestBody(input: {
   if (input.tools && input.tools.length > 0) {
     body.tools = buildTools(input.tools, input.strictTools);
   }
-  if (input.videos?.size) {
+  if (input.provider === "openai" && input.videos?.size) {
     const tools = Array.isArray(body.tools) ? body.tools : [];
     tools.push({ type: "video_read", execution: "server" });
     body.tools = tools;

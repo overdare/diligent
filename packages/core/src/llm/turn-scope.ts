@@ -1,5 +1,7 @@
 // @summary Caller-owned resource scopes for provider stream state: per turn and per conversation
 
+import type { Tool } from "../tool/types";
+
 export interface StreamTurnResource<T> {
   value: T;
   dispose: () => void | Promise<void>;
@@ -14,6 +16,8 @@ export interface StreamResourceScope {
 export type StreamSessionScope = StreamResourceScope;
 
 export interface StreamTurnScope extends StreamResourceScope {
+  /** Provider-owned handlers bound to this turn's attachments, never inherited by children. */
+  providerTools?: readonly Tool[];
   readonly turnStateRef: { value: string | undefined };
   /** Conversation-lifetime scope owned by the session host; disposing the turn leaves it intact. */
   readonly session?: StreamSessionScope;

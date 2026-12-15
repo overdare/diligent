@@ -114,6 +114,7 @@ export interface ThreadHandlersContext {
     path: string,
     size: number,
     origin: string,
+    subscription: boolean,
     signal?: AbortSignal,
   ) => Promise<boolean>;
   /** Collect lifecycle hook handlers exported by enabled plugins for the given cwd. */

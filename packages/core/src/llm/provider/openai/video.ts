@@ -6,13 +6,14 @@ import type { ModelRef } from "../../types";
 
 export type HostedVideoInputs = ReadonlyMap<Message, readonly string[]>;
 
-interface VideoUpload {
+export interface VideoUpload {
+  size: number;
   extension: string;
   mediaType: string;
   data: AsyncIterable<Uint8Array>;
 }
 
-type PrepareVideo = (
+export type PrepareVideo = (
   destination: string,
   upload: (file: VideoUpload) => Promise<void>,
   signal?: AbortSignal,
@@ -24,11 +25,21 @@ const pending = new WeakMap<UserMessage, PrepareVideo>();
 const uploadsKey = Symbol("hosted-video-inputs");
 
 export function supportsHostedVideo(model: ModelRef): boolean {
-  return model.provider === "openai" && model.modelId === "gpt-6.3-astra";
+  return (model.provider === "openai" || model.provider === "chatgpt") && model.modelId === "gpt-6.3-astra";
 }
 
 export function bindVideoInput(message: UserMessage, prepare: PrepareVideo): void {
   pending.set(message, prepare);
+}
+
+export function hasPendingVideo(message: Message): boolean {
+  return message.role === "user" && pending.has(message);
+}
+
+export function takeVideoInput(message: UserMessage): PrepareVideo | undefined {
+  const prepare = pending.get(message);
+  if (prepare) pending.delete(message);
+  return prepare;
 }
 
 async function removeUpload(client: OpenAI, id: string) {
@@ -63,9 +74,8 @@ export async function hostedVideoInputs(
   });
   for (const message of messages) {
     if (message.role !== "user") continue;
-    const prepare = pending.get(message);
+    const prepare = takeVideoInput(message);
     if (prepare) {
-      pending.delete(message);
       const task = prepare(
         new URL(client.baseURL).origin,
         async (source) => {

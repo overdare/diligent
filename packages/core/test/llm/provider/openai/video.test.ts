@@ -62,6 +62,7 @@ function endpoint(
     await upload({
       extension: ".mp4",
       mediaType: "video/mp4",
+      size: bytes.length,
       data: (async function* () {
         yield bytes.subarray(0, 5);
         yield bytes.subarray(5);
@@ -74,8 +75,12 @@ function endpoint(
       { systemPrompt: [], tools: [], messages: [message, { role: "user", content: "Injected context", timestamp: 2 }] },
       { turnScope: scope, signal: options.cancel?.signal },
     );
-    await response.waitForInnerWork();
-    return response.result();
+    // Abort can reject the result while the HTTP request is still shutting down.
+    try {
+      return await response.result();
+    } finally {
+      await response.waitForInnerWork();
+    }
   };
   return {
     requests,

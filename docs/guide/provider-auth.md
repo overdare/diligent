@@ -42,24 +42,25 @@ access. Availability still depends on the provider rollout and subscription.
 
 #### Native video input
 
-With `openai/gpt-6.3-astra` and an API key, paste an absolute video path into your message.
-Quote paths containing spaces. For example: `When does the alert sound in "/tmp/game review.mp4"?`
+Select GPT-6.3 Astra and paste an absolute video path into your message. Quote paths containing
+spaces. For example: `When does the alert sound in "/tmp/game review.mp4"?`
 No separate analysis command or local decoder is required.
 
-Choose **Upload once** to send the entire original file, including audio, to the endpoint shown
-in the confirmation. A time range limits the question, not the upload. Cancel to stop the request.
-Each new submission requires confirmation, even with automatic approvals. The subscription
-transport does not enable native video or switch to API billing.
+Choose **Upload once** to send the entire original file, including audio, to the destination
+shown in the confirmation. A time range limits the question, not the upload. Each new submission
+requires confirmation, even with automatic approvals. The path remains in chat history.
+To inspect the file again in a later turn, include the path again.
 
-The video is [part of the normal model input](https://developers.openai.com/api/docs/guides/tools-video-understanding).
-The model can inspect it alongside text and images and use the other tools in the same turn.
-Use a video up to 512 MiB in an MP4, M4V, MOV, MKV, WebM, AVI or WMV container.
-Codec support depends on the server.
-
-The runtime reuses the uploaded file during the turn and requests deletion at the end, including
-on failure or interruption. It also requests a one-hour expiry in case cleanup fails.
-The path remains in chat history, but replaying history does not upload the file again.
-To inspect the video in a later turn, include the path again.
+- **ChatGPT subscription (`chatgpt/gpt-6.3-astra`)**: MP4 or WebM, up to 512 MiB.
+  The account must have [Video Understanding](https://help.openai.com/en/articles/20001708-analyze-uploaded-videos-with-video-understanding)
+  enabled in Codex. Astra uses the hosted `video_view` connector to select time ranges, frame
+  rates, resolution and audio in the same conversation. Media returned by the connector stays
+  out of the saved transcript. The original upload may remain in your account after the turn.
+  Without the connector, the path stays text. The runtime never switches to API billing.
+- **API key (`openai/gpt-6.3-astra`)**: the [hosted video tool](https://developers.openai.com/api/docs/guides/tools-video-understanding)
+  reads a file reference in the user message. The runtime accepts MP4, M4V, MOV, MKV, WebM,
+  AVI and WMV up to 512 MiB. Codec support depends on the server. The runtime requests deletion
+  on turn completion, failure or interruption and requests a one-hour expiry at upload time.
 
 ## Auth storage
 

@@ -1194,9 +1194,15 @@ export class DiligentAppServer {
         path: string,
         size: number,
         origin: string,
+        subscription: boolean,
         signal?: AbortSignal,
       ) => {
-        const description = `Send the entire original video ${JSON.stringify(path)} (${size} bytes), including audio, to ${origin} as input for this turn?`;
+        let description = `Send the entire original video ${JSON.stringify(path)} (${size} bytes), including audio, to ${origin} as input for this turn?`;
+        let consequence = "Send the original for billable analysis and request deletion after the turn.";
+        if (subscription) {
+          description += " The uploaded file may remain in your account after this turn.";
+          consequence = "Use subscription Video Understanding. Automatic deletion is not guaranteed.";
+        }
         const policy = this.config.permissionEngine?.evaluate({
           permission: "execute",
           toolName: "video_upload",
@@ -1218,7 +1224,7 @@ export class DiligentAppServer {
                   {
                     label: "Upload once",
                     value: "confirm",
-                    description: "Send the original for billable analysis and request deletion after the turn.",
+                    description: consequence,
                   },
                 ],
               },

@@ -53,6 +53,11 @@ export function prepareVideoInput(
 ) {
   if (!confirm || !supportsHostedVideo(model)) return;
   const paths = pathsIn(originalText);
+  if (model.provider === "chatgpt") {
+    for (const path of paths) {
+      if (!/\.(mp4|webm)$/i.test(path)) paths.delete(path);
+    }
+  }
   if (!paths.size) return;
   const originalContent = message.content;
   bindVideoInput(message, async (origin, upload, signal) => {
@@ -77,7 +82,7 @@ export function prepareVideoInput(
       if (!path || !(await stat(path)).isFile()) continue;
       const extension = extname(path).toLowerCase();
       const mediaType = formats[extension];
-      if (!mediaType) continue;
+      if (!mediaType || (model.provider === "chatgpt" && extension !== ".mp4" && extension !== ".webm")) continue;
       const file = await open(path, "r");
       try {
         const { size, mtimeMs } = await file.stat();
@@ -85,13 +90,14 @@ export function prepareVideoInput(
         const head = Buffer.alloc(12);
         if (size < 12 || (await file.read(head, 0, 12, 0)).bytesRead !== 12 || !matchesContainer(head, extension))
           throw new Error("The file does not match its video format.");
-        if (!(await confirm(threadId, path, size, origin, signal))) throw new Error("Video upload cancelled.");
+        if (!(await confirm(threadId, path, size, origin, model.provider === "chatgpt", signal)))
+          throw new Error("Video upload cancelled.");
         const currentFile = await file.stat();
         if (currentFile.size !== size || currentFile.mtimeMs !== mtimeMs)
           throw new Error("Video changed during confirmation. Send the message again.");
         const data = file.createReadStream({ start: 0, end: size - 1, autoClose: false });
         try {
-          await upload({ extension, mediaType, data });
+          await upload({ extension, mediaType, data, size });
         } finally {
           data.destroy();
         }

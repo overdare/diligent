@@ -197,6 +197,13 @@ export async function runAgentLoop(
         assistantMessage.providerState.paused === true &&
         assistantMessage.providerState.toolSearchBlocks.length > 0 &&
         toolCalls.length === 0;
+      if (runtime.turnScope.providerTools) {
+        for (const tool of runtime.turnScope.providerTools) {
+          const existing = registry.get(tool.name);
+          if (existing && existing !== tool) throw new Error(`Provider tool conflicts with ${tool.name}`);
+          registry.set(tool.name, tool);
+        }
+      }
       // An interrupt (Agent.interruptTools) aborts only this batch; the loop continues and the next turn
       // injects the steering that triggered it.
       const batchAbortController = new AbortController();
