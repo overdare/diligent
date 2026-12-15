@@ -287,6 +287,80 @@ describe("Anthropic message conversion", () => {
     ]);
   });
 
+  const frame = (data: string) => ({
+    type: "image" as const,
+    source: { type: "base64" as const, media_type: "image/png" as const, data },
+  });
+
+  test.each(["capture failed", ""])("sends partial images outside the error result on replay: %p", async (output) => {
+    const image = frame("aW1hZ2U=");
+    const failure: Message = {
+      role: "tool_result",
+      toolCallId: "capture_1",
+      toolName: "capture",
+      isError: true,
+      output,
+      outputImages: [image],
+      timestamp: 2,
+    };
+    const history: Message[] = [
+      makeAssistantMessage({
+        content: [{ type: "tool_call", id: "capture_1", name: "capture", input: {} }],
+        stopReason: "tool_use",
+      }),
+      failure,
+    ];
+
+    const first = await convertMessages(history);
+    const replay = await convertMessages([...history, { role: "user", content: "Continue", timestamp: 3 }]);
+    for (const request of [first, replay]) {
+      expect(request[1].content).toMatchObject([
+        {
+          type: "tool_result",
+          tool_use_id: "capture_1",
+          is_error: true,
+          content: output || expect.stringMatching(/\S/),
+        },
+        { type: "text", text: expect.stringContaining("capture_1") },
+        image,
+      ]);
+    }
+    expect(failure.outputImages).toEqual([image]);
+  });
+
+  test("groups parallel results before partial images and identifies each failed call", async () => {
+    const calls = ["first", "ok", "last"].map((id) => ({ type: "tool_call" as const, id, name: "exec", input: {} }));
+    const results = calls.map(({ id }, index) => ({
+      role: "tool_result" as const,
+      toolCallId: id,
+      toolName: "exec",
+      isError: id !== "ok",
+      output: id === "ok" ? "done" : "failed",
+      outputImages: id === "first" ? [frame("YQ=="), frame("Yg==")] : [frame(id === "ok" ? "Yw==" : "ZA==")],
+      timestamp: index + 1,
+    }));
+    const request = await convertMessages([
+      makeAssistantMessage({ content: calls, stopReason: "tool_use" }),
+      ...results,
+    ]);
+
+    expect(request[1].content).toEqual([
+      { type: "tool_result", tool_use_id: "first", is_error: true, content: "failed" },
+      {
+        type: "tool_result",
+        tool_use_id: "ok",
+        is_error: false,
+        content: [{ type: "text", text: "done" }, frame("Yw==")],
+      },
+      { type: "tool_result", tool_use_id: "last", is_error: true, content: "failed" },
+      { type: "text", text: expect.stringMatching(/exec.*first/) },
+      frame("YQ=="),
+      frame("Yg=="),
+      { type: "text", text: expect.stringMatching(/exec.*last/) },
+      { ...frame("ZA=="), cache_control: { type: "ephemeral" } },
+    ]);
+  });
+
   test("places the cache breakpoint on the final block of the last user message", async () => {
     const converted = await convertMessages([
       { role: "user", content: "first", timestamp: 1 },

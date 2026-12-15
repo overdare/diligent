@@ -1,6 +1,6 @@
 // @summary Anthropic message conversion, replay filtering, coalescing, and cache breakpoints
 import type Anthropic from "@anthropic-ai/sdk";
-import type { ContentBlock, Message } from "../../../types";
+import type { ContentBlock, ImageBlock, Message } from "../../../types";
 import { type LocalImageLoader, materializeUserContentBlocks } from "../../image-io";
 
 type ProviderToolUseBlock = Extract<ContentBlock, { type: "provider_tool_use" }>;
@@ -140,35 +140,24 @@ export async function convertAnthropicMessage(
     };
   }
 
-  const hasImages = (message.outputImages?.length ?? 0) > 0;
-  let toolResultContent: string | (Anthropic.Messages.ImageBlockParam | { type: "text"; text: string })[];
-  if (hasImages) {
-    toolResultContent = [
-      ...(message.output ? [{ type: "text" as const, text: message.output }] : []),
-      ...(message.outputImages ?? []).map(
-        (image): Anthropic.ImageBlockParam => ({
-          type: "image",
-          source: {
-            type: "base64",
-            media_type: image.source.media_type as Anthropic.Base64ImageSource["media_type"],
-            data: image.source.data,
-          },
-        }),
-      ),
-    ];
-  } else {
-    toolResultContent = message.output;
-  }
-  const toolResultBlock: Anthropic.ToolResultBlockParam = {
+  const toolResult: Anthropic.ToolResultBlockParam = {
     type: "tool_result",
     tool_use_id: message.toolCallId,
-    content: toolResultContent,
+    content: message.isError && !message.output ? "Tool execution failed." : message.output,
     is_error: message.isError,
   };
-  return {
-    message: { role: "user", content: [toolResultBlock] },
-    coalesceWithPreviousUser: true,
-  };
+  const content: Anthropic.ContentBlockParam[] = [toolResult];
+  if (message.outputImages?.length) {
+    const images = message.outputImages.map(convertImageBlock);
+    if (message.isError) {
+      // Anthropic accepts partial images alongside an error result, but not inside it.
+      content.push({ type: "text", text: `Images from failed tool ${message.toolName} (${message.toolCallId}):` });
+      content.push(...images);
+    } else {
+      toolResult.content = message.output ? [{ type: "text", text: message.output }, ...images] : images;
+    }
+  }
+  return { message: { role: "user", content }, coalesceWithPreviousUser: true };
 }
 
 export function appendAnthropicConvertedMessage(
@@ -182,13 +171,17 @@ export function appendAnthropicConvertedMessage(
     Array.isArray(last.content) &&
     Array.isArray(converted.message.content)
   ) {
-    return [
-      ...messages.slice(0, -1),
-      {
-        ...last,
-        content: [...last.content, ...converted.message.content],
-      },
-    ];
+    const content = last.content.slice();
+    const next = converted.message.content;
+    const lastResult = content.findLastIndex((block) => block.type === "tool_result");
+    // Parallel calls must all have their results before any captions or images.
+    if (lastResult >= 0 && lastResult < content.length - 1 && next[0]?.type === "tool_result") {
+      content.splice(lastResult + 1, 0, next[0]);
+      content.push(...next.slice(1));
+    } else {
+      content.push(...next);
+    }
+    return [...messages.slice(0, -1), { ...last, content }];
   }
   return [...messages, converted.message];
 }
@@ -234,19 +227,23 @@ export function ensureAnthropicCompactionConversationEndsWithUser(
   return messages.slice(0, lastUserIndex + 1);
 }
 
+function convertImageBlock(block: ImageBlock): Anthropic.ImageBlockParam {
+  return {
+    type: "image",
+    source: {
+      type: "base64",
+      media_type: block.source.media_type as Anthropic.Base64ImageSource["media_type"],
+      data: block.source.data,
+    },
+  };
+}
+
 function convertContentBlock(block: ContentBlock): Anthropic.ContentBlockParam {
   switch (block.type) {
     case "text":
       return { type: "text", text: block.text };
     case "image":
-      return {
-        type: "image",
-        source: {
-          type: "base64",
-          media_type: block.source.media_type as Anthropic.Base64ImageSource["media_type"],
-          data: block.source.data,
-        },
-      };
+      return convertImageBlock(block);
     case "local_image":
       throw new Error("local_image blocks must be materialized before Anthropic conversion");
     case "thinking":

@@ -2,7 +2,7 @@
 import type { NativeCompactFn } from "../native-compaction";
 import { ANTHROPIC_FILES_BETA, getAnthropicImageFiles, isFileSourceRejection } from "./image-files";
 import { convertMessages, ensureAnthropicCompactionConversationEndsWithUser } from "./messages";
-import { ANTHROPIC_API_VERSION, toAnthropicBlocks } from "./request";
+import { ANTHROPIC_API_VERSION, anthropicThinkingBinding, toAnthropicBlocks } from "./request";
 import { convertTools } from "./web-tools";
 
 function resolveAnthropicBaseUrl(baseUrl?: string): string {
@@ -42,6 +42,7 @@ export function createAnthropicNativeCompaction(apiKey: string, baseUrl?: string
   const imageFiles = getAnthropicImageFiles(apiKey, baseUrlWithVersion);
   return async (input) => {
     const tools = convertTools(input.tools ?? []);
+    const binding = anthropicThinkingBinding(input.model.modelId);
     const rawMessages = await convertMessages(input.messages, input.compactionSummary, input.localImageLoader, tools);
     const normalizedMessages = ensureAnthropicCompactionConversationEndsWithUser(rawMessages);
     let referenced = { messages: normalizedMessages, usesFiles: false };
@@ -61,6 +62,12 @@ export function createAnthropicNativeCompaction(apiKey: string, baseUrl?: string
           ],
         },
       };
+      const betas = ["compact-2026-01-12"];
+      if (binding) {
+        body.thinking = binding.thinking;
+        betas.push(binding.beta);
+      }
+      if (usesFiles) betas.push(ANTHROPIC_FILES_BETA);
       if (input.systemPrompt.length > 0) body.system = toAnthropicBlocks(input.systemPrompt);
       if (tools.length > 0) {
         body.tools = tools;
@@ -72,7 +79,7 @@ export function createAnthropicNativeCompaction(apiKey: string, baseUrl?: string
           "Content-Type": "application/json",
           "x-api-key": apiKey,
           "anthropic-version": ANTHROPIC_API_VERSION,
-          "anthropic-beta": usesFiles ? `compact-2026-01-12,${ANTHROPIC_FILES_BETA}` : "compact-2026-01-12",
+          "anthropic-beta": betas.join(","),
         },
         body: JSON.stringify(body),
         signal: input.signal,
