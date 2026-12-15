@@ -48,7 +48,9 @@ if ($null -ne $request.timestamps) {
     $stage = 10
     $clip = Await-Result ([Windows.Media.Editing.MediaClip]::CreateFromFileAsync($file)) ([Windows.Media.Editing.MediaClip])
     $composition = [Windows.Media.Editing.MediaComposition]::new()
-    $null = $composition.Clips.Add($clip)
+    # The projected WinRT vector is a COM object without an automation Add method.
+    $clipsType = [System.Collections.Generic.ICollection[Windows.Media.Editing.MediaClip]]
+    $null = $clipsType.GetMethod('Add').Invoke($composition.Clips, [object[]]@($clip))
     $props = $clip.GetVideoEncodingProperties()
     $crop = $request.crop
     $size = $request.size
