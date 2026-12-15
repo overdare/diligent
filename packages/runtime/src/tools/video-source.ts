@@ -22,7 +22,8 @@ const metadataSchema = z.object({
 // Only static bundled source enters the interpreter. No shell, user-supplied code or provider credentials.
 async function decode(request: object, signal: AbortSignal, maxBuffer: number) {
   signal.throwIfAborted();
-  const { SystemRoot, TEMP, TMP, HOME, TMPDIR } = process.env;
+  const { SystemRoot, TEMP, TMP, HOME, TMPDIR, APPDATA, LOCALAPPDATA, USERPROFILE, ProgramData, ProgramFiles } =
+    process.env;
   const options = {
     signal,
     timeout: 45_000,
@@ -36,10 +37,21 @@ async function decode(request: object, signal: AbortSignal, maxBuffer: number) {
   }
   if (process.platform === "win32" && SystemRoot) {
     const exe = join(SystemRoot, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
-    const encoded = Buffer.from(windows, "utf16le").toString("base64");
-    // Synchronous waits on WinRT media operations must not block an STA dispatcher.
-    const args = ["-Mta", "-NoLogo", "-NoProfile", "-NonInteractive", "-EncodedCommand", encoded];
-    return (await run(exe, args, options)).stdout;
+    // Use the system profile directories for WinRT and PowerShell, not the project or user PATH.
+    const env = {
+      ...options.env,
+      APPDATA,
+      LOCALAPPDATA,
+      USERPROFILE,
+      ProgramData,
+      ProgramFiles,
+      WINDIR: SystemRoot,
+      PATH: join(SystemRoot, "System32"),
+    };
+    const args = ["-Mta", "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", windows];
+    const worker = run(exe, args, { ...options, env });
+    worker.child.stdin?.end();
+    return (await worker).stdout;
   }
   throw new Error("Native video decoding requires macOS or Windows.");
 }

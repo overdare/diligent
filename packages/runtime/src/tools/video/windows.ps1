@@ -1,7 +1,10 @@
 # Windows PowerShell projects the system WinRT media APIs. Never evaluate request data as code.
 $ErrorActionPreference = 'Stop'
 $stage = 1
-trap { exit $stage }
+trap {
+    [Console]::Error.WriteLine("Windows media stage $stage failed at line $($_.InvocationInfo.ScriptLineNumber): $($_.Exception.Message)")
+    exit $stage
+}
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 Add-Type -AssemblyName System.Drawing
 $null = [Windows.Storage.StorageFile, Windows.Storage, ContentType=WindowsRuntime]
@@ -23,9 +26,11 @@ function Await-Result($action, [Type]$type) {
     return $task.GetAwaiter().GetResult()
 }
 
+$stage = 2
 $request = ConvertFrom-Json -InputObject $env:VIDEO_REQUEST
 $file = Await-Result ([Windows.Storage.StorageFile]::GetFileFromPathAsync($request.path)) ([Windows.Storage.StorageFile])
 if ($null -eq $request.timestamps -and $null -eq $request.audio) {
+    $stage = 3
     $profile = Await-Result ([Windows.Media.MediaProperties.MediaEncodingProfile]::CreateFromFileAsync($file)) ([Windows.Media.MediaProperties.MediaEncodingProfile])
     $clip = Await-Result ([Windows.Media.Editing.MediaClip]::CreateFromFileAsync($file)) ([Windows.Media.Editing.MediaClip])
     $rate = $profile.Video.FrameRate
