@@ -36,7 +36,9 @@ globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) =>
   const path = new URL(request.url).pathname;
   if (path === "/v1/files") {
     requests.push({ path, headers: request.headers });
-    return Response.json({ id: "file_wire", type: "file" });
+    const file = (await request.formData()).get("file");
+    assert(file instanceof Blob);
+    return Response.json({ id: `file_${await file.text()}`, type: "file" });
   }
   const body = (await request.json()) as Record<string, unknown>;
   requests.push({ path, headers: request.headers, body });
@@ -105,10 +107,12 @@ function assertAcceptedMessages(body: Record<string, unknown>): void {
       if (message.role === "assistant") assert.notEqual(block.type, "document");
     }
   }
-  assert.deepEqual(messages[0].content[1].source, { type: "file", file_id: "file_wire" });
+  assert.deepEqual(messages[0].content[1].source, { type: "file", file_id: "file_image" });
   assert.equal(messages[1].content[0].signature, "signed-before-prefix-edit");
   assert.deepEqual(messages[2].content, [
     { type: "tool_result", tool_use_id: "capture_1", is_error: true, content: "Capture failed" },
+    { type: "text", text: "Images from failed tool capture (capture_1):" },
+    { type: "image", source: { type: "file", file_id: "file_error" } },
   ]);
 }
 
@@ -145,8 +149,10 @@ assert.deepEqual(compactionRequest.body.thinking, {
 assertAcceptedMessages(compactionRequest.body);
 
 const uploads = requests.filter((request) => request.path === "/v1/files");
-assert.equal(uploads.length, 1);
-assertKeyHeaders(uploads[0].headers);
-assert.equal(uploads[0].headers.get("anthropic-beta"), null);
-assert.equal(requests.length, models.length + 2);
+assert.equal(uploads.length, 2);
+for (const upload of uploads) {
+  assertKeyHeaders(upload.headers);
+  assert.equal(upload.headers.get("anthropic-beta"), null);
+}
+assert.equal(requests.length, models.length + uploads.length + 1);
 console.log("anthropic api version wire contract verified");

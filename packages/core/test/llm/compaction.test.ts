@@ -398,39 +398,6 @@ describe("compact", () => {
     }
   });
 
-  it("keeps failed tool images out of native compaction and local fallback without editing history", async () => {
-    const failure: Message = {
-      role: "tool_result",
-      toolName: "read",
-      toolCallId: "call-1",
-      output: "Read failed",
-      outputImages: [{ type: "image", source: { type: "base64", media_type: "image/png", data: "cGFydGlhbA==" } }],
-      isError: true,
-      timestamp: 1,
-    };
-    const requests: Message[][] = [];
-    await compact({
-      model: TEST_MODEL,
-      messages: [userMsg("read"), toolCallMsg("call-1"), failure],
-      systemPrompt: [],
-      config: { reservePercent: 16 },
-      llmCompactionFn: async (input) => {
-        requests.push(input.messages);
-        return { status: "unsupported" };
-      },
-      streamFn: (model, context, options) => {
-        requests.push(context.messages);
-        return makeStreamFn("local summary")(model, context, options);
-      },
-    });
-    expect(requests).toHaveLength(2);
-    for (const request of requests) {
-      expect(request[2]).toMatchObject({ toolCallId: "call-1", output: "Read failed", isError: true });
-      expect(request[2]).not.toHaveProperty("outputImages");
-    }
-    expect(failure.outputImages?.[0].source.data).toBe("cGFydGlhbA==");
-  });
-
   it("shortens large tool outputs for local summarization but sends them in full to native compaction", async () => {
     const largeOutput = `${"h".repeat(10_000)}${"t".repeat(10_000)}`;
     const messages: Message[] = [

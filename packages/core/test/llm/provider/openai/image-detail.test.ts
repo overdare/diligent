@@ -46,21 +46,6 @@ describe("convertMessages image detail", () => {
     expect(firstImageDetail(items)).toBe("high");
   });
 
-  test("does not turn a failed tool's partial image into a user message", async () => {
-    const items = await convertMessages([
-      {
-        role: "tool_result",
-        toolCallId: "tc_1",
-        toolName: "capture",
-        output: "Capture failed",
-        outputImages: [imageBlock],
-        isError: true,
-        timestamp: 1,
-      },
-    ]);
-    expect(items).toEqual([{ type: "function_call_output", call_id: "tc_1", output: "Capture failed" }]);
-  });
-
   test("buildResponsesRequestBody threads imageDetail into the request body", async () => {
     const body = await buildResponsesRequestBody({
       model: "gpt-5.5",

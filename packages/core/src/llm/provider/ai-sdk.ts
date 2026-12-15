@@ -12,7 +12,6 @@ import {
 import { EventStream } from "../../event-stream";
 import type { AssistantMessage, ContentBlock, Message, StopReason, ToolCallBlock, Usage } from "../../types";
 import { type LocalImageLoader, materializeUserContentBlocks } from "../image-io";
-import { toolResultForModel } from "../model-messages";
 import { flattenSections } from "../system-sections";
 import type {
   Model,
@@ -100,7 +99,7 @@ export async function convertToAISDKMessages(
           type: "tool-result",
           toolCallId: message.toolCallId,
           toolName: message.toolName,
-          output: toAISDKToolOutput(toolResultForModel(message)),
+          output: toAISDKToolOutput(message),
         },
       ],
     });

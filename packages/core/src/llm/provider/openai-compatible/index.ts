@@ -2,7 +2,6 @@
 import type { EventStream } from "../../../event-stream";
 import type { Message, StopReason, Usage } from "../../../types";
 import { type LocalImageLoader, materializeUserContentBlocks } from "../../image-io";
-import { toolResultForModel } from "../../model-messages";
 import type { FunctionToolDefinition, Model, ProviderEvent, ProviderResult, ToolDefinition } from "../../types";
 import { OpenAIContentAccumulator } from "../openai/content-accumulator";
 
@@ -87,17 +86,16 @@ export async function buildOpenAICompatibleMessages(
       continue;
     }
 
-    const { output, outputImages } = toolResultForModel(msg);
     result.push({
       role: "tool",
       tool_call_id: msg.toolCallId,
       name: msg.toolName,
-      content: output,
+      content: msg.output,
     });
     // Chat Completions' tool role is text-only; attach any image content as a
     // follow-up user message so the model can actually see it.
-    if (outputImages?.length) {
-      const imageContent: OpenAICompatibleContentPart[] = outputImages.map((img) => ({
+    if (msg.outputImages && msg.outputImages.length > 0) {
+      const imageContent: OpenAICompatibleContentPart[] = msg.outputImages.map((img) => ({
         type: "image_url",
         image_url: { url: `data:${img.source.media_type};base64,${img.source.data}` },
       }));

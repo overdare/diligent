@@ -1,7 +1,6 @@
 // @summary Assistant-response streaming helpers and provider debug logging
 
 import { createHash } from "node:crypto";
-import { messagesForModel } from "../llm/model-messages";
 import { getDiscoveredTools } from "../llm/tool-search-output";
 import type { StreamTurnScope } from "../llm/turn-scope";
 import type {
@@ -95,7 +94,7 @@ export async function streamAssistantMessage(
   const context: StreamContext = {
     localImageLoader: request.config.localImageLoader,
     systemPrompt: runtime.systemPrompt,
-    messages: messagesForModel(messages),
+    messages,
     tools: getModelVisibleTools(request.config.model, runtime.tools, messages),
     compactionSummary: request.compactionSummary,
   };
