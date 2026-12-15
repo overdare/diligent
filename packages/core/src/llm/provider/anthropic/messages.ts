@@ -140,12 +140,14 @@ export async function convertAnthropicMessage(
     };
   }
 
-  const hasImages = (message.outputImages?.length ?? 0) > 0;
-  let toolResultContent: string | (Anthropic.Messages.ImageBlockParam | { type: "text"; text: string })[];
-  if (hasImages) {
+  let toolResultContent: Anthropic.ToolResultBlockParam["content"] = message.output;
+  if (message.isError) {
+    // A script can capture images before failing. Anthropic requires a matching, text-only error result.
+    toolResultContent = message.output || "Tool execution failed.";
+  } else if (message.outputImages?.length) {
     toolResultContent = [
       ...(message.output ? [{ type: "text" as const, text: message.output }] : []),
-      ...(message.outputImages ?? []).map(
+      ...message.outputImages.map(
         (image): Anthropic.ImageBlockParam => ({
           type: "image",
           source: {
@@ -156,8 +158,6 @@ export async function convertAnthropicMessage(
         }),
       ),
     ];
-  } else {
-    toolResultContent = message.output;
   }
   const toolResultBlock: Anthropic.ToolResultBlockParam = {
     type: "tool_result",

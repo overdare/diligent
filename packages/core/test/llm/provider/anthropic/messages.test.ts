@@ -287,6 +287,43 @@ describe("Anthropic message conversion", () => {
     ]);
   });
 
+  test.each(["capture failed", ""])("keeps failed image results text-only on replay: %p", async (output) => {
+    const image = {
+      type: "image" as const,
+      source: { type: "base64" as const, media_type: "image/png" as const, data: "aW1hZ2U=" },
+    };
+    const failure: Message = {
+      role: "tool_result",
+      toolCallId: "capture_1",
+      toolName: "capture",
+      isError: true,
+      output,
+      outputImages: [image],
+      timestamp: 2,
+    };
+    const history: Message[] = [
+      makeAssistantMessage({
+        content: [{ type: "tool_call", id: "capture_1", name: "capture", input: {} }],
+        stopReason: "tool_use",
+      }),
+      failure,
+    ];
+
+    const first = await convertMessages(history);
+    const replay = await convertMessages([...history, { role: "user", content: "Continue", timestamp: 3 }]);
+    for (const request of [first, replay]) {
+      expect(request[1].content).toMatchObject([
+        {
+          type: "tool_result",
+          tool_use_id: "capture_1",
+          is_error: true,
+          content: output || expect.stringMatching(/\S/),
+        },
+      ]);
+    }
+    expect(failure.outputImages).toEqual([image]);
+  });
+
   test("places the cache breakpoint on the final block of the last user message", async () => {
     const converted = await convertMessages([
       { role: "user", content: "first", timestamp: 1 },
