@@ -1096,6 +1096,32 @@ describe("SessionManager", () => {
     expect(entries.some((entry) => entry.type === "compaction")).toBe(false);
   });
 
+  test("an oversized prompt stays intact on disk while the provider receives a preview", async () => {
+    const dir = await setupDir();
+    const original = "x".repeat(TEST_MODEL.contextWindow * 4);
+    const requests: Message[][] = [];
+    const mgr = new SessionManager(
+      makeManagerConfig(dir, (_model, context) => {
+        requests.push([...context.messages]);
+        return createProviderEventStream(makeAssistant());
+      }),
+    );
+    await mgr.create();
+    await mgr.run({ role: "user", content: original, timestamp: Date.now() });
+    await mgr.run({ role: "user", content: "continue", timestamp: Date.now() });
+    await mgr.waitForWrites();
+
+    const { entries } = await readSessionFile(mgr.sessionPath!);
+    const stored = entries.find((entry) => entry.type === "message" && entry.message.role === "user");
+    expect(stored).toMatchObject({ message: { content: original } });
+    expect(requests).toHaveLength(2);
+    const preview = requests[0][0];
+    if (preview.role !== "user" || typeof preview.content !== "string") throw new Error("expected text preview");
+    expect(preview.content.length).toBeLessThan(original.length);
+    expect(requests[1][0]).toEqual(preview);
+    expect(requests[1].at(-1)).toMatchObject({ role: "user", content: "continue" });
+  });
+
   test("auto-compaction persists the compaction entry before the fresh user message", async () => {
     const dir = await setupDir();
     const fresh = { role: "user" as const, content: "fresh request", timestamp: Date.now() };
@@ -1121,7 +1147,9 @@ describe("SessionManager", () => {
     });
     await mgr.create();
 
-    await mgr.run({ role: "user", content: "x".repeat(COMPACTION_MIN_INPUT_TOKENS * 8), timestamp: Date.now() });
+    // Cross the 80% compaction threshold without exceeding the first request's input budget.
+    const firstTokens = Math.floor(TEST_MODEL.contextWindow * 0.9);
+    await mgr.run({ role: "user", content: "x".repeat(firstTokens * 4), timestamp: Date.now() });
     await mgr.run(fresh);
     await mgr.waitForWrites();
 
