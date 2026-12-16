@@ -11,6 +11,7 @@ import type { Tool, ToolRunScope } from "../tool/types";
 import type { AssistantMessage, Message, ToolCallBlock } from "../types";
 import { getModelVisibleTools, streamAssistantMessage } from "./assistant";
 import { getCompactionDecision, runCompaction } from "./compaction";
+import type { InputPreviews } from "./input-budget";
 import type { AgentLoopHookDispatcher } from "./loop-hooks";
 import { runToolCalls } from "./tool";
 import type { AgentStopReason, AgentStream, CompactionConfig, QueuedSteeringMessage } from "./types";
@@ -39,6 +40,7 @@ export interface LoopRuntime {
   compactionSummary?: Record<string, unknown>;
   loopHooks: AgentLoopHookDispatcher;
   toolOutputStore?: ToolOutputFileStore;
+  inputPreviews: InputPreviews;
   hooks: {
     drainSteeringMessages: () => QueuedSteeringMessage[];
     steeringSignal: () => AbortSignal;
@@ -50,6 +52,7 @@ export interface LoopRuntime {
 }
 
 type LoopRequest = {
+  inputPreviews: InputPreviews;
   config: LoopConfig;
   streamFunction: StreamFunction;
   llmCompactionFn?: NativeCompactFn;
@@ -77,6 +80,7 @@ export async function runAgentLoop(
   const run = createRunScope(signal);
 
   const loopRequest = {
+    inputPreviews: runtime.inputPreviews,
     config,
     streamFunction,
     llmCompactionFn: runtime.llmCompactionFn,
@@ -176,10 +180,15 @@ export async function runAgentLoop(
               stream,
               turnNumber === 1 ? conversation.length - freshUserIndex : 0,
             );
-          } catch {
-            throw err;
+          } catch (failure) {
+            if (!(failure instanceof ProviderError) || failure.errorType !== ProviderErrorType.ContextOverflow) {
+              throw err;
+            }
           }
-          if (!compacted) throw err;
+          if (!compacted) {
+            if (config.compaction?.enabled === false || signal.aborted) throw err;
+            if (!(await runtime.inputPreviews.recover(conversation, config.model))) throw err;
+          }
           retriedAfterContextOverflow = true;
         }
       }
@@ -320,7 +329,7 @@ async function compactIfNeeded(
   }
 
   const decision = getCompactionDecision(
-    decisionMessages,
+    request.inputPreviews.project(decisionMessages),
     request.config.model.contextWindow,
     config.reservePercent,
     request.config.model.provider,
@@ -401,6 +410,7 @@ async function applyCompaction(
   if (!config) return false;
   const result = await runCompaction({
     messages,
+    inputPreviews: request.inputPreviews,
     preservedMessages: options?.preservedMessages,
     tools: getModelVisibleTools(request.config.model, request.config.tools, messages),
     model: request.config.model,

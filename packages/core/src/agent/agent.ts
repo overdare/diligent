@@ -13,6 +13,7 @@ import type { Tool } from "../tool/types";
 import type { Message } from "../types";
 import { getModelVisibleTools } from "./assistant";
 import { runCompaction } from "./compaction";
+import { InputPreviews } from "./input-budget";
 import type { LoopRuntime } from "./loop";
 import { runAgentLoop } from "./loop";
 import { AgentLoopHookDispatcher } from "./loop-hooks";
@@ -45,6 +46,7 @@ export class Agent {
   private sessionId?: string;
   private localImageLoader?: LocalImageLoader;
   private toolOutputStore?: ToolOutputFileStore;
+  private readonly inputPreviews: InputPreviews;
   readonly agentStream = new AgentStream();
 
   constructor(model: Model, systemPrompt: SystemSection[], tools: Tool[], opts?: AgentOptions) {
@@ -58,6 +60,7 @@ export class Agent {
     this.sessionId = opts?.sessionId;
     this.localImageLoader = opts?.localImageLoader;
     this.toolOutputStore = opts?.toolOutputStore;
+    this.inputPreviews = new InputPreviews(opts?.toolOutputStore);
     this.compactionConfig = opts?.compaction ?? {
       reservePercent: 14,
       timeoutMs: 180_000,
@@ -158,6 +161,7 @@ export class Agent {
       compactionSummary: this.compactionSummary,
       loopHooks: this.loopHooks,
       toolOutputStore: this.toolOutputStore,
+      inputPreviews: this.inputPreviews,
       hooks: {
         drainSteeringMessages: () => {
           // Draining delivers the steering an interrupt was waiting for.
@@ -261,6 +265,7 @@ export class Agent {
   async compact(signal?: AbortSignal): Promise<import("./compaction").RunCompactionResult> {
     const result = await runCompaction({
       messages: this.messages,
+      inputPreviews: this.inputPreviews,
       tools: getModelVisibleTools(this.model, this.tools, this.messages),
       model: this.model,
       systemPrompt: this.systemPrompt,

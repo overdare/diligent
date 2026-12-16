@@ -74,9 +74,14 @@ alone can silently reject a compaction that the usage-based trigger already deem
 
 ## What gets retained
 
-When a new user message makes automatic compaction necessary, Diligent compacts the existing history first and then
-appends the new message unchanged. The new message participates in the threshold decision but is not sent to the
-summarizer.
+When a new user message makes automatic compaction necessary, Diligent compacts the existing history first.
+The new message participates in the threshold decision but is not sent to the summarizer.
+
+If the assembled request would exceed the estimated input budget, Diligent sends previews of the largest text
+blocks instead of discarding entire messages. This also applies to restored conversations, queued input, and
+context added just before a model call. The transcript keeps the original text. The runtime saves the full text
+in temporary files so the agent can read it in sections. Without a file store, the preview explicitly marks
+the omission. Images, tool exchanges, and provider checkpoints are not cut apart.
 
 ## Local vs native compaction
 
@@ -128,7 +133,8 @@ context; manual compaction reports the error, and overflow recovery resurfaces t
 Automatic and manual compaction share the same standard eligibility and adoption contract:
 
 - the selected candidate must contain at least 50,000 estimated tokens
-- the proposed local or native result is adopted only when estimated effective provider context becomes smaller
+- the proposed local or native result must both shrink the estimated context and fit the model input budget,
+  including retained messages and space for the response
 - effective context includes both rebuilt messages and provider-owned `compactionSummary` state
 - a rejected candidate returns the original messages and original native compaction state unchanged
 - rejection reports `compacted: false`, an empty summary, and `tokensAfter === tokensBefore`
@@ -145,9 +151,10 @@ A confirmed provider `context_overflow` error permits one bounded recovery attem
 minimum. The shrink guard still applies. If that one attempt produces a smaller effective context, the sampling call
 is retried once with the adopted result.
 
-If recovery compaction throws, is rejected, or does not shrink effective context, Diligent preserves the original
-context and resurfaces the original context-overflow failure. It does not retry compaction, loop on the provider, or
-introduce provider-specific recovery behavior.
+If compaction cannot shrink the context or itself overflows, a dense paste may still be larger than estimated.
+When full text can be saved, Diligent can use a more conservative preview for the single retry instead. If neither
+approach can produce a smaller request, the original overflow is reported. Other compaction errors do not trigger
+a preview retry.
 
 ## Persistence behavior
 

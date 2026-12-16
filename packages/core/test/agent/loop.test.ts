@@ -2,6 +2,7 @@
 import { describe, expect, test } from "bun:test";
 import { z } from "zod";
 import { Agent } from "../../src/agent/agent";
+import { estimateTokens } from "../../src/agent/compaction";
 import type { CoreAgentEvent } from "../../src/agent/types";
 import { EventStream } from "../../src/event-stream";
 import { NATIVE_COMPACTION_MIN_INPUT_TOKENS } from "../../src/llm/compaction";
@@ -927,6 +928,108 @@ describe("Agent compactionSummary persistence", () => {
   });
 });
 
+describe("Agent input budget", () => {
+  const model = { ...TEST_MODEL, contextWindow: 8_000, maxOutputTokens: 1_000 };
+  const large = `start-${"界".repeat(120_000)}-end`;
+  const reply = makeAssistant([{ type: "text", text: "ok" }]);
+
+  test("keeps a large paste readable without replacing the transcript or re-saving it on follow-up", async () => {
+    const saved: string[] = [];
+    const stream = createMockStreamFunction([reply, reply]);
+    const agent = new Agent(model, [], [], {
+      llmMsgStreamFn: stream,
+      toolOutputStore: {
+        async save(text) {
+          saved.push(text);
+          return "/tmp/original.txt";
+        },
+      },
+    });
+    const paste = { role: "user", content: large, timestamp: 1 } as const;
+    await agent.prompt(paste);
+    await agent.prompt({ role: "user", content: "continue", timestamp: 2 });
+
+    expect(saved).toEqual([large]);
+    for (const context of stream.contexts) {
+      const preview = context.messages[0];
+      if (preview.role !== "user" || typeof preview.content !== "string") throw new Error("expected text");
+      expect(preview.content).toContain("/tmp/original.txt");
+      expect(preview.content.startsWith("start-")).toBe(true);
+      expect(preview.content.endsWith("-end")).toBe(true);
+      expect(preview.content.length).toBeLessThan(model.contextWindow);
+    }
+    expect(agent.getMessages()[0]).toEqual({ ...paste, content: large });
+    expect(stream.contexts[1].messages[2]).toMatchObject({ content: "continue" });
+  });
+
+  test("budgets steering and hook text together after injection, retaining images and small instructions", async () => {
+    const stream = createMockStreamFunction([reply]);
+    const image = { type: "local_image", path: "photo.png", mediaType: "image/png" } as const;
+    const text = "x".repeat(16_000);
+    const saved: string[] = [];
+    const agent = new Agent(model, [], [], {
+      llmMsgStreamFn: stream,
+      loopHooks: [{ id: "extra", beforeTurn: () => [{ source: "extra", content: text }] }],
+      toolOutputStore: { save: async (value) => `/tmp/input-${saved.push(value)}` },
+    });
+    agent.steer({
+      role: "user",
+      content: [{ type: "text", text: "inspect" }, image, { type: "text", text }],
+      timestamp: 2,
+    });
+    await agent.prompt({ role: "user", content: "compare", timestamp: 1 });
+    const messages = stream.contexts[0].messages;
+    expect(saved).toEqual([text]);
+    expect(messages[0]).toMatchObject({ content: "compare" });
+    expect(messages[1]).toMatchObject({ content: [{ type: "text", text: "inspect" }, image, { type: "text" }] });
+    expect(JSON.stringify(messages)).toContain("/tmp/input-1");
+    expect(estimateTokens(messages)).toBeLessThanOrEqual(model.contextWindow - model.maxOutputTokens);
+  });
+
+  test("bounds restored text for both native compaction and sampling when compaction overflows", async () => {
+    const stream = createMockStreamFunction([reply]);
+    const history = { role: "user", content: large.repeat(2), timestamp: 1 } as const;
+    const checkpoint = { type: "compaction", encrypted_content: "prior" };
+    const attempts: NativeCompactionInput[] = [];
+    const agent = new Agent(model, [], [], {
+      llmMsgStreamFn: stream,
+      llmCompactionFn: async (input) => {
+        attempts.push(input);
+        throw new ProviderError("overflow", "context_overflow", false);
+      },
+      toolOutputStore: { save: async () => "/tmp/restored.txt" },
+    });
+    agent.restoreCompactionState([history], checkpoint);
+    const fresh = { role: "user", content: "continue", timestamp: 2 } as const;
+    await agent.prompt(fresh);
+
+    expect(attempts).toHaveLength(1);
+    for (const context of [attempts[0], stream.contexts[0]]) {
+      expect(context.compactionSummary).toBe(checkpoint);
+      expect(estimateTokens(context.messages)).toBeLessThan(model.contextWindow);
+      const first = context.messages[0];
+      expect(first.role === "user" && first.content).toContain("/tmp/restored.txt");
+    }
+    expect(stream.contexts[0].messages[1]).toEqual(fresh);
+    expect(agent.getMessages()[0]).toEqual(history);
+  });
+
+  test("a failed spill never submits a partial request claiming the original is accessible", async () => {
+    const stream = createMockStreamFunction([reply]);
+    const agent = new Agent(model, [], [], {
+      llmMsgStreamFn: stream,
+      toolOutputStore: {
+        async save() {
+          throw new Error("disk full");
+        },
+      },
+    });
+    await expect(agent.prompt({ role: "user", content: large, timestamp: 1 })).rejects.toThrow("disk full");
+    expect(stream.contexts).toHaveLength(0);
+    expect(agent.getMessages()).toEqual([]);
+  });
+});
+
 describe("Agent automatic compaction eligibility", () => {
   test("does not compact a threshold-triggered candidate below 50,000 estimated tokens", async () => {
     let summaryCalls = 0;
@@ -1111,6 +1214,23 @@ describe("Agent context overflow compaction", () => {
     expect(thrown).toBe(originalOverflow);
     expect(providerCalls).toBe(1);
     expect(compactCalls).toBe(1);
+  });
+
+  test("recovers once when the provider counts a dense paste above the estimate", async () => {
+    const stream = createContextOverflowStream(1);
+    const agent = new Agent(TEST_MODEL, [], [], {
+      llmMsgStreamFn: stream,
+      toolOutputStore: { save: async () => "/tmp/dense.txt" },
+    });
+    const text = "界".repeat(120_000);
+    await agent.prompt({ role: "user", content: text, timestamp: 1 });
+    await agent.prompt({ role: "user", content: "continue", timestamp: 2 });
+    expect(stream.callCount()).toBe(3);
+    expect(stream.contexts[0].messages[0]).toMatchObject({ content: text });
+    for (const context of stream.contexts.slice(1)) {
+      const first = context.messages[0];
+      expect(first.role === "user" && first.content).toContain("/tmp/dense.txt");
+    }
   });
 
   test("does not compact the fresh user message when no prior history exists", async () => {

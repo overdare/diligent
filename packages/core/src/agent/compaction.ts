@@ -5,6 +5,7 @@ import type { NativeCompactFn } from "../llm/provider/native-compaction";
 import { estimateTokens } from "../llm/tokens";
 import type { Model, ProviderName, StreamFunction, SystemSection } from "../llm/types";
 import type { AssistantMessage, Message } from "../types";
+import { checkpointTokens, InputPreviews, inputBudget } from "./input-budget";
 import type { AgentStream, CompactionConfig } from "./types";
 
 export type { CompactionPrompts, CompactMessagesResult } from "../llm/compaction";
@@ -110,6 +111,7 @@ function stripOutputImagesForSummarization(messages: Message[]): Message[] {
 }
 
 export interface RunCompactionInput {
+  inputPreviews?: InputPreviews;
   messages: Message[];
   tools?: import("../llm/types").ToolDefinition[];
   /** Messages kept verbatim after the compacted history, such as a newly submitted user message. */
@@ -136,21 +138,7 @@ export interface RunCompactionResult {
   tokensBefore: number;
   tokensAfter: number;
   /** Why an uncompacted result was returned; absent when compacted. */
-  rejectionReason?: "below_minimum" | "not_shrinking";
-}
-
-function estimateCompactionSummaryTokens(compactionSummary?: Record<string, unknown>): number {
-  if (!compactionSummary) return 0;
-  return Math.ceil(JSON.stringify(compactionSummary).length / 4);
-}
-
-// biome-ignore lint/plugin/no-tiny-function: names the effective-context token formula shared by two callers
-function estimateEffectiveContextTokens(
-  messages: Message[],
-  compactionSummary: Record<string, unknown> | undefined,
-  provider: ProviderName,
-): number {
-  return estimateTokens(messages, provider) + estimateCompactionSummaryTokens(compactionSummary);
+  rejectionReason?: "below_minimum" | "not_shrinking" | "over_budget";
 }
 
 function findUnconsumedDiscovery(
@@ -187,9 +175,9 @@ export async function runCompaction(input: RunCompactionInput): Promise<RunCompa
   const compactableMessages = discovery ? input.messages.slice(0, discovery.index) : input.messages;
   const messagesToSummarize = stripOutputImagesForSummarization(compactableMessages);
   const preservedMessages = originalMessages.slice(compactableMessages.length);
+  const priorTokens = checkpointTokens(input.compactionSummary);
   const candidateEstimate =
-    estimateTokens(messagesToSummarize, input.model.provider) +
-    (input.llmCompactionFn ? estimateCompactionSummaryTokens(input.compactionSummary) : 0);
+    estimateTokens(messagesToSummarize, input.model.provider) + (input.llmCompactionFn ? priorTokens : 0);
   // Mirror the compaction trigger (getCompactionDecision): prefer the provider-reported context
   // usage over the chars/4 estimate. estimateTokens() counts message content only — it excludes the
   // system prompt, tool schemas, and cached tokens that dominate real context for providers like
@@ -206,11 +194,7 @@ export async function runCompaction(input: RunCompactionInput): Promise<RunCompa
   // attempt, permanently — the QA-10459 session triggered compaction for ~120 consecutive turns
   // with zero adoptions while real usage grew to 122% of the context window.
   const assistantUsageTokens = getLastAssistantContextWindowUsage(originalMessages, input.model.provider);
-  const estimatedTokensBefore = estimateEffectiveContextTokens(
-    originalMessages,
-    input.compactionSummary,
-    input.model.provider,
-  );
+  const estimatedTokensBefore = estimateTokens(originalMessages, input.model.provider) + priorTokens;
   const tokensBefore =
     assistantUsageTokens !== undefined ? Math.max(assistantUsageTokens, estimatedTokensBefore) : estimatedTokensBefore;
   if (!input.bypassMinimum && candidateTokens < COMPACTION_MIN_INPUT_TOKENS) {
@@ -240,9 +224,11 @@ export async function runCompaction(input: RunCompactionInput): Promise<RunCompa
     firstMessage?.role === "user" &&
     typeof firstMessage.content === "string" &&
     firstMessage.content.startsWith(COMPACTION_SUMMARY_PREFIX);
+  const budget = inputBudget(input.model, input.systemPrompt, input.tools);
+  const previews = input.inputPreviews ?? new InputPreviews();
   const result = await llmCompact({
     model: input.model,
-    messages: messagesToSummarize,
+    messages: await previews.fit(messagesToSummarize, input.model, budget - priorTokens, true),
     tools: input.tools,
     systemPrompt: input.systemPrompt,
     compactionSummary: input.compactionSummary,
@@ -266,8 +252,9 @@ export async function runCompaction(input: RunCompactionInput): Promise<RunCompa
   } else {
     messages = [{ role: "user" as const, content: summary, timestamp: Date.now() }, ...preservedMessages];
   }
-  const tokensAfterCandidate = estimateEffectiveContextTokens(messages, result.compactionSummary, input.model.provider);
-  if (tokensAfterCandidate >= tokensBefore) {
+  const tokensAfterCandidate =
+    estimateTokens(messages, input.model.provider) + checkpointTokens(result.compactionSummary);
+  if (tokensAfterCandidate >= tokensBefore || tokensAfterCandidate > budget) {
     return {
       compacted: false,
       summary: "",
@@ -275,7 +262,7 @@ export async function runCompaction(input: RunCompactionInput): Promise<RunCompa
       compactionSummary: input.compactionSummary,
       tokensBefore,
       tokensAfter: tokensBefore,
-      rejectionReason: "not_shrinking",
+      rejectionReason: tokensAfterCandidate >= tokensBefore ? "not_shrinking" : "over_budget",
     };
   }
 
