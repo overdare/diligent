@@ -88,9 +88,8 @@ export async function runAgentLoop(
   };
   const conversation = [...history];
   const doomLoopTracker = new DoomLoopDetector();
-  const registry = new Map(config.tools.map((tool) => [tool.name, tool]));
-  const { providerTools } = runtime.turnScope;
-  let registeredProviderTools = 0;
+  const { toolRegistry } = runtime.turnScope;
+  for (const tool of config.tools) toolRegistry.set(tool.name, tool);
   const providerStream = streamFunction;
   let itemCounter = 0;
   let turnNumber = 0;
@@ -199,11 +198,6 @@ export async function runAgentLoop(
         assistantMessage.providerState.paused === true &&
         assistantMessage.providerState.toolSearchBlocks.length > 0 &&
         toolCalls.length === 0;
-      while (registeredProviderTools < providerTools.length) {
-        const tool = providerTools[registeredProviderTools++];
-        if (registry.has(tool.name)) throw new Error(`Provider tool conflicts with ${tool.name}`);
-        registry.set(tool.name, tool);
-      }
       // An interrupt (Agent.interruptTools) aborts only this batch; the loop continues and the next turn
       // injects the steering that triggered it.
       const batchAbortController = new AbortController();
@@ -211,7 +205,7 @@ export async function runAgentLoop(
       const { executions } = await runToolCalls(
         toolCalls,
         AbortSignal.any([signal, batchAbortController.signal]),
-        registry,
+        toolRegistry,
         stream,
         () => `item-${++itemCounter}`,
         () => toolAbortController.abort(),
@@ -408,17 +402,15 @@ async function applyCompaction(
   if (!config) return false;
   // The summarizer sees only text for turn-local provider results. Keep the latest
   // unconsumed batch together until the model has actually received its media.
-  const providerTools = request.turnScope.providerTools;
+  const { providerToolNames } = request.turnScope;
   let history = messages;
   let preservedMessages = options?.preservedMessages;
-  if (providerTools.length) {
+  if (providerToolNames.size) {
     const last = messages.findLastIndex((message) => message.role === "assistant");
     const assistant = messages[last];
     if (
       assistant?.role === "assistant" &&
-      assistant.content.some(
-        (block) => block.type === "tool_call" && providerTools.some((tool) => tool.name === block.name),
-      )
+      assistant.content.some((block) => block.type === "tool_call" && providerToolNames.has(block.name))
     ) {
       history = messages.slice(0, last);
       preservedMessages = messages.slice(last);

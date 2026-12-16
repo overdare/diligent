@@ -1,6 +1,6 @@
 // @summary Caller-owned resource scopes for provider stream state: per turn and per conversation
 
-import type { Tool } from "../tool/types";
+import type { Tool, ToolRegistry } from "../tool/types";
 
 export interface StreamTurnResource<T> {
   value: T;
@@ -16,8 +16,10 @@ export interface StreamResourceScope {
 export type StreamSessionScope = StreamResourceScope;
 
 export interface StreamTurnScope extends StreamResourceScope {
-  /** Providers append handlers as attachments become available during this turn. */
-  readonly providerTools: Tool[];
+  /** Execution registry shared by the agent and this turn's attachment handlers. */
+  readonly toolRegistry: ToolRegistry;
+  readonly providerToolNames: ReadonlySet<string>;
+  registerProviderTool(tool: Tool): void;
   /** Non-fatal provider notices, outside the model's message history. */
   readonly onWarning?: (message: string) => void;
   readonly turnStateRef: { value: string | undefined };
@@ -64,9 +66,16 @@ export function createStreamSessionScope(): StreamSessionScope {
 
 export function createStreamTurnScope(options: Pick<StreamTurnScope, "session" | "onWarning"> = {}): StreamTurnScope {
   const scope = createResourceScope("Stream turn scope");
-  const providerTools: Tool[] = [];
+  const toolRegistry: ToolRegistry = new Map();
+  const providerToolNames = new Set<string>();
   return {
-    providerTools,
+    toolRegistry,
+    providerToolNames,
+    registerProviderTool(tool) {
+      if (toolRegistry.has(tool.name)) throw new Error(`Provider tool conflicts with ${tool.name}`);
+      toolRegistry.set(tool.name, tool);
+      providerToolNames.add(tool.name);
+    },
     turnStateRef: { value: undefined },
     session: options.session,
     onWarning: options.onWarning,
@@ -75,7 +84,8 @@ export function createStreamTurnScope(options: Pick<StreamTurnScope, "session" |
       try {
         await scope.dispose();
       } finally {
-        providerTools.length = 0;
+        toolRegistry.clear();
+        providerToolNames.clear();
       }
     },
   };

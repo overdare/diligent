@@ -121,7 +121,7 @@ function createSession(getTokens: () => OpenAIOAuthTokens, model: string, scope:
           "https://chatgpt.com",
           async (file) => {
             const source = await connector.upload(file, signal);
-            if (sources.size === 0) scope.providerTools.push(tool);
+            if (sources.size === 0) scope.registerProviderTool(tool);
             const label = `video_${sources.size + 1}`;
             sources.set(label, source);
             const existing = labels.get(message);
@@ -148,7 +148,7 @@ export async function subscriptionVideo(
   scope: StreamTurnScope,
   signal?: AbortSignal,
 ): Promise<SubscriptionVideo | undefined> {
-  if (scope.providerTools.length === 0 && !messages.some(hasPendingVideo)) return;
+  if (!scope.providerToolNames.has(name) && !messages.some(hasPendingVideo)) return;
   const state = scope.getOrCreate(key, () => createSession(getTokens, model, scope));
   for (const message of messages) {
     if (message.role !== "user") continue;
