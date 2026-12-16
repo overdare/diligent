@@ -11,6 +11,7 @@ import {
   splitSessionLines,
 } from "./history";
 import { externalizeEntryImages, materializeEntryImages } from "./image-sidecar";
+import { previewManifestPath } from "./input-sidecar";
 import type { AppendedEntryInfo, CollabSessionMeta, SessionEntry, SessionHeader, SessionInfo } from "./types";
 import { generateSessionId, isSafeSessionId, SESSION_VERSION } from "./types";
 
@@ -439,9 +440,14 @@ export async function deleteSession(sessionsDir: string, sessionId: string): Pro
   const path = join(sessionsDir, `${sessionId}.jsonl`);
   const exists = await Bun.file(path).exists();
   if (!exists) return false;
-  await unlink(join(sessionsDir, "goals", `${sessionId}.jsonl`)).catch((error: NodeJS.ErrnoException) => {
-    if (error.code !== "ENOENT") throw error;
-  });
+  for (const sidecar of [
+    join(sessionsDir, "goals", `${sessionId}.jsonl`),
+    previewManifestPath(sessionsDir, sessionId),
+  ]) {
+    await unlink(sidecar).catch((error: NodeJS.ErrnoException) => {
+      if (error.code !== "ENOENT") throw error;
+    });
+  }
   await unlink(path);
   return true;
 }

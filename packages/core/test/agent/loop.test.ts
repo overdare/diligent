@@ -8,6 +8,8 @@ import { EventStream } from "../../src/event-stream";
 import { NATIVE_COMPACTION_MIN_INPUT_TOKENS } from "../../src/llm/compaction";
 import { convertMessages } from "../../src/llm/provider/anthropic/messages";
 import type { NativeCompactFn, NativeCompactionInput } from "../../src/llm/provider/native-compaction";
+import { toResponseInputItems } from "../../src/llm/provider/openai/responses";
+import { createResponsesChainBaseline, planResponsesChainedInput } from "../../src/llm/provider/openai/responses-chain";
 import type {
   Model,
   ProviderEvent,
@@ -960,6 +962,52 @@ describe("Agent input budget", () => {
     }
     expect(agent.getMessages()[0]).toEqual({ ...paste, content: large });
     expect(stream.contexts[1].messages[2]).toMatchObject({ content: "continue" });
+  });
+
+  test("a new paste does not evict the already sent prefix or force history compaction", async () => {
+    const prior = { role: "user", content: "p".repeat(240_000), timestamp: 1 } as const;
+    const fresh = { role: "user", content: "f".repeat(160_000), timestamp: 2 } as const;
+    const stream = createMockStreamFunction([reply, reply]);
+    const saved: string[] = [];
+    const agent = new Agent(TEST_MODEL, [], [], {
+      llmMsgStreamFn: stream,
+      llmCompactionFn: async () => ({ status: "ok", compactionSummary: { type: "compaction" } }),
+      toolOutputStore: { save: async (value) => `/inputs/${saved.push(value)}` },
+    });
+    await agent.prompt(prior);
+    const first = await toResponseInputItems({ messages: stream.contexts[0].messages, provider: "chatgpt" });
+    const baseline = createResponsesChainBaseline({ input: first.slice(0, 1) }, "response", first.slice(1));
+    await agent.prompt(fresh);
+    const messages = stream.contexts[1].messages.slice(0, 3);
+    const input = await toResponseInputItems({ messages, provider: "chatgpt" });
+    expect(saved).toEqual([fresh.content]);
+    expect(planResponsesChainedInput(baseline, { input })).toEqual({
+      previousResponseId: "response",
+      input: [input[2]],
+    });
+    expect(JSON.stringify(input[2])).toContain("/inputs/1");
+  });
+
+  test("a hook on a tool round shortens the new injection before a larger cached prompt", async () => {
+    const tool = makeAssistant(
+      [{ type: "tool_call", id: "echo-1", name: "echo", input: { message: "ok" } }],
+      "tool_use",
+    );
+    const stream = createMockStreamFunction([tool, reply]);
+    const prior = { role: "user", content: "p".repeat(18_000), timestamp: 1 } as const;
+    const added = "a".repeat(14_000);
+    const saved: string[] = [];
+    const agent = new Agent(model, [], [echoTool], {
+      llmMsgStreamFn: stream,
+      loopHooks: [
+        { id: "extra", beforeTurn: ({ turnId }) => (turnId === "turn-2" ? [{ source: "extra", content: added }] : []) },
+      ],
+      toolOutputStore: { save: async (value) => `/inputs/${saved.push(value)}` },
+    });
+    await agent.prompt(prior);
+    expect(saved).toEqual([added]);
+    expect(stream.contexts[1].messages[0]).toEqual(prior);
+    expect(stream.contexts[1].messages[2]).toMatchObject({ role: "tool_result", toolCallId: "echo-1" });
   });
 
   test("budgets steering and hook text together after injection, retaining images and small instructions", async () => {

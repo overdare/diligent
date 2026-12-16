@@ -74,14 +74,19 @@ alone can silently reject a compaction that the usage-based trigger already deem
 
 ## What gets retained
 
-When a new user message makes automatic compaction necessary, Diligent compacts the existing history first.
-The new message participates in the threshold decision but is not sent to the summarizer.
+Before compacting an existing history, Diligent checks whether a preview of an oversized new message would
+avoid compaction. The new message participates in the threshold decision but is not sent to the summarizer.
 
-If the assembled request would exceed the estimated input budget, Diligent sends previews of the largest text
-blocks instead of discarding entire messages. This also applies to restored conversations, queued input, and
-context added just before a model call. The transcript keeps the original text. The runtime saves the full text
-in temporary files so the agent can read it in sections. Without a file store, the preview explicitly marks
-the omission. Images, tool exchanges, and provider checkpoints are not cut apart.
+If the assembled request would exceed the estimated input budget, Diligent shortens new text first. This includes
+queued input and context added just before a model call. Only if that is insufficient does it shorten older text,
+starting at the most recent message to preserve as much of the prompt cache prefix as possible. Images, tool
+exchanges, and provider checkpoints are not cut apart.
+
+The transcript keeps the original text. The runtime also saves each shortened block under
+`sessions/blobs/<sha256>.txt` so the agent can read it in sections. Identical text shares one file. When a
+session resumes, Diligent restores the same previews even if the model now has more space. Missing text files
+are rebuilt from the transcript. Deleting a session removes its preview decisions but does not delete shared
+blobs. Without a file store, the preview explicitly marks the omission.
 
 ## Local vs native compaction
 

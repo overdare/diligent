@@ -4,7 +4,7 @@ import { CHARS_PER_TOKEN, estimateTokens } from "../llm/tokens";
 import type { Model, SystemSection, ToolDefinition } from "../llm/types";
 import { CONTEXT_OVERFLOW_ERROR_MESSAGE, ProviderError, ProviderErrorType, resolveMaxTokens } from "../llm/types";
 import type { ToolOutputFileStore } from "../tool/executor";
-import type { Message } from "../types";
+import type { Message, UserMessage } from "../types";
 
 export function checkpointTokens(summary?: Record<string, unknown>): number {
   return summary ? Math.ceil(JSON.stringify(summary).length / CHARS_PER_TOKEN) : 0;
@@ -18,16 +18,25 @@ export function inputBudget(model: Model, system: SystemSection[], tools?: ToolD
   return model.contextWindow - resolveMaxTokens(model) - Math.ceil(chars / CHARS_PER_TOKEN);
 }
 
+/** The block index is -1 for string content. Offsets are UTF-16 code units. */
+export interface InputPreview {
+  message: UserMessage;
+  blockIndex: number;
+  chars: number;
+}
+
+export interface InputPreviewStore extends ToolOutputFileStore {
+  record?(decisions: InputPreview[]): Promise<void>;
+}
+
 type TextPart = { index: number; blockIndex: number; text: string };
 
-/** Scope temp-file references to this agent and let them expire with their original message/block. */
 export class InputPreviews {
-  private previews?: WeakMap<Message, Message>;
+  private previews?: WeakMap<Message, UserMessage>;
 
-  constructor(private readonly store?: ToolOutputFileStore) {}
+  constructor(private readonly store?: InputPreviewStore) {}
 
-  // The original messages remain available to hooks and transcript consumers. Count the same previews
-  // the provider saw on subsequent tool rounds, so a large paste alone cannot trigger repeated compaction.
+  // Keep user-visible history intact and count exactly the previews sent on previous rounds.
   project(messages: Message[]): Message[] {
     if (!this.previews) return messages;
     let result = messages;
@@ -46,22 +55,44 @@ export class InputPreviews {
       const path = await this.store.save(text);
       marker = `Input shortened to fit the context window. Read the full text in sections from ${path}.`;
     }
-    // Preserve instructions on either side of a paste, without splitting UTF-16 surrogate pairs.
     const edge = Math.min(2_048, Math.max(0, Math.floor((chars - marker.length - 6) / 2)));
     const head = text.slice(0, edge).replace(/[\uD800-\uDBFF]$/, "");
     const tail = text.slice(text.length - edge).replace(/^[\uDC00-\uDFFF]/, "");
     return `${head}\n\n[${marker}]\n\n${tail}`;
   }
 
-  async fit(originals: Message[], model: Model, budget: number, summarizing = false): Promise<Message[]> {
+  private replace(message: UserMessage, blockIndex: number, text: string): UserMessage {
+    if (typeof message.content === "string") return { ...message, content: text };
+    const content = message.content.slice();
+    content[blockIndex] = { type: "text", text };
+    return { ...message, content };
+  }
+
+  async restore(decisions: InputPreview[]): Promise<void> {
+    for (const { message, blockIndex, chars } of decisions) {
+      const block = typeof message.content === "string" ? message.content : message.content[blockIndex];
+      if (typeof block !== "string" && block?.type !== "text") continue;
+      const text = typeof block === "string" ? block : block.text;
+      const preview = await this.preview(text, chars);
+      this.previews ??= new WeakMap();
+      this.previews.set(message, this.replace(this.previews.get(message) ?? message, blockIndex, preview));
+    }
+  }
+
+  async fit(
+    originals: Message[],
+    model: Model,
+    budget: number,
+    options: { freshStart?: number; summarizing?: boolean; freshOnly?: boolean } = {},
+  ): Promise<Message[]> {
     const messages = this.project(originals);
     let excess = (estimateTokens(messages, model.provider) - budget) * CHARS_PER_TOKEN;
     if (excess <= 0) return messages;
 
-    // Shorten the largest blocks first, not the most recent question or an entire multimodal message.
+    const freshStart = options.freshStart ?? messages.length;
     const parts: TextPart[] = [];
     for (const [index, message] of messages.entries()) {
-      if (message.role !== "user") continue;
+      if (message.role !== "user" || (options.freshOnly && index < freshStart)) continue;
       const original = originals[index];
       if (typeof message.content === "string") {
         if (message === original) parts.push({ index, blockIndex: -1, text: message.content });
@@ -73,44 +104,49 @@ export class InputPreviews {
         }
       }
     }
-    parts.sort((a, b) => b.text.length - a.text.length);
+    // Protect the longest possible cache prefix. Within the unsent suffix, prefer large pastes.
+    parts.sort((a, b) => {
+      if (a.index < freshStart || b.index < freshStart) return b.index - a.index || b.text.length - a.text.length;
+      return b.text.length - a.text.length;
+    });
     const fitted = messages.slice();
+    const decisions: InputPreview[] = [];
     for (const part of parts) {
-      if (part.text.length <= 128) break;
-      const preview = await this.preview(part.text, Math.floor(Math.min(part.text.length, budget) / 2));
-      if (preview.length >= part.text.length) continue;
+      if (part.text.length <= 128) continue;
       const message = fitted[part.index];
-      if (message.role !== "user") continue;
-      if (typeof message.content === "string") {
-        fitted[part.index] = { ...message, content: preview };
-      } else {
-        const content = message.content.slice();
-        content[part.blockIndex] = { type: "text", text: preview };
-        fitted[part.index] = { ...message, content };
-      }
+      const original = originals[part.index];
+      if (message.role !== "user" || original.role !== "user") continue;
+      const available = part.text.length - excess;
+      const limit = Math.max(0, Math.floor(Math.min(part.text.length, budget) / 2));
+      const chars = available > 0 ? Math.min(limit, available) : limit;
+      const preview = await this.preview(part.text, chars);
+      if (preview.length >= part.text.length) continue;
+      fitted[part.index] = this.replace(message, part.blockIndex, preview);
+      decisions.push({ message: original, blockIndex: part.blockIndex, chars });
       excess -= part.text.length - preview.length;
       if (excess <= 0) break;
     }
-    // Let the summarizer apply its own tool-output caps and group-aware history trimming.
-    if (excess > 0 && !summarizing) {
-      // Never slice images, signed reasoning, tool pairs, or an opaque provider checkpoint.
+    // Summarizing must not change the sampling prefix if the checkpoint is rejected.
+    if (options.summarizing) return fitted;
+    if (excess > 0) {
+      if (options.freshOnly) return messages;
       throw new ProviderError(CONTEXT_OVERFLOW_ERROR_MESSAGE, ProviderErrorType.ContextOverflow, false);
     }
+    await this.store?.record?.(decisions);
+    this.previews ??= new WeakMap();
     for (const [index, message] of fitted.entries()) {
-      if (message === messages[index]) continue;
-      this.previews ??= new WeakMap();
-      this.previews.set(originals[index], message);
+      if (message !== messages[index] && message.role === "user") this.previews.set(originals[index], message);
     }
     return fitted;
   }
 
   /** A dense paste can use closer to one token per character. Retry only with a changed request. */
-  async recover(messages: Message[], model: Model): Promise<boolean> {
+  async recover(messages: Message[], model: Model, freshStart: number): Promise<boolean> {
     if (!this.store) return false;
     const budget = Math.floor(model.contextWindow / CHARS_PER_TOKEN);
     const current = this.project(messages);
     if (estimateTokens(current, model.provider) <= budget) return false;
-    await this.fit(messages, model, budget);
+    await this.fit(messages, model, budget, { freshStart });
     return true;
   }
 }

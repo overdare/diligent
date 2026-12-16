@@ -13,7 +13,7 @@ import type { Tool } from "../tool/types";
 import type { Message } from "../types";
 import { getModelVisibleTools } from "./assistant";
 import { runCompaction } from "./compaction";
-import { InputPreviews } from "./input-budget";
+import { type InputPreview, type InputPreviewStore, InputPreviews } from "./input-budget";
 import type { LoopRuntime } from "./loop";
 import { runAgentLoop } from "./loop";
 import { AgentLoopHookDispatcher } from "./loop-hooks";
@@ -46,7 +46,7 @@ export class Agent {
   private sessionId?: string;
   private localImageLoader?: LocalImageLoader;
   private toolOutputStore?: ToolOutputFileStore;
-  private readonly inputPreviews: InputPreviews;
+  private inputPreviews: InputPreviews;
   readonly agentStream = new AgentStream();
 
   constructor(model: Model, systemPrompt: SystemSection[], tools: Tool[], opts?: AgentOptions) {
@@ -259,6 +259,13 @@ export class Agent {
 
   setSessionId(sessionId: string): void {
     this.sessionId = sessionId;
+  }
+
+  /** Bind a new session's store and replay its provider-visible text before the first request. */
+  async restoreInputPreviews(store: InputPreviewStore, decisions: InputPreview[]): Promise<void> {
+    const previews = new InputPreviews(store);
+    await previews.restore(decisions);
+    this.inputPreviews = previews;
   }
 
   /** Attempt to compact internal messages, adopting only a smaller effective context. */

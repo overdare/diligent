@@ -24,6 +24,7 @@ import { calculateUsageCost } from "../cost";
 import { createToolStartRenderPayload } from "../tools/render-strategies";
 import { buildSessionContext, type SessionContext } from "./context-builder";
 import { getSessionExecutionContext } from "./execution-context";
+import { SessionInputStore } from "./input-sidecar";
 import type { SessionPersistence } from "./persistence";
 import type { SessionCache } from "./session-cache";
 import type { SessionStateStore } from "./state-store";
@@ -207,7 +208,7 @@ export class TurnOrchestrator {
 
     const agentResult = this.resolveAgent();
     const agent = agentResult instanceof Promise ? await agentResult : agentResult;
-    this.restoreAgent(agent, context);
+    await this.restoreAgent(agent, context);
     // Manual compaction itself is not gated by `enabled` (it is an explicit request), but the
     // flag must survive this overwrite so automatic compaction stays disabled afterwards.
     agent.setCompactionConfig({
@@ -361,14 +362,16 @@ export class TurnOrchestrator {
     }
 
     if (agent !== this._initializedAgent) {
-      this.restoreAgent(agent, context);
+      await this.restoreAgent(agent, context);
       this._initializedAgent = agent;
     }
 
     return { agent, turnStager };
   }
 
-  private restoreAgent(agent: Agent, context: SessionContext): void {
+  private async restoreAgent(agent: Agent, context: SessionContext): Promise<void> {
+    const store = new SessionInputStore(this.ctx.config.paths.sessions, this.ctx.persistence.sessionId, this.ctx.state);
+    await agent.restoreInputPreviews(store, await store.load(context.providerMessages));
     if (agent instanceof RuntimeAgent) {
       const history = this.ctx.state
         .getPathEntries()

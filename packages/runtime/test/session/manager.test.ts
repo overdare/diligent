@@ -1,6 +1,7 @@
 // @summary Tests for session manager creation, persistence, and resumption
 import { afterEach, describe, expect, spyOn, test } from "bun:test";
-import { mkdir, rm } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { mkdir, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AgentLoopHook } from "@diligent/core/agent";
@@ -19,7 +20,13 @@ import type { Tool } from "@diligent/core/tool-contract";
 import { type LogRecord, resetDefaultLogSinkForTests, setDefaultLogSink } from "@diligent/logging";
 import { resolvePaths } from "@diligent/runtime/infrastructure";
 import type { SessionEntry, SessionManagerConfig } from "@diligent/runtime/session";
-import { appendEntry, createSessionFile, readSessionFile, SessionManager } from "@diligent/runtime/session";
+import {
+  appendEntry,
+  createSessionFile,
+  deleteSession,
+  readSessionFile,
+  SessionManager,
+} from "@diligent/runtime/session";
 import { applyToolSearch } from "@diligent/runtime/tools";
 import { z } from "zod";
 import type { AgentEvent } from "../../src/agent-event";
@@ -1120,6 +1127,93 @@ describe("SessionManager", () => {
     expect(preview.content.length).toBeLessThan(original.length);
     expect(requests[1][0]).toEqual(preview);
     expect(requests[1].at(-1)).toMatchObject({ role: "user", content: "continue" });
+  });
+
+  test("resume restores the exact preview even when the full paste now fits and its blob was removed", async () => {
+    const dir = await setupDir();
+    const paths = resolvePaths(dir);
+    const text = "paste".repeat(85_000);
+    const requests: Message[][] = [];
+    const stream: StreamFunction = (_model, context) => {
+      requests.push([...context.messages]);
+      return createProviderEventStream(makeAssistant());
+    };
+    const mgr = new SessionManager(makeManagerConfig(dir, stream));
+    await mgr.create();
+    await mgr.run({
+      role: "user",
+      content: [
+        { type: "text", text },
+        { type: "text", text: "inspect" },
+      ],
+      timestamp: 1,
+    });
+    await mgr.waitForWrites();
+
+    const name = `${createHash("sha256").update(text).digest("hex")}.txt`;
+    const blob = join(paths.sessions, "blobs", name);
+    expect(await readFile(blob, "utf8")).toBe(text);
+    const first = requests[0][0];
+    expect(JSON.stringify(first)).toContain(name);
+    await rm(blob);
+
+    const config = makeManagerConfig(dir, stream);
+    config.agent = new Agent({ ...TEST_MODEL, contextWindow: 500_000 }, [], [], { llmMsgStreamFn: stream });
+    const resumed = new SessionManager(config);
+    expect(await resumed.resume({ sessionId: mgr.sessionId })).toBe(true);
+    await resumed.run({ role: "user", content: "continue", timestamp: 2 });
+    await resumed.waitForWrites();
+    expect(requests[1][0]).toEqual(first);
+    expect(await readFile(blob, "utf8")).toBe(text);
+    expect(resumed.getContext()[0]).toMatchObject({
+      content: [
+        { type: "text", text },
+        { type: "text", text: "inspect" },
+      ],
+    });
+
+    const another = new SessionManager(makeManagerConfig(dir, stream));
+    await another.create();
+    await another.run({ role: "user", content: text, timestamp: 3 });
+    await another.waitForWrites();
+    expect(JSON.stringify(requests[2][0])).toContain(name);
+    expect((await readdir(join(paths.sessions, "blobs"))).filter((file) => file.endsWith(".txt"))).toEqual([name]);
+    await deleteSession(paths.sessions, mgr.sessionId);
+    const remaining = await readdir(join(paths.sessions, "blobs"));
+    expect(remaining).not.toContain(`${mgr.sessionId}.previews.json`);
+    expect(remaining).toContain(`${another.sessionId}.previews.json`);
+    expect(await readFile(blob, "utf8")).toBe(text);
+  });
+
+  test("replays previews of pending steering and hook input without altering the preceding prompt", async () => {
+    const dir = await setupDir();
+    const requests: Message[][] = [];
+    const stream: StreamFunction = (_model, context) => {
+      requests.push([...context.messages]);
+      return createProviderEventStream(makeAssistant());
+    };
+    const config = makeManagerConfig(dir, stream);
+    const steering = "s".repeat(410_000);
+    const injection = "h".repeat(410_000);
+    config.agent = new Agent(TEST_MODEL, [], [], {
+      llmMsgStreamFn: stream,
+      loopHooks: [{ id: "context", beforeTurn: () => [{ source: "context", content: injection }] }],
+    });
+    const mgr = new SessionManager(config);
+    await mgr.create();
+    mgr.steer(steering);
+    await mgr.run({ role: "user", content: "start", timestamp: 1 });
+    await mgr.waitForWrites();
+    const initial = requests[0].slice(0, 3);
+    expect(initial[0]).toMatchObject({ content: "start" });
+    expect(JSON.stringify(initial[1])).toContain(createHash("sha256").update(steering).digest("hex"));
+    expect(JSON.stringify(initial[2])).toContain(createHash("sha256").update(injection).digest("hex"));
+
+    const resumed = new SessionManager(makeManagerConfig(dir, stream));
+    await resumed.resume({ sessionId: mgr.sessionId });
+    await resumed.run({ role: "user", content: "continue", timestamp: 2 });
+    await resumed.waitForWrites();
+    expect(requests[1].slice(0, 3)).toEqual(initial);
   });
 
   test("auto-compaction persists the compaction entry before the fresh user message", async () => {

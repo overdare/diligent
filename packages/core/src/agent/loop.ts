@@ -11,7 +11,7 @@ import type { Tool, ToolRunScope } from "../tool/types";
 import type { AssistantMessage, Message, ToolCallBlock } from "../types";
 import { getModelVisibleTools, streamAssistantMessage } from "./assistant";
 import { getCompactionDecision, runCompaction } from "./compaction";
-import type { InputPreviews } from "./input-budget";
+import { checkpointTokens, type InputPreviews, inputBudget } from "./input-budget";
 import type { AgentLoopHookDispatcher } from "./loop-hooks";
 import { runToolCalls } from "./tool";
 import type { AgentStopReason, AgentStream, CompactionConfig, QueuedSteeringMessage } from "./types";
@@ -81,6 +81,7 @@ export async function runAgentLoop(
 
   const loopRequest = {
     inputPreviews: runtime.inputPreviews,
+    freshStart: history.length,
     config,
     streamFunction,
     llmCompactionFn: runtime.llmCompactionFn,
@@ -126,6 +127,7 @@ export async function runAgentLoop(
       if (turnNumber > 1 && !continuingNativeSearch) {
         justCompacted = await compactIfNeeded(conversation, loopRequest, stream);
       }
+      loopRequest.freshStart = turnNumber === 1 ? freshUserIndex : conversation.length;
       stream.emit({ type: "turn_start", turnId });
 
       if (!continuingNativeSearch) {
@@ -185,9 +187,11 @@ export async function runAgentLoop(
               throw err;
             }
           }
-          if (!compacted) {
+          if (compacted) {
+            loopRequest.freshStart = turnNumber === 1 ? conversation.indexOf(userMessage) : conversation.length;
+          } else {
             if (config.compaction?.enabled === false || signal.aborted) throw err;
-            if (!(await runtime.inputPreviews.recover(conversation, config.model))) throw err;
+            if (!(await runtime.inputPreviews.recover(conversation, config.model, loopRequest.freshStart))) throw err;
           }
           retriedAfterContextOverflow = true;
         }
@@ -328,13 +332,28 @@ async function compactIfNeeded(
     return false;
   }
 
-  const decision = getCompactionDecision(
+  const { model, systemPrompt, tools } = request.config;
+  let decision = getCompactionDecision(
     request.inputPreviews.project(decisionMessages),
-    request.config.model.contextWindow,
+    model.contextWindow,
     config.reservePercent,
-    request.config.model.provider,
+    model.provider,
   );
   if (!decision.shouldCompact || request.proactiveCompactionFailed) return false;
+
+  // Do not compact a reusable prefix just because the new prompt cannot fit alongside it.
+  if (preservedMessages.length && messages.length) {
+    const budget = inputBudget(model, systemPrompt, getModelVisibleTools(model, tools, messages));
+    const remaining = budget - checkpointTokens(request.compactionSummary);
+    if (decision.estimatedTokens > remaining) {
+      const fitted = await request.inputPreviews.fit(decisionMessages, model, remaining, {
+        freshStart: messages.length,
+        freshOnly: true,
+      });
+      decision = getCompactionDecision(fitted, model.contextWindow, config.reservePercent, model.provider);
+      if (!decision.shouldCompact) return false;
+    }
+  }
 
   request.logger.info("compaction_triggered", {
     message: `[agent:compaction] triggered source=${decision.source} estimatedTokens=${decision.estimatedTokens} thresholdTokens=${decision.thresholdTokens} reserveTokens=${decision.reserveTokens}`,

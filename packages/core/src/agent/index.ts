@@ -1,6 +1,7 @@
 export type { CompactionPrompts, CompactMessagesResult } from "../llm/compaction";
 export { Agent } from "./agent";
 export { COMPACTION_SUMMARY_PREFIX } from "./compaction";
+export type { InputPreview, InputPreviewStore } from "./input-budget";
 export type {
   AgentContextInjection,
   AgentLoopHook,

@@ -84,6 +84,7 @@ export async function streamAssistantMessage(
     compactionSummary?: Record<string, unknown>;
     turnScope: StreamTurnScope;
     inputPreviews?: InputPreviews;
+    freshStart?: number;
   },
   runtime: {
     tools: Tool[];
@@ -99,7 +100,9 @@ export async function streamAssistantMessage(
   const context: StreamContext = {
     localImageLoader: request.config.localImageLoader,
     systemPrompt: runtime.systemPrompt,
-    messages: await (request.inputPreviews ?? new InputPreviews()).fit(messages, model, budget),
+    messages: await (request.inputPreviews ?? new InputPreviews()).fit(messages, model, budget, {
+      freshStart: request.freshStart,
+    }),
     tools,
     compactionSummary: request.compactionSummary,
   };
