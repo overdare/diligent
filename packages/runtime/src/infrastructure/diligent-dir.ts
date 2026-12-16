@@ -1,7 +1,10 @@
 // @summary Manages .diligent directory structure with paths and gitignore setup
-import { mkdir, stat } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { createLogger } from "@diligent/logging";
 import { migrateLegacyMemoryStore } from "../memory/legacy";
+
+const logger = createLogger({ scope: "runtime.diligent-dir" });
 
 export const DEFAULT_STORAGE_NAMESPACE = "diligent";
 
@@ -67,17 +70,30 @@ async function ensureDir(path: string): Promise<void> {
 }
 
 async function ensureGitignore(path: string): Promise<void> {
-  const file = Bun.file(path);
-  if (!(await file.exists())) {
-    await Bun.write(path, GITIGNORE_CONTENT);
+  let content: string;
+  try {
+    content = await readFile(path, "utf8");
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (!code) throw error;
+    if (code === "ENOENT") {
+      // Never replace another process's file if it appeared after the read.
+      await writeFile(path, GITIGNORE_CONTENT, { flag: "wx" }).catch((cause: NodeJS.ErrnoException) => {
+        if (cause.code !== "EEXIST") throw cause;
+      });
+    } else {
+      logger.warn("gitignore_read_failed", {
+        message: "Could not read the project .gitignore. Skipping ignore rule migration.",
+        error,
+      });
+    }
     return;
   }
-  const content = await file.text();
   const migrated = content
     .split("\n")
     .map((line) => LEGACY_GITIGNORE_LINES.get(line) ?? line)
     .join("\n");
-  if (migrated !== content) await Bun.write(path, migrated);
+  if (migrated !== content) await writeFile(path, migrated);
 }
 
 export async function ensureDiligentDir(

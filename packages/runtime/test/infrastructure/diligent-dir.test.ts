@@ -1,6 +1,6 @@
 // @summary Tests for .diligent directory initialization and structure
 import { afterEach, describe, expect, it } from "bun:test";
-import { mkdir, rm, stat } from "node:fs/promises";
+import { chmod, mkdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
@@ -75,6 +75,32 @@ describe("ensureDiligentDir", () => {
     expect(content).toContain("memory/");
     expect(content).toContain("images/");
     expect(content).not.toContain("skills/");
+  });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "keeps an unreadable .gitignore intact and migrates it once readable",
+    async () => {
+      const { root } = resolvePaths(TEST_ROOT);
+      await mkdir(root, { recursive: true });
+      const path = join(root, ".gitignore");
+      await Bun.write(path, "custom/\nknowledge/\n");
+      await chmod(path, 0o200);
+
+      const paths = await ensureDiligentDir(TEST_ROOT);
+      expect((await stat(paths.sessions)).isDirectory()).toBe(true);
+      await chmod(path, 0o600);
+      expect(await Bun.file(path).text()).toBe("custom/\nknowledge/\n");
+
+      await ensureDiligentDir(TEST_ROOT);
+      expect(await Bun.file(path).text()).toBe("custom/\nmemory/\n");
+    },
+  );
+
+  it("still rejects a file in place of required session storage", async () => {
+    const { root, sessions } = resolvePaths(TEST_ROOT);
+    await mkdir(root, { recursive: true });
+    await Bun.write(sessions, "not a directory");
+    await expect(ensureDiligentDir(TEST_ROOT)).rejects.toThrow("Expected directory");
   });
 
   it("creates branded namespace directories when env is set", async () => {
@@ -159,6 +185,25 @@ describe("ensureDiligentDir legacy knowledge migration", () => {
     );
     expect(await Bun.file(join(paths.memory, ".memory.jsonl.migrated")).text()).toBe(legacyStore);
     expect(await stat(join(root, "knowledge")).catch(() => null)).toBeNull();
+  });
+
+  it("defers conversion without writing entries until the existing index can be read", async () => {
+    const { memory } = resolvePaths(TEST_ROOT);
+    const index = join(memory, "MEMORY.md");
+    const source = join(memory, "memory.jsonl");
+    await mkdir(index, { recursive: true });
+    await Bun.write(source, legacyStore);
+
+    await ensureDiligentDir(TEST_ROOT);
+    expect(await Bun.file(source).text()).toBe(legacyStore);
+    expect(await Bun.file(join(memory, "preference.language.md")).exists()).toBe(false);
+
+    await rm(index, { recursive: true });
+    await Bun.write(index, "# Custom index\n");
+    await ensureDiligentDir(TEST_ROOT);
+    const converted = await Bun.file(index).text();
+    expect(converted).toContain("# Custom index");
+    expect(converted).toContain("(preference.language.md)");
   });
 
   it("converts a JSONL memory store written before the Markdown format", async () => {

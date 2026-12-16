@@ -1,7 +1,8 @@
 // @summary Markdown memory directory: one frontmatter file per memory plus the MEMORY.md index
 import { randomUUID } from "node:crypto";
-import { mkdir, readdir, rename, rm, stat } from "node:fs/promises";
+import { mkdir, readdir, readFile, rename, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { createLogger } from "@diligent/logging";
 import { stringify as stringifyYaml } from "yaml";
 import { parseYamlFrontmatter } from "../frontmatter/yaml";
 import { MemoryTypeSchema } from "../protocol/index";
@@ -31,6 +32,7 @@ export interface MemoryFile {
   frontmatter: Record<string, unknown>;
 }
 
+const logger = createLogger({ scope: "runtime.memory" });
 const writeQueues = new Map<string, Promise<unknown>>();
 
 /** Ids are file stems: a letter or digit, then letters, digits, ".", "_", or "-"; never the index name. */
@@ -84,8 +86,22 @@ export function readIndexTitles(index: string): Map<string, string> {
 
 /** Read the MEMORY.md index text, or "" when it does not exist. */
 export async function readMemoryIndex(memoryPath: string): Promise<string> {
-  const file = Bun.file(join(memoryPath, MEMORY_INDEX_FILENAME));
-  return (await file.exists()) ? file.text() : "";
+  return readFile(join(memoryPath, MEMORY_INDEX_FILENAME), "utf8").catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return "";
+    throw error;
+  });
+}
+
+/** Startup may skip an unavailable index. Mutations must never treat it as empty. */
+export async function readStartupMemoryIndex(memoryPath: string): Promise<string | undefined> {
+  return readMemoryIndex(memoryPath).catch((error: NodeJS.ErrnoException) => {
+    if (!error.code) throw error;
+    logger.warn("memory_index_read_failed", {
+      message: "Could not read MEMORY.md. Skipping the project memory index.",
+      error,
+    });
+    return undefined;
+  });
 }
 
 export async function writeMemoryIndex(memoryPath: string, index: string): Promise<void> {

@@ -6,7 +6,7 @@ import {
   formatIndexLine,
   isMemoryId,
   listMemoryFileIds,
-  readMemoryIndex,
+  readStartupMemoryIndex,
   summarizeMemoryContent,
   upsertIndexLine,
   withMemoryLock,
@@ -71,10 +71,11 @@ async function convertJsonlStore(memoryPath: string): Promise<void> {
   await withMemoryLock(memoryPath, async () => {
     const jsonlFile = Bun.file(jsonlPath);
     if (!(await jsonlFile.exists())) return;
+    let index = await readStartupMemoryIndex(memoryPath);
+    if (index === undefined) return;
     const records = parseLegacyRecords(await jsonlFile.text());
     const existingIds = new Set((await listMemoryFileIds(memoryPath)).map((id) => id.toLowerCase()));
     const taken = new Set(existingIds);
-    let index = await readMemoryIndex(memoryPath);
     for (const record of records) {
       const keepsId = isMemoryId(record.id) && !UUID_PATTERN.test(record.id);
       // A kept id that already exists was converted by an interrupted earlier run or written since.
