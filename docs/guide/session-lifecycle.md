@@ -292,24 +292,9 @@ cadence. The built-in main-Agent memory reminder uses the same mechanism and is 
 `update_memory` after that many agent turns without a successful `update_memory` call. It never fires only
 because the context was compacted, and `memory.enabled: false` turns it off.
 
-### Reviewing project memory
-
-Ask the agent to review project memory. `search_memory` with `review: true` reports unindexed notes, missing
-files, repeated index links, invalid types and matching content without writing anything. Equal text is a
-candidate for review, not permission to merge. The agent must compare full notes to resolve differences in scope.
-Normal searches show up to 20 previews. Narrow the search by ID or prefix to find an omitted note.
-
-For a proposed change, review the exact `id` with `review: true` and pass the returned `revision` to
-`update_memory`. `action: "repair_index"` requires both fields. It restores a missing link, keeps the first
-duplicate link or removes a dangling link without editing the note. A lost title may fall back to the file's
-name. The same revision check is optional for normal edits and deletions. Review again if the note or index
-changed, including after a previous repair. Never restore a forgotten note from its index summary.
-
-Concurrent writers in separate processes may report a busy `.write-lock` directory. Retry once the writer
-finishes. After an interrupted write, stop all writers before removing an abandoned empty lock directory,
-then review memory for incomplete index updates.
-
-### Reminder cadence and hook execution
+Ask the agent to search project memory even if a note is absent from the startup index. `search_memory` matches
+ID, title, description and body. Exact ID and title matches rank first. A search shows up to 20 previews with
+the total count when more match. Narrow the results with an ID, ID prefix or more specific keywords.
 
 Built-in reminders use the same runtime hook. The hook counts agent turns, resets the cadence,
 and wraps reminder text in `<system-reminder>`. Each reminder policy supplies its own text,

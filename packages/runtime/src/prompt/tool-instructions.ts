@@ -11,7 +11,7 @@ export function withToolInstructions(sections: SystemSection[], tools: readonly 
   const instructions: string[] = [];
   if (names.has("search_memory")) {
     instructions.push(
-      "Use search_memory before assuming a topic is absent from a partial index. Find the current note and read it in full before revising. On request, review index issues and compare related notes for conflicting claims; report evidence before proposing repairs.",
+      "Use search_memory before assuming a topic is absent from a partial index. Search by ID, prefix or short keywords. Read the current note in full before revising it.",
     );
   }
   if (names.has("update_memory")) {

@@ -1,6 +1,6 @@
 // @summary Tests for search_memory tool lookup by id and content
 import { afterEach, describe, expect, it } from "bun:test";
-import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ToolContext } from "@diligent/core/tool-contract";
@@ -180,24 +180,33 @@ describe("search_memory tool", () => {
     expect((await tool.execute({ id: "note-204" }, makeCtx())).output).toContain("shared note-204");
   });
 
-  it("reviews index inconsistencies and duplicate bodies without changing any notes", async () => {
+  it("puts an exact ID or title ahead of newer body matches", async () => {
     tmpDir = await mkdtemp(join(tmpdir(), "memory-search-"));
-    await seed(tmpDir, [
-      { id: "a", content: "Ask first" },
-      { id: "b", content: "ask  first" },
-    ]);
-    const index = "# Notes\n- [First](a.md)\n- [Second](./a.md)\n- [Gone](gone.md)\n";
-    await writeFile(join(tmpDir, "MEMORY.md"), index);
-    await writeFile(join(tmpDir, "manual.md"), "Untyped notes");
+    await upsertMemory(tmpDir, { id: "deploy-policy", name: "Release gates", type: "project", content: "Ask first" });
+    await seed(tmpDir, [{ id: "archive", content: "Earlier deploy policy and release gates" }]);
     const tool = createSearchMemoryTool(tmpDir);
-    const result = await tool.execute(tool.parameters.parse({ review: true }), makeCtx());
-    expect(result.output).toContain("a: duplicate index links");
-    expect(result.output).toContain("b: missing index link");
-    expect(result.output).toContain("same content as a");
-    expect(result.output).toContain("gone: missing file");
-    expect(result.output).toContain("manual: invalid or missing memory type");
-    expect(await readFile(join(tmpDir, "MEMORY.md"), "utf8")).toBe(index);
-    expect(await readFile(join(tmpDir, "manual.md"), "utf8")).toBe("Untyped notes");
+    for (const query of ["DEPLOY-policy", "release GATES"]) {
+      const result = await tool.execute({ query }, makeCtx());
+      expect(result.metadata?.ids).toEqual(["deploy-policy", "archive"]);
+      expect(result.output).toContain("Release gates");
+    }
+  });
+
+  it("shows a late keyword hit in context instead of an unrelated introduction", async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), "memory-search-"));
+    const content = `${"Introduction. ".repeat(50)}For staging, require Release Approval before publishing.`;
+    await seed(tmpDir, [{ id: "rules", description: "Deployment", content }]);
+    const result = await createSearchMemoryTool(tmpDir).execute({ query: "release approval" }, makeCtx());
+    expect(result.output).toContain("For staging, require Release Approval before publishing.");
+    expect(result.output.length).toBeLessThan(content.length);
+  });
+
+  it("previews a matching stem when the query includes a Korean particle", async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), "memory-search-"));
+    const content = `${"Background. ".repeat(40)}Preferred language: \uD55C\uAD6D\uC5B4`;
+    await seed(tmpDir, [{ id: "language", description: "Replies", content }]);
+    const result = await createSearchMemoryTool(tmpDir).execute({ query: "\uD55C\uAD6D\uC5B4\uB85C" }, makeCtx());
+    expect(result.output).toContain("Preferred language: \uD55C\uAD6D\uC5B4");
   });
 
   it("returns no matches cleanly", async () => {

@@ -25,7 +25,6 @@ export interface UpdateMemoryRenderInput {
 
 export interface SearchMemoryRenderInput {
   id?: string;
-  review?: boolean;
   id_prefix?: string;
   query?: string;
 }
@@ -290,7 +289,7 @@ export function createUpdateMemoryRenderPayload(
   isError: boolean,
 ): ToolRenderPayload | undefined {
   const actionValue = typeof input.action === "string" ? input.action : "upsert";
-  const action = actionValue === "delete" || actionValue === "repair_index" ? actionValue : "upsert";
+  const action = actionValue === "delete" ? "delete" : "upsert";
   const id = typeof input.id === "string" ? input.id.trim() : "";
   const typeValue = typeof input.type === "string" ? input.type.trim() : "";
   const name = typeof input.name === "string" ? input.name.trim() : "";
@@ -383,7 +382,6 @@ function buildPatchFileLabel(file: DiffFile): string {
 export function buildMemoryInputSummary(input: UpdateMemoryRenderInput, contentPreview: string): string | undefined {
   const actionValue = typeof input.action === "string" ? input.action : "upsert";
   const id = typeof input.id === "string" ? input.id.trim() : "";
-  if (actionValue === "repair_index") return summarizeRenderText(`repair index ${id}`, 120);
   if (actionValue === "delete") {
     if (id) return summarizeRenderText(`delete ${id}`, 120);
     return "delete";
@@ -400,13 +398,12 @@ export function buildMemoryInputSummary(input: UpdateMemoryRenderInput, contentP
 
 export function buildSearchMemoryInputSummary(input: SearchMemoryRenderInput): string | undefined {
   const id = typeof input.id === "string" ? input.id.trim() : "";
-  if (input.review) return summarizeRenderText(`review memory ${id}`, 120);
-  if (!id && typeof input.id_prefix === "string") return summarizeRenderText(`prefix:${input.id_prefix}`, 120);
   const query = typeof input.query === "string" ? input.query.trim() : "";
   const queryPreview = query ? clipInlineText(query.replace(/\s+/g, " "), 120) : "";
   if (id && queryPreview) return summarizeRenderText(`id:${id} query:${queryPreview}`, 120);
   if (id) return summarizeRenderText(`id:${id}`, 120);
   if (queryPreview) return summarizeRenderText(`query:${queryPreview}`, 120);
+  if (typeof input.id_prefix === "string") return summarizeRenderText(`prefix:${input.id_prefix}`, 120);
   return "search memory";
 }
 
@@ -580,7 +577,6 @@ function summarizeCommandOutput(outputText: string, isError: boolean): string | 
 
 function buildMemorySummary(input: UpdateMemoryRenderInput, fallbackSummary: string | undefined): string | undefined {
   const actionValue = typeof input.action === "string" ? input.action : "upsert";
-  if (actionValue === "repair_index") return fallbackSummary ?? "Memory index repair";
   if (actionValue === "delete") {
     return fallbackSummary?.startsWith("Memory not found") ? "Memory not found" : "1 memory entry deleted";
   }

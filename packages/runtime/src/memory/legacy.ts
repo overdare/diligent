@@ -68,7 +68,6 @@ async function moveLegacyKnowledgeStore(root: string, memoryPath: string): Promi
 
 async function convertJsonlStore(memoryPath: string): Promise<void> {
   const jsonlPath = join(memoryPath, JSONL_FILENAME);
-  if (!(await Bun.file(jsonlPath).exists())) return;
   await withMemoryLock(memoryPath, async () => {
     const jsonlFile = Bun.file(jsonlPath);
     if (!(await jsonlFile.exists())) return;
