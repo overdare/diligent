@@ -89,6 +89,8 @@ export async function runAgentLoop(
   const conversation = [...history];
   const doomLoopTracker = new DoomLoopDetector();
   const registry = new Map(config.tools.map((tool) => [tool.name, tool]));
+  const { providerTools } = runtime.turnScope;
+  let registeredProviderTools = 0;
   const providerStream = streamFunction;
   let itemCounter = 0;
   let turnNumber = 0;
@@ -197,12 +199,10 @@ export async function runAgentLoop(
         assistantMessage.providerState.paused === true &&
         assistantMessage.providerState.toolSearchBlocks.length > 0 &&
         toolCalls.length === 0;
-      if (runtime.turnScope.providerTools) {
-        for (const tool of runtime.turnScope.providerTools) {
-          const existing = registry.get(tool.name);
-          if (existing && existing !== tool) throw new Error(`Provider tool conflicts with ${tool.name}`);
-          registry.set(tool.name, tool);
-        }
+      while (registeredProviderTools < providerTools.length) {
+        const tool = providerTools[registeredProviderTools++];
+        if (registry.has(tool.name)) throw new Error(`Provider tool conflicts with ${tool.name}`);
+        registry.set(tool.name, tool);
       }
       // An interrupt (Agent.interruptTools) aborts only this batch; the loop continues and the next turn
       // injects the steering that triggered it.
@@ -411,7 +411,7 @@ async function applyCompaction(
   const providerTools = request.turnScope.providerTools;
   let history = messages;
   let preservedMessages = options?.preservedMessages;
-  if (providerTools?.length) {
+  if (providerTools.length) {
     const last = messages.findLastIndex((message) => message.role === "assistant");
     const assistant = messages[last];
     if (

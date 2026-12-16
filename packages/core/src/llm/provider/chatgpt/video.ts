@@ -106,7 +106,6 @@ function createSession(getTokens: () => OpenAIOAuthTokens, model: string, scope:
   };
   return {
     value: {
-      tool,
       definition,
       labels,
       outputs,
@@ -122,6 +121,7 @@ function createSession(getTokens: () => OpenAIOAuthTokens, model: string, scope:
           "https://chatgpt.com",
           async (file) => {
             const source = await connector.upload(file, signal);
+            if (sources.size === 0) scope.providerTools.push(tool);
             const label = `video_${sources.size + 1}`;
             sources.set(label, source);
             const existing = labels.get(message);
@@ -133,7 +133,6 @@ function createSession(getTokens: () => OpenAIOAuthTokens, model: string, scope:
       },
     },
     async dispose() {
-      scope.providerTools = undefined;
       await Promise.allSettled(tasks.values());
       await connector.dispose();
       outputs.clear();
@@ -149,7 +148,7 @@ export async function subscriptionVideo(
   scope: StreamTurnScope,
   signal?: AbortSignal,
 ): Promise<SubscriptionVideo | undefined> {
-  if (!scope.providerTools && !messages.some(hasPendingVideo)) return;
+  if (scope.providerTools.length === 0 && !messages.some(hasPendingVideo)) return;
   const state = scope.getOrCreate(key, () => createSession(getTokens, model, scope));
   for (const message of messages) {
     if (message.role !== "user") continue;
@@ -158,7 +157,5 @@ export async function subscriptionVideo(
     const task = state.tasks.get(message);
     if (task) await task;
   }
-  if (!state.labels.size) return;
-  scope.providerTools = [state.tool];
-  return state;
+  return state.labels.size ? state : undefined;
 }
