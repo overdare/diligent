@@ -1189,6 +1189,51 @@ export class DiligentAppServer {
 
   private buildThreadHandlersContext() {
     return {
+      confirmVideoUpload: async (
+        threadId: string,
+        path: string,
+        size: number,
+        origin: string,
+        subscription: boolean,
+        signal?: AbortSignal,
+      ) => {
+        let description = `Send the entire original video ${JSON.stringify(path)} (${size} bytes), including audio, to ${origin} as input for this turn?`;
+        let consequence = "Send the original for billable analysis and request deletion after the turn.";
+        if (subscription) {
+          description += " The uploaded file may remain in your account after this turn.";
+          consequence = "Use subscription Video Understanding. Automatic deletion is not guaranteed.";
+        }
+        const policy = this.config.permissionEngine?.evaluate({
+          permission: "execute",
+          toolName: "video_upload",
+          description,
+          details: { file_path: path, origin },
+        });
+        if (policy === "deny") return false;
+        // Unattended clients can automatically approve tools but return no user-input answer.
+        const { answers } = await this.requestUserInput(
+          threadId,
+          {
+            questions: [
+              {
+                id: "video_upload",
+                header: "Video upload",
+                question: description,
+                options: [
+                  { label: "Cancel", value: "cancel", description: "Do not send this video." },
+                  {
+                    label: "Upload once",
+                    value: "confirm",
+                    description: consequence,
+                  },
+                ],
+              },
+            ],
+          },
+          { signal },
+        );
+        return answers.video_upload === "confirm";
+      },
       ensureGoal: (runtime: ThreadRuntime) => this.ensureGoal(runtime),
       getGoalsConfig: () => this.config.getGoalsConfig?.(),
       activeThreadId: this.activeThreadId,

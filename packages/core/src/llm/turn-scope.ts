@@ -1,5 +1,7 @@
 // @summary Caller-owned resource scopes for provider stream state: per turn and per conversation
 
+import type { Tool, ToolRegistry } from "../tool/types";
+
 export interface StreamTurnResource<T> {
   value: T;
   dispose: () => void | Promise<void>;
@@ -14,6 +16,12 @@ export interface StreamResourceScope {
 export type StreamSessionScope = StreamResourceScope;
 
 export interface StreamTurnScope extends StreamResourceScope {
+  /** Execution registry shared by the agent and this turn's attachment handlers. */
+  readonly toolRegistry: ToolRegistry;
+  readonly providerToolNames: ReadonlySet<string>;
+  registerProviderTool(tool: Tool): void;
+  /** Non-fatal provider notices, outside the model's message history. */
+  readonly onWarning?: (message: string) => void;
   readonly turnStateRef: { value: string | undefined };
   /** Conversation-lifetime scope owned by the session host; disposing the turn leaves it intact. */
   readonly session?: StreamSessionScope;
@@ -56,12 +64,29 @@ export function createStreamSessionScope(): StreamSessionScope {
   return createResourceScope("Stream session scope");
 }
 
-export function createStreamTurnScope(options: { session?: StreamSessionScope } = {}): StreamTurnScope {
+export function createStreamTurnScope(options: Pick<StreamTurnScope, "session" | "onWarning"> = {}): StreamTurnScope {
   const scope = createResourceScope("Stream turn scope");
+  const toolRegistry: ToolRegistry = new Map();
+  const providerToolNames = new Set<string>();
   return {
+    toolRegistry,
+    providerToolNames,
+    registerProviderTool(tool) {
+      if (toolRegistry.has(tool.name)) throw new Error(`Provider tool conflicts with ${tool.name}`);
+      toolRegistry.set(tool.name, tool);
+      providerToolNames.add(tool.name);
+    },
     turnStateRef: { value: undefined },
     session: options.session,
+    onWarning: options.onWarning,
     getOrCreate: scope.getOrCreate,
-    dispose: scope.dispose,
+    async dispose() {
+      try {
+        await scope.dispose();
+      } finally {
+        toolRegistry.clear();
+        providerToolNames.clear();
+      }
+    },
   };
 }

@@ -88,7 +88,8 @@ export async function runAgentLoop(
   };
   const conversation = [...history];
   const doomLoopTracker = new DoomLoopDetector();
-  const registry = new Map(config.tools.map((tool) => [tool.name, tool]));
+  const { toolRegistry } = runtime.turnScope;
+  for (const tool of config.tools) toolRegistry.set(tool.name, tool);
   const providerStream = streamFunction;
   let itemCounter = 0;
   let turnNumber = 0;
@@ -204,7 +205,7 @@ export async function runAgentLoop(
       const { executions } = await runToolCalls(
         toolCalls,
         AbortSignal.any([signal, batchAbortController.signal]),
-        registry,
+        toolRegistry,
         stream,
         () => `item-${++itemCounter}`,
         () => toolAbortController.abort(),
@@ -399,9 +400,26 @@ async function applyCompaction(
 ): Promise<boolean> {
   const config = request.config.compaction;
   if (!config) return false;
+  // The summarizer sees only text for turn-local provider results. Keep the latest
+  // unconsumed batch together until the model has actually received its media.
+  const { providerToolNames } = request.turnScope;
+  let history = messages;
+  let preservedMessages = options?.preservedMessages;
+  if (providerToolNames.size) {
+    const last = messages.findLastIndex((message) => message.role === "assistant");
+    const assistant = messages[last];
+    if (
+      assistant?.role === "assistant" &&
+      assistant.content.some((block) => block.type === "tool_call" && providerToolNames.has(block.name))
+    ) {
+      history = messages.slice(0, last);
+      preservedMessages = messages.slice(last);
+      if (options?.preservedMessages) preservedMessages.push(...options.preservedMessages);
+    }
+  }
   const result = await runCompaction({
-    messages,
-    preservedMessages: options?.preservedMessages,
+    messages: history,
+    preservedMessages,
     tools: getModelVisibleTools(request.config.model, request.config.tools, messages),
     model: request.config.model,
     systemPrompt: request.config.systemPrompt,

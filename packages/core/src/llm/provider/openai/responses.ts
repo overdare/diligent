@@ -13,9 +13,29 @@ import {
 } from "../../types";
 import { openAICompactionStateToInputItems } from "./compaction-state";
 import { buildFunctionTool, normalizeResponsesToolSchema, type OpenAIFunctionTool } from "./tool-schema";
+import type { HostedVideoInputs } from "./video";
 
 // OpenAI vision `detail`: "low" = fixed 512px (~85 tokens), "high" = tiled, "auto" = server picks by size.
 export type OpenAIImageDetail = "auto" | "low" | "high";
+
+function appendVideoReferences(
+  content: ResponseInputMessageContentList,
+  ids: readonly string[],
+  provider?: "openai" | "chatgpt",
+) {
+  for (const file_id of ids) {
+    if (provider === "chatgpt") {
+      content.push({
+        type: "input_text",
+        text: `Attached video: ${file_id}. Inspect it with video_view. Do not open the local path.`,
+      });
+      continue;
+    }
+    // The pinned SDK predates hosted video parts. Keep the wire extension at this boundary.
+    const reference = { type: "input_video_reference", execution: "server", file_id } as const;
+    content.push(reference as unknown as ResponseInputMessageContentList[number]);
+  }
+}
 
 export async function convertMessages(
   messages: Message[],
@@ -23,9 +43,21 @@ export async function convertMessages(
   localImageLoader?: LocalImageLoader,
   provider?: "openai" | "chatgpt",
   hasNamedFunction = false,
+  videos?: HostedVideoInputs,
 ): Promise<ResponseInputItem[]> {
   const result: ResponseInputItem[] = [];
   const pendingCalls = new Map<string, { idx: number; kind: "function" | "tool_search" }>();
+
+  // Compaction can replace the original message mid-turn. Restore only its ephemeral
+  // attachments after the checkpoint, never the old prompt or an upload capability.
+  if (videos?.size) {
+    for (const [message, ids] of videos) {
+      if (messages.includes(message)) continue;
+      const content: ResponseInputMessageContentList = [];
+      appendVideoReferences(content, ids, provider);
+      result.push({ type: "message", role: "user", content });
+    }
+  }
 
   const searchResults = new Map<string, ToolResultMessage>();
   for (const msg of messages) {
@@ -34,11 +66,11 @@ export async function convertMessages(
 
   for (const msg of messages) {
     if (msg.role === "user") {
+      const content: ResponseInputMessageContentList = [];
       if (typeof msg.content === "string") {
-        result.push({ type: "message", role: "user", content: [{ type: "input_text", text: msg.content }] });
+        content.push({ type: "input_text", text: msg.content });
       } else {
         const blocks = await materializeUserContentBlocks(msg.content, { loader: localImageLoader });
-        const content: ResponseInputMessageContentList = [];
         for (const block of blocks) {
           if (block.type === "text") {
             content.push({ type: "input_text", text: block.text });
@@ -50,8 +82,10 @@ export async function convertMessages(
             });
           }
         }
-        result.push({ type: "message", role: "user", content });
       }
+      const ids = videos?.get(msg);
+      if (ids) appendVideoReferences(content, ids, provider);
+      result.push({ type: "message", role: "user", content });
     } else if (msg.role === "assistant") {
       for (const item of assistantMessageToResponseItems(msg, provider, searchResults, hasNamedFunction)) {
         if ((item.type === "function_call" || item.type === "tool_search_call") && typeof item.call_id === "string") {
@@ -159,6 +193,7 @@ export function assistantMessageToResponseItems(
 
 export async function toResponseInputItems(input: {
   messages: Message[];
+  videos?: HostedVideoInputs;
   tools?: ToolDefinition[];
   compactionSummary?: Record<string, unknown>;
   imageDetail?: OpenAIImageDetail;
@@ -171,6 +206,7 @@ export async function toResponseInputItems(input: {
     input.localImageLoader,
     input.provider,
     input.tools?.some((tool) => tool.kind === "function" && tool.name === CLIENT_TOOL_SEARCH_NAME),
+    input.videos,
   );
   if (input.compactionSummary) {
     const compactedInput = openAICompactionStateToInputItems(input.compactionSummary) as unknown as ResponseInputItem[];
@@ -331,6 +367,7 @@ export function buildTools(tools: ToolDefinition[], strict?: boolean): OpenAIRes
 }
 
 export async function buildResponsesRequestBody(input: {
+  videos?: HostedVideoInputs;
   model: string;
   messages: Message[];
   compactionSummary?: Record<string, unknown>;
@@ -352,6 +389,7 @@ export async function buildResponsesRequestBody(input: {
   const usesCachedInstructions =
     input.model === "gpt-6.3-astra" || input.model === "gpt-6.2-astra" || input.model === "gpt-6.2-sol";
   const inputItems = await toResponseInputItems({
+    videos: input.videos,
     messages: input.messages,
     tools: input.tools,
     compactionSummary: input.compactionSummary,
@@ -385,6 +423,11 @@ export async function buildResponsesRequestBody(input: {
   if (input.store !== undefined) body.store = input.store;
   if (input.tools && input.tools.length > 0) {
     body.tools = buildTools(input.tools, input.strictTools);
+  }
+  if (input.provider === "openai" && input.videos?.size) {
+    const tools = Array.isArray(body.tools) ? body.tools : [];
+    tools.push({ type: "video_read", execution: "server" });
+    body.tools = tools;
   }
   if (input.maxTokens !== undefined) body.max_output_tokens = input.maxTokens;
   if (!usesCachedInstructions && input.temperature !== undefined) body.temperature = input.temperature;

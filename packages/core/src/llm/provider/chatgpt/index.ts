@@ -25,10 +25,12 @@ import {
 } from "../openai/responses-chain";
 import { classifyOpenAIFamilyError, parseOpenAIRetryAfter } from "../openai/shared";
 import { handleResponsesAPIEvents } from "../openai/sse";
+import { supportsHostedVideo } from "../openai/video";
 import { PROVIDER_RESPONSE_HEADER_TIMEOUT_MS } from "../timeouts";
 import { CHATGPT_CODEX_CLIENT_VERSION, CHATGPT_SESSION_HEADER } from "./headers";
 import { iterateChatGPTJsonSse } from "./http-sse";
 import { observeExchanges } from "./observation";
+import { type SubscriptionVideo, subscriptionVideo } from "./video";
 import {
   ChatGPTWebSocketFirstEventTimeoutError,
   type ChatGPTWebSocketSession,
@@ -475,12 +477,23 @@ export function createChatGPTStream(
         const useWebSocket =
           useResponsesLite && providerOptions.useWebSocket !== false && !transportState.websocketDisabled;
 
+        let video: SubscriptionVideo | undefined;
+        if (model.provider === "chatgpt" && options.turnScope && supportsHostedVideo(model)) {
+          video = await subscriptionVideo(
+            getTokens,
+            upstreamModelId,
+            context.messages,
+            options.turnScope,
+            options.signal,
+          );
+        }
         const standardBody = await buildResponsesRequestBody({
           model: upstreamModelId,
           systemInstructions: flattenSections(context.systemPrompt),
           messages: context.messages,
           compactionSummary: context.compactionSummary,
-          tools: context.tools,
+          tools: video ? [...context.tools, video.definition] : context.tools,
+          videos: video?.labels,
           sessionId: options.sessionId,
           useReasoning,
           effort,
@@ -490,6 +503,13 @@ export function createChatGPTStream(
           provider: "chatgpt",
         });
 
+        if (video?.outputs.size && Array.isArray(standardBody.input)) {
+          for (const item of standardBody.input) {
+            if (item.type !== "function_call_output") continue;
+            const media = video.outputs.get(item.call_id);
+            if (media) item.output = media;
+          }
+        }
         const requestBody = useResponsesLite ? toResponsesLiteRequestBody(standardBody) : standardBody;
 
         if (useWebSocket) {
