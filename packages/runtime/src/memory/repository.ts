@@ -1,21 +1,21 @@
 // @summary Single owner of memory mutations and lookup shared by agent tools and client RPC
 import {
   allocateMemoryId,
+  commitMemoryChange,
   formatIndexLine,
   isMemoryId,
   listMemoryFileIds,
   type MemoryFile,
+  readIndexSnapshot,
   readIndexTitles,
   readMemory,
   readMemoryFile,
-  readMemoryIndex,
   removeIndexLines,
   removeMemoryFile,
   summarizeMemoryContent,
   upsertIndexLine,
   withMemoryLock,
   writeMemoryFile,
-  writeMemoryIndex,
 } from "./store";
 import type { MemoryEntry, MemoryType } from "./types";
 
@@ -84,9 +84,9 @@ export function upsertMemory(memoryPath: string, input: MemoryUpsertInput): Prom
     }
 
     const previous = existing?.entry;
-    const index = await readMemoryIndex(memoryPath);
+    const index = await readIndexSnapshot(memoryPath);
     const sessionId = previous?.sessionId ?? input.sessionId;
-    const name = input.name?.trim() || readIndexTitles(index).get(id) || previous?.name || id;
+    const name = input.name?.trim() || readIndexTitles(index ?? "").get(id) || previous?.name || id;
     let description = input.description?.trim();
     if (!description) {
       if (previous && normalizeContent(previous.content) === normalizeContent(content)) {
@@ -104,8 +104,10 @@ export function upsertMemory(memoryPath: string, input: MemoryUpsertInput): Prom
       modified: new Date().toISOString(),
       ...(sessionId ? { sessionId } : {}),
     };
-    await writeMemoryFile(memoryPath, entry, existing?.frontmatter ?? {});
-    await writeMemoryIndex(memoryPath, upsertIndexLine(index, id, formatIndexLine(entry)));
+    const nextIndex = upsertIndexLine(index ?? "", id, formatIndexLine(entry));
+    await commitMemoryChange(memoryPath, index, nextIndex, () =>
+      writeMemoryFile(memoryPath, entry, existing?.frontmatter ?? {}),
+    );
     return { entry, status };
   });
 }
@@ -115,11 +117,12 @@ export function deleteMemory(memoryPath: string, id: string): Promise<boolean> {
   const trimmed = id.trim();
   if (!isMemoryId(trimmed)) return Promise.resolve(false);
   return withMemoryLock(memoryPath, async () => {
-    const index = await readMemoryIndex(memoryPath);
-    const removedFile = await removeMemoryFile(memoryPath, trimmed);
-    const nextIndex = removeIndexLines(index, trimmed);
-    if (nextIndex !== index) await writeMemoryIndex(memoryPath, nextIndex);
-    return removedFile || nextIndex !== index;
+    const index = await readIndexSnapshot(memoryPath);
+    const nextIndex = removeIndexLines(index ?? "", trimmed);
+    const removedFile = await commitMemoryChange(memoryPath, index, nextIndex, () =>
+      removeMemoryFile(memoryPath, trimmed),
+    );
+    return removedFile || nextIndex !== (index ?? "");
   });
 }
 

@@ -128,6 +128,20 @@ describe("memory repository", () => {
     expect(await readdir(tmpDir)).toEqual([]);
   });
 
+  it("restores the original index when a note cannot be installed", async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), "memory-repo-"));
+    await mkdir(join(tmpDir, "blocked.md"));
+    const input = { id: "blocked", type: "project" as const, content: "Not saved" };
+    await expect(upsertMemory(tmpDir, input)).rejects.toThrow();
+    expect(await readdir(tmpDir)).toEqual(["blocked.md"]);
+
+    const original = "# Custom index\n\n- [Keep](keep.md) — unrelated\n";
+    const index = join(tmpDir, "MEMORY.md");
+    await writeFile(index, original);
+    await expect(upsertMemory(tmpDir, input)).rejects.toThrow();
+    expect(await readFile(index, "utf8")).toBe(original);
+  });
+
   it("keeps the memory file when deletion cannot read the index", async () => {
     tmpDir = await mkdtemp(join(tmpdir(), "memory-repo-"));
     await mkdir(join(tmpDir, "MEMORY.md"));

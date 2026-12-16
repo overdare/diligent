@@ -256,6 +256,50 @@ describe("ensureDiligentDir legacy knowledge migration", () => {
     expect(converted).toContain("(preference.language.md)");
   });
 
+  it("undoes only new notes when the legacy archive cannot be installed", async () => {
+    const { memory } = resolvePaths(TEST_ROOT);
+    const archive = join(memory, ".memory.jsonl.migrated");
+    const index = join(memory, "MEMORY.md");
+    const source = join(memory, "memory.jsonl");
+    await mkdir(archive, { recursive: true });
+    await Bun.write(source, legacyStore);
+    await Bun.write(index, "# Original\n");
+    await Bun.write(join(memory, "preference.language.md"), "User content");
+
+    await expect(ensureDiligentDir(TEST_ROOT)).rejects.toThrow();
+    expect(await Bun.file(index).text()).toBe("# Original\n");
+    expect(await Bun.file(source).text()).toBe(legacyStore);
+    expect(await Bun.file(join(memory, "preference.language.md")).text()).toBe("User content");
+    expect(await Bun.file(join(memory, "connect-the-hp-bar-to-damage-events.md")).exists()).toBe(false);
+
+    await rm(archive, { recursive: true });
+    await ensureDiligentDir(TEST_ROOT);
+    expect(await Bun.file(archive).text()).toBe(legacyStore);
+    expect(await Bun.file(index).text()).toContain("(connect-the-hp-bar-to-damage-events.md)");
+  });
+
+  it("repairs missing links after a conversion was interrupted before the index was saved", async () => {
+    const { memory } = resolvePaths(TEST_ROOT);
+    await mkdir(memory, { recursive: true });
+    const source = join(memory, "memory.jsonl");
+    await Bun.write(source, legacyStore);
+    await ensureDiligentDir(TEST_ROOT);
+    await Bun.write(source, legacyStore);
+    await Bun.write(join(memory, "MEMORY.md"), "# Custom index\n");
+
+    await ensureDiligentDir(TEST_ROOT);
+
+    const index = await Bun.file(join(memory, "MEMORY.md")).text();
+    expect(index).toContain("(preference.language.md)");
+    expect(index).toContain("(connect-the-hp-bar-to-damage-events.md)");
+    expect(index).toContain("(new-runtime.md)");
+    expect((await readMemory(memory)).map((entry) => entry.id).sort()).toEqual([
+      "connect-the-hp-bar-to-damage-events",
+      "new-runtime",
+      "preference.language",
+    ]);
+  });
+
   it("converts a JSONL memory store written before the Markdown format", async () => {
     const { memory } = resolvePaths(TEST_ROOT);
     await mkdir(memory, { recursive: true });

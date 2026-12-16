@@ -86,15 +86,20 @@ export function readIndexTitles(index: string): Map<string, string> {
 
 /** Read the MEMORY.md index text, or "" when it does not exist. */
 export async function readMemoryIndex(memoryPath: string): Promise<string> {
+  return (await readIndexSnapshot(memoryPath)) ?? "";
+}
+
+/** A missing index is different from an empty file when rolling back a change. */
+export async function readIndexSnapshot(memoryPath: string): Promise<string | null> {
   return readFile(join(memoryPath, MEMORY_INDEX_FILENAME), "utf8").catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return "";
+    if (error.code === "ENOENT") return null;
     throw error;
   });
 }
 
 /** Startup may skip an unavailable index. Mutations must never treat it as empty. */
-export async function readStartupMemoryIndex(memoryPath: string): Promise<string | undefined> {
-  return readMemoryIndex(memoryPath).catch((error: NodeJS.ErrnoException) => {
+export async function readStartupMemoryIndex(memoryPath: string): Promise<string | null | undefined> {
+  return readIndexSnapshot(memoryPath).catch((error: NodeJS.ErrnoException) => {
     if (!error.code) throw error;
     logger.warn("memory_index_read_failed", {
       message: "Could not read MEMORY.md. Skipping the project memory index.",
@@ -104,8 +109,30 @@ export async function readStartupMemoryIndex(memoryPath: string): Promise<string
   });
 }
 
-export async function writeMemoryIndex(memoryPath: string, index: string): Promise<void> {
-  await writeAtomic(join(memoryPath, MEMORY_INDEX_FILENAME), index);
+/** Under withMemoryLock, replace the index first so a blocked rename never changes a note. */
+export async function commitMemoryChange<T>(
+  memoryPath: string,
+  previous: string | null,
+  next: string,
+  change: () => Promise<T>,
+): Promise<T> {
+  if ((previous ?? "") === next) return change();
+  const path = join(memoryPath, MEMORY_INDEX_FILENAME);
+  await writeAtomic(path, next);
+  try {
+    return await change();
+  } catch (error) {
+    try {
+      // Another editor may share this directory. Never undo its changes.
+      if ((await readIndexSnapshot(memoryPath)) === next) {
+        if (previous === null) await rm(path);
+        else await writeAtomic(path, previous);
+      }
+    } catch (rollbackError) {
+      throw new AggregateError([error, rollbackError], "Memory change failed and MEMORY.md could not be restored");
+    }
+    throw error;
+  }
 }
 
 /** Write a memory file, keeping unrelated frontmatter fields from `previous`. */
