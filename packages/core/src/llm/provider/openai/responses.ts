@@ -18,6 +18,25 @@ import type { HostedVideoInputs } from "./video";
 // OpenAI vision `detail`: "low" = fixed 512px (~85 tokens), "high" = tiled, "auto" = server picks by size.
 export type OpenAIImageDetail = "auto" | "low" | "high";
 
+function appendVideoReferences(
+  content: ResponseInputMessageContentList,
+  ids: readonly string[],
+  provider?: "openai" | "chatgpt",
+) {
+  for (const file_id of ids) {
+    if (provider === "chatgpt") {
+      content.push({
+        type: "input_text",
+        text: `Attached video: ${file_id}. Inspect it with video_view. Do not open the local path.`,
+      });
+      continue;
+    }
+    // The pinned SDK predates hosted video parts. Keep the wire extension at this boundary.
+    const reference = { type: "input_video_reference", execution: "server", file_id } as const;
+    content.push(reference as unknown as ResponseInputMessageContentList[number]);
+  }
+}
+
 export async function convertMessages(
   messages: Message[],
   imageDetail: OpenAIImageDetail = "auto",
@@ -28,6 +47,17 @@ export async function convertMessages(
 ): Promise<ResponseInputItem[]> {
   const result: ResponseInputItem[] = [];
   const pendingCalls = new Map<string, { idx: number; kind: "function" | "tool_search" }>();
+
+  // Compaction can replace the original message mid-turn. Restore only its ephemeral
+  // attachments after the checkpoint, never the old prompt or an upload capability.
+  if (videos?.size) {
+    for (const [message, ids] of videos) {
+      if (messages.includes(message)) continue;
+      const content: ResponseInputMessageContentList = [];
+      appendVideoReferences(content, ids, provider);
+      result.push({ type: "message", role: "user", content });
+    }
+  }
 
   const searchResults = new Map<string, ToolResultMessage>();
   for (const msg of messages) {
@@ -54,20 +84,7 @@ export async function convertMessages(
         }
       }
       const ids = videos?.get(msg);
-      if (ids) {
-        for (const file_id of ids) {
-          if (provider === "chatgpt") {
-            content.push({
-              type: "input_text",
-              text: `Attached video: ${file_id}. Inspect it with video_view. Do not open the local path.`,
-            });
-            continue;
-          }
-          // The pinned SDK predates hosted video parts. Keep the wire extension at this boundary.
-          const reference = { type: "input_video_reference", execution: "server", file_id } as const;
-          content.push(reference as unknown as ResponseInputMessageContentList[number]);
-        }
-      }
+      if (ids) appendVideoReferences(content, ids, provider);
       result.push({ type: "message", role: "user", content });
     } else if (msg.role === "assistant") {
       for (const item of assistantMessageToResponseItems(msg, provider, searchResults, hasNamedFunction)) {

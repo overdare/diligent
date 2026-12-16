@@ -556,7 +556,7 @@ export async function handleTurnSteer(
   if (!runtime.isChildSession) {
     prepareVideoInput(
       message,
-      content,
+      undefined,
       runtime.runningModelSnapshot ?? runtime.model,
       runtime.id,
       ctx.confirmVideoUpload,

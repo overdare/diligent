@@ -18,6 +18,8 @@ export type StreamSessionScope = StreamResourceScope;
 export interface StreamTurnScope extends StreamResourceScope {
   /** Provider-owned handlers bound to this turn's attachments, never inherited by children. */
   providerTools?: readonly Tool[];
+  /** Non-fatal provider notices, outside the model's message history. */
+  readonly onWarning?: (message: string) => void;
   readonly turnStateRef: { value: string | undefined };
   /** Conversation-lifetime scope owned by the session host; disposing the turn leaves it intact. */
   readonly session?: StreamSessionScope;
@@ -60,11 +62,12 @@ export function createStreamSessionScope(): StreamSessionScope {
   return createResourceScope("Stream session scope");
 }
 
-export function createStreamTurnScope(options: { session?: StreamSessionScope } = {}): StreamTurnScope {
+export function createStreamTurnScope(options: Pick<StreamTurnScope, "session" | "onWarning"> = {}): StreamTurnScope {
   const scope = createResourceScope("Stream turn scope");
   return {
     turnStateRef: { value: undefined },
     session: options.session,
+    onWarning: options.onWarning,
     getOrCreate: scope.getOrCreate,
     dispose: scope.dispose,
   };

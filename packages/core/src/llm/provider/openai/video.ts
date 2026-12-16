@@ -1,4 +1,5 @@
 // @summary Carry approved video references on the current user message for one streamed Responses turn.
+import { createLogger } from "@diligent/logging";
 import OpenAI, { toStreamingFile } from "openai";
 import type { Message, UserMessage } from "../../../types";
 import type { StreamTurnScope } from "../../turn-scope";
@@ -21,15 +22,17 @@ export type PrepareVideo = (
 
 // Never serialize an upload capability, file ID or media bytes into session history. Only a fresh
 // user message can carry one, and its first provider turn consumes it even on failure.
-const pending = new WeakMap<UserMessage, PrepareVideo>();
+type ResolveVideo = () => PrepareVideo | undefined;
+const pending = new WeakMap<UserMessage, ResolveVideo>();
+const logger = createLogger({ scope: "llm:video" });
 const uploadsKey = Symbol("hosted-video-inputs");
 
 export function supportsHostedVideo(model: ModelRef): boolean {
   return (model.provider === "openai" || model.provider === "chatgpt") && model.modelId === "gpt-6.3-astra";
 }
 
-export function bindVideoInput(message: UserMessage, prepare: PrepareVideo): void {
-  pending.set(message, prepare);
+export function bindVideoInput(message: UserMessage, resolve: ResolveVideo): void {
+  pending.set(message, resolve);
 }
 
 export function hasPendingVideo(message: Message): boolean {
@@ -37,20 +40,21 @@ export function hasPendingVideo(message: Message): boolean {
 }
 
 export function takeVideoInput(message: UserMessage): PrepareVideo | undefined {
-  const prepare = pending.get(message);
-  if (prepare) pending.delete(message);
-  return prepare;
+  const resolve = pending.get(message);
+  if (!resolve) return;
+  pending.delete(message);
+  return resolve();
 }
 
-async function removeUpload(client: OpenAI, id: string) {
+async function removeUpload(client: OpenAI, id: string, scope: StreamTurnScope) {
   const result = await client.files.delete(id, { timeout: 15_000 }).catch((error: unknown) => {
     if (error instanceof OpenAI.NotFoundError) return { deleted: true, id };
     return undefined;
   });
-  if (!result?.deleted || result.id !== id)
-    throw new Error(
-      `Could not confirm deletion of ${id}. Check the provider's file list. A one-hour expiry was requested.`,
-    );
+  if (result?.deleted && result.id === id) return;
+  const message = `Could not confirm deletion of ${id}. Check the provider's file list. A one-hour expiry was requested.`;
+  if (scope.onWarning) scope.onWarning(message);
+  else logger.warn("video_deletion_unconfirmed", { message });
 }
 
 export async function hostedVideoInputs(
@@ -68,10 +72,12 @@ export async function hostedVideoInputs(
       async dispose() {
         // A stream can be interrupted before its inner upload has settled. Delete independently of its signal.
         await Promise.allSettled(work.values());
-        await Promise.all(ids.map((id) => removeUpload(client, id)));
+        await Promise.all(ids.map((id) => removeUpload(client, id, scope)));
       },
     };
   });
+  if (state.client !== client && (state.work.size || messages.some(hasPendingVideo)))
+    throw new Error("Provider changed during video analysis. Start a new turn.");
   for (const message of messages) {
     if (message.role !== "user") continue;
     const prepare = takeVideoInput(message);
@@ -107,7 +113,6 @@ export async function hostedVideoInputs(
     }
     const task = state.work.get(message);
     if (task) {
-      if (state.client !== client) throw new Error("Provider changed during video analysis. Start a new turn.");
       await task;
       signal?.throwIfAborted();
     }

@@ -14,7 +14,7 @@ const model = { ...TEST_MODEL, provider: "chatgpt" as const, modelId: "gpt-6.3-a
 const video = new Uint8Array([1, 2, 3, 4]);
 const fileId = "file_test";
 const uploadUrl = "https://uploads.example.test/blob?sig=private";
-function harness(enabled = true, failUpload = false) {
+function harness(enabled = true, failUpload = false, compact = false) {
   const calls: string[] = [];
   const bodies: Record<string, unknown>[] = [];
   let approved = 0;
@@ -86,7 +86,10 @@ function harness(enabled = true, failUpload = false) {
     } else events.push({ type: "response.output_text.delta", delta: "Done." });
     events.push({
       type: "response.completed",
-      response: { status: "completed", usage: { input_tokens: 10, output_tokens: 4 } },
+      response: {
+        status: "completed",
+        usage: { input_tokens: compact && bodies.length === 1 ? 120_000 : 10, output_tokens: 4 },
+      },
     });
     return new Response(events.map((e) => `data: ${JSON.stringify(e)}\n\n`).join(""), {
       headers: { "Content-Type": "text/event-stream" },
@@ -94,9 +97,13 @@ function harness(enabled = true, failUpload = false) {
   }) as typeof fetch;
   const agent = new Agent(model, [], [], {
     llmMsgStreamFn: createChatGPTStream(() => testTokens("account"), { useWebSocket: false }),
+    llmCompactionFn: async () => ({
+      status: "ok",
+      compactionSummary: { type: "compaction", encrypted_content: "checkpoint" },
+    }),
   });
   const message: UserMessage = { role: "user", content: "Review the video", timestamp: 1 };
-  bindVideoInput(message, async (destination, upload) => {
+  bindVideoInput(message, () => async (destination, upload) => {
     expect(destination).toBe("https://chatgpt.com");
     approved++;
     await upload({
@@ -164,6 +171,19 @@ test("only the selected upload can be inspected; frames and audio stay in the ac
   await h.agent.prompt({ role: "user", content: "Explain", timestamp: 2 });
   expect(JSON.stringify(h.bodies.at(-1))).not.toContain("base64");
   expect(h.approved).toBe(1);
+});
+
+test("compaction between a video read and the next sample retains its label, frames and audio", async () => {
+  const h = harness(true, false, true);
+  h.agent.restore([{ role: "user", content: "a".repeat(240_000), timestamp: 0 }]);
+  await h.agent.prompt(h.message);
+  const next = JSON.stringify(h.bodies[1]);
+  expect(next).toContain("checkpoint");
+  expect(next).toContain("Attached video: video_1");
+  expect(next).toContain("data:image/png;base64,aW1hZ2U=");
+  expect(next).toContain("data:audio/wav;base64,YXVkaW8=");
+  expect(h.approved).toBe(1);
+  expect(h.calls.filter((call) => call === "PUT /blob")).toHaveLength(1);
 });
 
 test("no connector means no upload or video tool and no switch to API billing", async () => {

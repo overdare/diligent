@@ -406,9 +406,28 @@ async function applyCompaction(
 ): Promise<boolean> {
   const config = request.config.compaction;
   if (!config) return false;
+  // The summarizer sees only text for turn-local provider results. Keep the latest
+  // unconsumed batch together until the model has actually received its media.
+  const providerTools = request.turnScope.providerTools;
+  let history = messages;
+  let preservedMessages = options?.preservedMessages;
+  if (providerTools?.length) {
+    const last = messages.findLastIndex((message) => message.role === "assistant");
+    const assistant = messages[last];
+    if (
+      assistant?.role === "assistant" &&
+      assistant.content.some(
+        (block) => block.type === "tool_call" && providerTools.some((tool) => tool.name === block.name),
+      )
+    ) {
+      history = messages.slice(0, last);
+      preservedMessages = messages.slice(last);
+      if (options?.preservedMessages) preservedMessages.push(...options.preservedMessages);
+    }
+  }
   const result = await runCompaction({
-    messages,
-    preservedMessages: options?.preservedMessages,
+    messages: history,
+    preservedMessages,
     tools: getModelVisibleTools(request.config.model, request.config.tools, messages),
     model: request.config.model,
     systemPrompt: request.config.systemPrompt,

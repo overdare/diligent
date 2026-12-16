@@ -54,9 +54,10 @@ function endpoint(
   });
   const stream = createOpenAIStream("local-test", `${server.url}v1`);
   const message: UserMessage = { role: "user", content: "When?", timestamp: 1 };
-  const turnScope = createStreamTurnScope();
+  const warnings: string[] = [];
+  const turnScope = createStreamTurnScope({ onWarning: (warning) => warnings.push(warning) });
   let approvals = 0;
-  bindVideoInput(message, async (destination, upload) => {
+  bindVideoInput(message, () => async (destination, upload) => {
     approvals++;
     expect(destination).toBe(server.url.origin);
     await upload({
@@ -69,10 +70,15 @@ function endpoint(
       })(),
     });
   });
-  const run = async (scope = turnScope, selected = model) => {
+  const run = async (scope = turnScope, selected = model, compacted = false) => {
     const response = stream(
       selected,
-      { systemPrompt: [], tools: [], messages: [message, { role: "user", content: "Injected context", timestamp: 2 }] },
+      {
+        systemPrompt: [],
+        tools: [],
+        messages: [...(compacted ? [] : [message]), { role: "user", content: "Injected context", timestamp: 2 }],
+        compactionSummary: compacted ? { type: "compaction", encrypted_content: "checkpoint" } : undefined,
+      },
       { turnScope: scope, signal: options.cancel?.signal },
     );
     // Abort can reject the result while the HTTP request is still shutting down.
@@ -85,6 +91,7 @@ function endpoint(
   return {
     requests,
     bodies,
+    warnings,
     turnScope,
     run,
     get upload() {
@@ -165,8 +172,25 @@ test.each(["failure", "cancellation"])("cleans up the upload after response %s",
   expect(api.requests).toEqual([uploadPath, responsePath, deletePath]);
 });
 
-test("reports an unconfirmed deletion with its file ID", async () => {
+test("compaction reattaches the active reference without uploading again or replaying old text", async () => {
+  using api = endpoint();
+  await api.run();
+  await api.run(api.turnScope, model, true);
+  expect(api.requests).toEqual([uploadPath, responsePath, responsePath]);
+  expect(api.bodies[1]).toMatchObject({
+    input: [
+      { type: "compaction", encrypted_content: "checkpoint" },
+      { role: "user", content: [{ type: "input_video_reference", execution: "server", file_id: "file-clip" }] },
+      { role: "user", content: [{ text: "Injected context" }] },
+    ],
+  });
+  expect(api.approvals).toBe(1);
+  await api.turnScope.dispose();
+});
+
+test("reports an unconfirmed deletion separately from the response", async () => {
   using api = endpoint({ deleteError: true });
   await api.run();
-  await expect(api.turnScope.dispose()).rejects.toThrow(/deletion.*file-clip/);
+  await api.turnScope.dispose();
+  expect(api.warnings).toEqual([expect.stringMatching(/deletion.*file-clip/)]);
 });
