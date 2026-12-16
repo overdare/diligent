@@ -115,8 +115,8 @@ export function deleteMemory(memoryPath: string, id: string): Promise<boolean> {
   const trimmed = id.trim();
   if (!isMemoryId(trimmed)) return Promise.resolve(false);
   return withMemoryLock(memoryPath, async () => {
-    const removedFile = await removeMemoryFile(memoryPath, trimmed);
     const index = await readMemoryIndex(memoryPath);
+    const removedFile = await removeMemoryFile(memoryPath, trimmed);
     const nextIndex = removeIndexLines(index, trimmed);
     if (nextIndex !== index) await writeMemoryIndex(memoryPath, nextIndex);
     return removedFile || nextIndex !== index;

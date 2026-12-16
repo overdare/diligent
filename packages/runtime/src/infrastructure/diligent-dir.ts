@@ -69,7 +69,13 @@ async function ensureDir(path: string): Promise<void> {
   await mkdir(path, { recursive: true });
 }
 
-async function ensureGitignore(path: string): Promise<void> {
+function warnIfAccessBlocked(error: unknown, event: string, message: string): void {
+  const { code } = error as NodeJS.ErrnoException;
+  if (code !== "EACCES" && code !== "EPERM" && code !== "EBUSY" && code !== "EROFS") throw error;
+  logger.warn(event, { message, error });
+}
+
+async function ensureGitignore(path: string, keepLegacyRules: boolean): Promise<void> {
   let content: string;
   try {
     content = await readFile(path, "utf8");
@@ -78,7 +84,8 @@ async function ensureGitignore(path: string): Promise<void> {
     if (!code) throw error;
     if (code === "ENOENT") {
       // Never replace another process's file if it appeared after the read.
-      await writeFile(path, GITIGNORE_CONTENT, { flag: "wx" }).catch((cause: NodeJS.ErrnoException) => {
+      const rules = keepLegacyRules ? `${GITIGNORE_CONTENT}knowledge/\n` : GITIGNORE_CONTENT;
+      await writeFile(path, rules, { flag: "wx" }).catch((cause: NodeJS.ErrnoException) => {
         if (cause.code !== "EEXIST") throw cause;
       });
     } else {
@@ -89,11 +96,22 @@ async function ensureGitignore(path: string): Promise<void> {
     }
     return;
   }
+  // Do not unignore a legacy store that could not be moved.
+  if (keepLegacyRules) return;
   const migrated = content
     .split("\n")
     .map((line) => LEGACY_GITIGNORE_LINES.get(line) ?? line)
     .join("\n");
-  if (migrated !== content) await writeFile(path, migrated);
+  if (migrated === content) return;
+  try {
+    await writeFile(path, migrated);
+  } catch (error) {
+    warnIfAccessBlocked(
+      error,
+      "gitignore_migration_deferred",
+      "Could not update .gitignore. Check memory/ before committing.",
+    );
+  }
 }
 
 export async function ensureDiligentDir(
@@ -102,11 +120,23 @@ export async function ensureDiligentDir(
 ): Promise<DiligentPaths> {
   const paths = resolvePaths(projectRoot, env);
   await ensureDir(paths.sessions);
-  await ensureDir(paths.memory);
-  await ensureDir(paths.skills);
-  await ensureDir(paths.images);
-  await migrateLegacyMemoryStore(paths.root, paths.memory);
-  await ensureGitignore(join(paths.root, ".gitignore"));
+  for (const dir of [paths.skills, paths.images]) {
+    try {
+      await ensureDir(dir);
+    } catch (error) {
+      warnIfAccessBlocked(error, "optional_directory_unavailable", `Could not prepare optional directory: ${dir}`);
+    }
+  }
+
+  let keepLegacyRules = false;
+  try {
+    await ensureDir(paths.memory);
+    await migrateLegacyMemoryStore(paths.root, paths.memory);
+  } catch (error) {
+    warnIfAccessBlocked(error, "memory_setup_deferred", "Could not prepare project memory. Deferring migration.");
+    keepLegacyRules = true;
+  }
+  await ensureGitignore(join(paths.root, ".gitignore"), keepLegacyRules);
 
   return paths;
 }

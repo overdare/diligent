@@ -1,6 +1,6 @@
 // @summary Tests for shared memory mutations used by agent tools and client RPC
 import { afterEach, describe, expect, it } from "bun:test";
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ToolContext } from "@diligent/core/tool-contract";
@@ -126,6 +126,15 @@ describe("memory repository", () => {
       await expect(upsertMemory(tmpDir, { id, type: "project", content: "x" })).rejects.toThrow("Invalid memory id");
     }
     expect(await readdir(tmpDir)).toEqual([]);
+  });
+
+  it("keeps the memory file when deletion cannot read the index", async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), "memory-repo-"));
+    await mkdir(join(tmpDir, "MEMORY.md"));
+    await writeFile(join(tmpDir, "kept.md"), "Original body");
+
+    await expect(deleteMemory(tmpDir, "kept")).rejects.toThrow();
+    expect(await readFile(join(tmpDir, "kept.md"), "utf8")).toBe("Original body");
   });
 
   it("deletes the memory file and its index line", async () => {

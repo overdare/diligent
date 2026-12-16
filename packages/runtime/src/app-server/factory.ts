@@ -432,7 +432,10 @@ export function createAppServerConfig(opts: CreateAppServerConfigOptions): Dilig
   // Lazily resolve paths from the startup cwd — idempotent, cached after first call
   let pathsPromise: ReturnType<typeof ensureDiligentDir> | undefined;
   const getPaths = () => {
-    pathsPromise ??= ensureDiligentDir(cwd);
+    pathsPromise ??= ensureDiligentDir(cwd).catch((error) => {
+      pathsPromise = undefined;
+      throw error;
+    });
     return pathsPromise;
   };
   const resolveSkillConfig = async (requestCwd: string) => {

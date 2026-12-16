@@ -96,6 +96,26 @@ describe("ensureDiligentDir", () => {
     },
   );
 
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "uses existing sessions when optional directories cannot be created",
+    async () => {
+      const paths = resolvePaths(TEST_ROOT);
+      await mkdir(paths.sessions, { recursive: true });
+      await Bun.write(join(paths.root, ".gitignore"), "sessions/\n");
+      await chmod(paths.root, 0o555);
+      try {
+        const ready = await ensureDiligentDir(TEST_ROOT);
+        await Bun.write(join(ready.sessions, "session.jsonl"), "session\n");
+        expect(await Bun.file(join(paths.sessions, "session.jsonl")).text()).toBe("session\n");
+      } finally {
+        await chmod(paths.root, 0o755);
+      }
+
+      await ensureDiligentDir(TEST_ROOT);
+      for (const dir of [paths.skills, paths.images, paths.memory]) expect((await stat(dir)).isDirectory()).toBe(true);
+    },
+  );
+
   it("still rejects a file in place of required session storage", async () => {
     const { root, sessions } = resolvePaths(TEST_ROOT);
     await mkdir(root, { recursive: true });
@@ -186,6 +206,36 @@ describe("ensureDiligentDir legacy knowledge migration", () => {
     expect(await Bun.file(join(paths.memory, ".memory.jsonl.migrated")).text()).toBe(legacyStore);
     expect(await stat(join(root, "knowledge")).catch(() => null)).toBeNull();
   });
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "preserves the legacy store while moving or reading it is denied",
+    async () => {
+      const { root, memory } = resolvePaths(TEST_ROOT);
+      const dir = join(root, "knowledge");
+      const source = join(dir, "knowledge.jsonl");
+      await mkdir(dir, { recursive: true });
+      await Bun.write(source, legacyStore);
+      const ignore = join(root, ".gitignore");
+      await Bun.write(ignore, "knowledge/\ncustom/\n");
+      await chmod(dir, 0o555);
+      try {
+        await ensureDiligentDir(TEST_ROOT);
+        expect(await Bun.file(source).text()).toBe(legacyStore);
+        expect(await Bun.file(ignore).text()).toContain("knowledge/\n");
+      } finally {
+        await chmod(dir, 0o755);
+      }
+
+      await chmod(source, 0o200);
+      await ensureDiligentDir(TEST_ROOT);
+      expect(await Bun.file(join(memory, ".memory.jsonl.migrated")).exists()).toBe(false);
+      await chmod(join(memory, "memory.jsonl"), 0o600);
+      await ensureDiligentDir(TEST_ROOT);
+      expect(await Bun.file(join(memory, ".memory.jsonl.migrated")).text()).toBe(legacyStore);
+      expect(await Bun.file(join(memory, "MEMORY.md")).text()).toContain("(preference.language.md)");
+      expect(await Bun.file(ignore).text()).toBe("memory/\ncustom/\n");
+    },
+  );
 
   it("defers conversion without writing entries until the existing index can be read", async () => {
     const { memory } = resolvePaths(TEST_ROOT);

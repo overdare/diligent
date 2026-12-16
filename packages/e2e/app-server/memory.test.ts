@@ -1,7 +1,7 @@
 // @summary App-server e2e tests for memory CRUD and filesystem persistence
 
 import { afterEach, describe, expect, test } from "bun:test";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ensureDiligentDir } from "@diligent/runtime";
@@ -19,6 +19,31 @@ afterEach(async () => {
 });
 
 describe("memory", () => {
+  test.skipIf(process.platform !== "win32" && process.getuid?.() === 0)(
+    "starts a thread with read-only legacy ignore rules and migrates them when writable",
+    async () => {
+      tmpDir = await mkdtemp(join(tmpdir(), "diligent-e2e-ignore-"));
+      const paths = await ensureDiligentDir(tmpDir);
+      const path = join(paths.root, ".gitignore");
+      const original = "custom/\nknowledge/\n";
+      await writeFile(path, original);
+      const server = createTestServer({ cwd: tmpDir });
+      client = createProtocolClient(server);
+      await chmod(path, 0o444);
+      try {
+        const threadId = await client.initAndStartThread(tmpDir);
+        expect(await client.request("thread/read", { threadId })).toMatchObject({ cwd: tmpDir });
+        expect(await readFile(path, "utf8")).toBe(original);
+      } finally {
+        await chmod(path, 0o644);
+        await server.shutdown();
+      }
+
+      await ensureDiligentDir(tmpDir);
+      expect(await readFile(path, "utf8")).toBe("custom/\nmemory/\n");
+    },
+  );
+
   test("memory entries can be added, updated, listed, deleted, and persisted through JSON-RPC", async () => {
     tmpDir = await mkdtemp(join(tmpdir(), "diligent-e2e-memory-"));
     const server = createTestServer({ cwd: tmpDir });

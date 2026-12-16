@@ -777,7 +777,9 @@ export class DiligentAppServer {
         wake: (delay) => this.scheduleGoal(runtime, delay),
       });
       return runtime.goal;
-    })();
+    })().finally(() => {
+      runtime.goalLoading = undefined;
+    });
     return runtime.goalLoading;
   }
 
