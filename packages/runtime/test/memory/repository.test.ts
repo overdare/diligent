@@ -1,6 +1,6 @@
 // @summary Tests for shared memory mutations used by agent tools and client RPC
 import { afterEach, describe, expect, it } from "bun:test";
-import { mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ToolContext } from "@diligent/core/tool-contract";
@@ -32,6 +32,13 @@ describe("memory repository", () => {
 
     expect(await readMemory(tmpDir)).toHaveLength(10);
     expect(indexLines(await readFile(join(tmpDir, "MEMORY.md"), "utf8"))).toHaveLength(10);
+  });
+
+  it("does not steal another writer's lock or change its files", async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), "memory-repo-"));
+    await mkdir(join(tmpDir, ".write-lock"));
+    await expect(upsertMemory(tmpDir, { id: "rule", type: "feedback", content: "Ask" })).rejects.toThrow("writer lock");
+    expect(await readdir(tmpDir)).toEqual([".write-lock"]);
   });
 
   it("creates a memory file and an index line from the name and description", async () => {

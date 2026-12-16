@@ -704,8 +704,8 @@ describe("createAppServerConfig", () => {
     await agent.prompt({ role: "user", content: "second", timestamp: Date.now() });
 
     expect(seenByModel).toHaveLength(2);
-    expect(seenByModel[0]).not.toContain("record it with update_memory");
-    expect(seenByModel[1]).toContain("record it with update_memory");
+    expect(seenByModel[0]).not.toContain("update_memory");
+    expect(seenByModel[1]).toMatch(/<system-reminder>.*update_memory.*<\/system-reminder>/);
   });
 
   it("refreshes provider tools through the same mode, plugin and product filters", async () => {

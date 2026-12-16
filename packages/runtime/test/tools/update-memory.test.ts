@@ -1,11 +1,11 @@
 // @summary Tests for update_memory tool upsert and delete operations
 import { afterEach, describe, expect, it } from "bun:test";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ToolContext } from "@diligent/core/tool-contract";
 import { readMemory } from "@diligent/runtime/memory";
-import { createUpdateMemoryTool } from "@diligent/runtime/tools";
+import { createSearchMemoryTool, createUpdateMemoryTool } from "@diligent/runtime/tools";
 
 function makeCtx(overrides: Partial<ToolContext> = {}): ToolContext {
   return {
@@ -67,6 +67,52 @@ describe("update_memory tool", () => {
     expect(updateResult.output).toContain("Memory updated");
     expect(updateResult.render?.outputSummary).toBe("1 memory entry updated");
     expect(await readMemory(tmpDir)).toMatchObject([{ id: "current-plan", content: "Add floating damage numbers" }]);
+  });
+
+  it("repairs only the reviewed index link and refuses stale edits or resurrection", async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), "memory-"));
+    const tool = createUpdateMemoryTool(tmpDir);
+    const search = createSearchMemoryTool(tmpDir);
+    const note = { action: "upsert", id: "scope", type: "feedback", content: "Ask first" } as const;
+    await tool.execute(note, makeCtx());
+    const indexPath = join(tmpDir, "MEMORY.md");
+    const bodyPath = join(tmpDir, "scope.md");
+    const manual = "# Custom\n\nSee [scope](scope.md) for context.\n";
+    await writeFile(indexPath, manual);
+    const review = async () => {
+      const result = await search.execute({ review: true, id: note.id }, makeCtx());
+      return result.metadata?.revision as string;
+    };
+    const before = await readFile(bodyPath, "utf8");
+    const repair = { action: "repair_index", id: note.id, revision: await review() } as const;
+    await tool.execute(tool.parameters.parse(repair), makeCtx());
+    expect(await readFile(indexPath, "utf8")).toBe(`${manual}- [scope](scope.md) — Ask first\n`);
+    expect(await readFile(bodyPath, "utf8")).toBe(before);
+    await expect(tool.execute(repair, makeCtx())).rejects.toThrow("changed");
+    const revision = await review();
+    await writeFile(bodyPath, before.replace("Ask first", "Check with me"));
+    await expect(tool.execute({ action: "delete", id: note.id, revision }, makeCtx())).rejects.toThrow("changed");
+    const fresh = await review();
+    await tool.execute({ action: "delete", id: note.id, revision: fresh }, makeCtx());
+    await expect(tool.execute({ ...note, revision: fresh }, makeCtx())).rejects.toThrow("changed");
+    expect(await readMemory(tmpDir)).toEqual([]);
+    expect(await readFile(indexPath, "utf8")).toBe(manual);
+  });
+
+  it("preserves manual notes when repairing duplicate or dangling index links", async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), "memory-"));
+    const tool = createUpdateMemoryTool(tmpDir);
+    const search = createSearchMemoryTool(tmpDir);
+    await tool.execute({ action: "upsert", id: "keep", type: "project", content: "Keep" }, makeCtx());
+    const indexPath = join(tmpDir, "MEMORY.md");
+    const first = "- [Chosen title](keep.md) — authored summary\n";
+    await writeFile(indexPath, `${first}- [Copy](./keep.md)\n- [Old](gone.md)\n# Private notes\n`);
+    for (const id of ["keep", "gone"]) {
+      const result = await search.execute({ review: true, id }, makeCtx());
+      await tool.execute({ action: "repair_index", id, revision: result.metadata?.revision as string }, makeCtx());
+    }
+    expect(await readFile(indexPath, "utf8")).toBe(`${first}# Private notes\n`);
+    expect(tool.parameters.safeParse({ action: "repair_index", id: "keep" }).success).toBe(false);
   });
 
   it("deletes an existing memory", async () => {

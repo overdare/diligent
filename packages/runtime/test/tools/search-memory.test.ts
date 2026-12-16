@@ -1,6 +1,6 @@
 // @summary Tests for search_memory tool lookup by id and content
 import { afterEach, describe, expect, it } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ToolContext } from "@diligent/core/tool-contract";
@@ -136,6 +136,68 @@ describe("search_memory tool", () => {
     const result = await createSearchMemoryTool(tmpDir).execute({ query: "thread fork" }, makeCtx());
 
     expect(result.metadata?.ids).toEqual(["both", "one"]);
+  });
+
+  it("filters file names before opening unrelated bodies and still matches index titles", async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), "memory-search-"));
+    await upsertMemory(tmpDir, { id: "rule.api", type: "feedback", name: "Approval", content: "Ask first" });
+    // Following this loop would fail even an unrelated exact lookup.
+    if (process.platform !== "win32") await symlink("loop.md", join(tmpDir, "loop.md"));
+    const tool = createSearchMemoryTool(tmpDir);
+    for (const filter of [{ id: "rule.api" }, { id_prefix: "rule." }]) {
+      const result = await tool.execute({ ...filter, query: "approval" }, makeCtx());
+      expect(result.metadata?.ids).toEqual(["rule.api"]);
+    }
+    for (const filter of [
+      { id: "../outside" },
+      { id: "rule.api", id_prefix: "other" },
+      { id: "rule.api", query: "none" },
+    ]) {
+      expect((await tool.execute(filter, makeCtx())).metadata?.ids).toEqual([]);
+    }
+  });
+
+  it("bounds broad results but can still recall omitted memories by ID", async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), "memory-search-"));
+    const ids = Array.from({ length: 205 }, (_, i) => `note-${String(i).padStart(3, "0")}`);
+    await Promise.all(
+      ids.map((id) =>
+        writeFile(
+          join(tmpDir, `${id}.md`),
+          `---\ntype: project\nmodified: "2026-01-01T00:00:00Z"\ndescription: ${"x".repeat(1000)}\n---\nshared ${id}`,
+        ),
+      ),
+    );
+    const tool = createSearchMemoryTool(tmpDir);
+    const result = await tool.execute({ query: "shared" }, makeCtx());
+    const displayed = result.metadata?.ids as string[];
+    expect(result.metadata?.matchCount).toBe(ids.length);
+    expect(displayed.length).toBeLessThan(ids.length);
+    expect(displayed).toEqual(ids.slice(0, displayed.length));
+    expect(result.output).toContain(`Showing ${displayed.length} of 205`);
+    expect(result.output).not.toContain("note-204");
+    expect(JSON.stringify(result.render)).not.toContain("note-204");
+    expect((await tool.execute({ id: "note-204" }, makeCtx())).output).toContain("shared note-204");
+  });
+
+  it("reviews index inconsistencies and duplicate bodies without changing any notes", async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), "memory-search-"));
+    await seed(tmpDir, [
+      { id: "a", content: "Ask first" },
+      { id: "b", content: "ask  first" },
+    ]);
+    const index = "# Notes\n- [First](a.md)\n- [Second](./a.md)\n- [Gone](gone.md)\n";
+    await writeFile(join(tmpDir, "MEMORY.md"), index);
+    await writeFile(join(tmpDir, "manual.md"), "Untyped notes");
+    const tool = createSearchMemoryTool(tmpDir);
+    const result = await tool.execute(tool.parameters.parse({ review: true }), makeCtx());
+    expect(result.output).toContain("a: duplicate index links");
+    expect(result.output).toContain("b: missing index link");
+    expect(result.output).toContain("same content as a");
+    expect(result.output).toContain("gone: missing file");
+    expect(result.output).toContain("manual: invalid or missing memory type");
+    expect(await readFile(join(tmpDir, "MEMORY.md"), "utf8")).toBe(index);
+    expect(await readFile(join(tmpDir, "manual.md"), "utf8")).toBe("Untyped notes");
   });
 
   it("returns no matches cleanly", async () => {

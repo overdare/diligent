@@ -1,7 +1,9 @@
 // @summary Single owner of memory mutations and lookup shared by agent tools and client RPC
+import { createHash } from "node:crypto";
 import {
   allocateMemoryId,
   formatIndexLine,
+  INDEX_LINK_PATTERN,
   isMemoryId,
   listMemoryFileIds,
   type MemoryFile,
@@ -21,6 +23,7 @@ import type { MemoryEntry, MemoryType } from "./types";
 
 export interface MemoryUpsertInput {
   id?: string;
+  revision?: string;
   type: MemoryType;
   name?: string;
   description?: string;
@@ -85,6 +88,11 @@ export function upsertMemory(memoryPath: string, input: MemoryUpsertInput): Prom
 
     const previous = existing?.entry;
     const index = await readMemoryIndex(memoryPath);
+    if (input.revision) {
+      if (!requestedId) throw new Error("A reviewed change requires an id");
+      checkRevision(id, existing, index, input.revision);
+      if (!existing) throw new Error("Cannot reconstruct a missing memory from its index.");
+    }
     const sessionId = previous?.sessionId ?? input.sessionId;
     const name = input.name?.trim() || readIndexTitles(index).get(id) || previous?.name || id;
     let description = input.description?.trim();
@@ -111,12 +119,13 @@ export function upsertMemory(memoryPath: string, input: MemoryUpsertInput): Prom
 }
 
 /** Delete a memory file and its MEMORY.md line. Returns whether anything was removed. */
-export function deleteMemory(memoryPath: string, id: string): Promise<boolean> {
+export function deleteMemory(memoryPath: string, id: string, revision?: string): Promise<boolean> {
   const trimmed = id.trim();
   if (!isMemoryId(trimmed)) return Promise.resolve(false);
   return withMemoryLock(memoryPath, async () => {
-    const removedFile = await removeMemoryFile(memoryPath, trimmed);
     const index = await readMemoryIndex(memoryPath);
+    if (revision) checkRevision(trimmed, await readMemoryFile(memoryPath, trimmed), index, revision);
+    const removedFile = await removeMemoryFile(memoryPath, trimmed);
     const nextIndex = removeIndexLines(index, trimmed);
     if (nextIndex !== index) await writeMemoryIndex(memoryPath, nextIndex);
     return removedFile || nextIndex !== index;
@@ -148,9 +157,77 @@ export function searchMemory(entries: MemoryEntry[], { id, idPrefix, query }: Me
       if (right.score.exactTokenCount !== left.score.exactTokenCount) {
         return right.score.exactTokenCount - left.score.exactTokenCount;
       }
-      return right.entry.modified.localeCompare(left.entry.modified);
+      return right.entry.modified.localeCompare(left.entry.modified) || left.entry.id.localeCompare(right.entry.id);
     })
     .map(({ entry }) => entry);
+}
+
+function reviewRevision(id: string, file: MemoryFile | undefined, index: string): string {
+  return createHash("sha256")
+    .update(id)
+    .update("\0")
+    .update(index)
+    .update("\0")
+    .update(file?.source ?? "")
+    .digest("hex");
+}
+
+function checkRevision(id: string, file: MemoryFile | undefined, index: string, revision: string): void {
+  if (reviewRevision(id, file, index) !== revision)
+    throw new Error("Memory or index changed; review again before writing.");
+  if (file && !file.entry) throw new Error("Cannot modify an invalid memory during review.");
+}
+
+/** Inspect without taking the writer lock or creating files. Only a single-ID review grants a revision. */
+export async function reviewMemory(memoryPath: string, id?: string) {
+  if (id && !isMemoryId(id)) throw new Error("Invalid memory id");
+  const index = await readMemoryIndex(memoryPath);
+  const counts = new Map<string, number>();
+  for (const line of index.split("\n")) {
+    const key = INDEX_LINK_PATTERN.exec(line)?.[2];
+    if (key && isMemoryId(key)) counts.set(key, (counts.get(key) ?? 0) + 1);
+  }
+  const keys = id ? [id] : [...new Set([...(await listMemoryFileIds(memoryPath)), ...counts.keys()])].sort();
+  const seen = new Map<string, string>();
+  const findings: string[] = [];
+  let revision: string | undefined;
+  for (const key of keys) {
+    const file = await readMemoryFile(memoryPath, key);
+    const links = counts.get(key) ?? 0;
+    if (links > 1) findings.push(`${key}: duplicate index links`);
+    if (!file) {
+      findings.push(`${key}: missing file`);
+    } else if (!file.entry) {
+      findings.push(`${key}: invalid or missing memory type`);
+    } else {
+      if (!links) findings.push(`${key}: missing index link`);
+      const fingerprint = `${file.entry.type}:${normalizeContent(file.entry.content)}`;
+      const other = seen.get(fingerprint);
+      if (other) findings.push(`${key}: same content as ${other}; compare scope before merging`);
+      else seen.set(fingerprint, key);
+    }
+    if (id && (file?.entry || (!file && links))) revision = reviewRevision(id, file, index);
+  }
+  return { findings, revision };
+}
+
+/** Reconcile only this entry's index links. Never recreate a body or replace a hand-written title. */
+export function repairMemoryIndex(memoryPath: string, id: string, revision: string): Promise<boolean> {
+  if (!isMemoryId(id)) throw new Error("Invalid memory id");
+  return withMemoryLock(memoryPath, async () => {
+    const index = await readMemoryIndex(memoryPath);
+    const file = await readMemoryFile(memoryPath, id);
+    checkRevision(id, file, index, revision);
+    let next: string;
+    if (file?.entry) {
+      next = upsertIndexLine(index, id, formatIndexLine(file.entry), true);
+    } else {
+      next = removeIndexLines(index, id);
+    }
+    if (next === index) return false;
+    await writeMemoryIndex(memoryPath, next);
+    return true;
+  });
 }
 
 // biome-ignore lint/plugin/no-tiny-function: dedupe and description reuse must compare identically normalized content

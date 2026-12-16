@@ -11,13 +11,13 @@ export function withToolInstructions(sections: SystemSection[], tools: readonly 
   const instructions: string[] = [];
   if (names.has("search_memory")) {
     instructions.push(
-      "Use search_memory to recall project context that the memory index does not show and to find an existing memory before revising it.",
+      "Use search_memory before assuming a topic is absent from a partial index. Find the current note and read it in full before revising. On request, review index issues and compare related notes for conflicting claims; report evidence before proposing repairs.",
     );
   }
   if (names.has("update_memory")) {
     instructions.push(
-      "Use update_memory to keep this project's memory current for future sessions: decisions and why they were made, remaining work, where references live, and the user's durable preferences and corrections. Revise the existing memory when one covers the same topic, and delete one that is no longer true.",
-      "Do not store the current request, transient plans, or details already recorded in code, project docs, or git history.",
+      "Use update_memory for durable preferences, corrections, undocumented decisions and brief handoffs per workstream. Revise the same ID for the same scope; a later explicit correction replaces an inference. Keep exceptions, skip unchanged notes and retire resolved handoffs.",
+      "Respect requests to remember or forget. Never persist secrets, raw conversations, one-off instructions or transient plans. Link to existing sources instead of copying them.",
     );
   }
   if (instructions.length > 0) {
