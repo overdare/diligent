@@ -37,7 +37,11 @@ describe("memory", () => {
     const note = { threadId, id: "language", type: "feedback", action: "upsert" } as const;
     await client.request("memory/update", { ...note, content: "Write in English" });
     await client.sendTurnAndWait(threadId, "first");
-    await client.request("memory/update", { ...note, content: "Write in French" });
+    await client.request("memory/update", {
+      ...note,
+      description: "Write in French",
+      content: "Use French for reviews.",
+    });
     await client.sendTurnAndWait(threadId, "second");
     await client.request("memory/update", { threadId, id: note.id, action: "delete" });
     await client.sendTurnAndWait(threadId, "third");

@@ -113,25 +113,19 @@ describe("memory repository", () => {
     expect((await readdir(tmpDir)).sort()).toEqual(["MEMORY.md", "notes.txt"]);
   });
 
-  it("respects a manual edit to a previously generated description", async () => {
-    tmpDir = await mkdtemp(join(tmpdir(), "memory-repo-"));
-    const path = join(tmpDir, "review.md");
-    await upsertMemory(tmpDir, { id: "review", type: "feedback", content: "English" });
-    const first = await readFile(path, "utf8");
-    await writeFile(path, first.replace("description: English", "description: Review language"));
-    const saved = await upsertMemory(tmpDir, { id: "review", type: "feedback", content: "French" });
-    expect(saved.entry.description).toBe("Review language");
-    expect(await readFile(join(tmpDir, "MEMORY.md"), "utf8")).toContain("Review language");
-  });
-
-  it("keeps an explicitly supplied description even when it matched the original first line", async () => {
-    tmpDir = await mkdtemp(join(tmpdir(), "memory-repo-"));
-    const note = { id: "style", type: "feedback" } as const;
-    await upsertMemory(tmpDir, { ...note, description: "Review style", content: "Review style\nShort." });
-    const result = await upsertMemory(tmpDir, { ...note, content: "Explain only the decisions." });
-    expect(result.entry.description).toBe("Review style");
-    expect(await readFile(join(tmpDir, "MEMORY.md"), "utf8")).toContain("— Review style");
-  });
+  it.each([undefined, "Review style"])(
+    "keeps the original summary on a body-only edit (initial description: %s)",
+    async (description) => {
+      tmpDir = await mkdtemp(join(tmpdir(), "memory-repo-"));
+      const note = { id: "style", type: "feedback" } as const;
+      await upsertMemory(tmpDir, { ...note, description, content: "Review style\nShort." });
+      await upsertMemory(tmpDir, { ...note, content: "Explain only the decisions." });
+      expect(await readMemory(tmpDir)).toMatchObject([
+        { description: "Review style", content: "Explain only the decisions." },
+      ]);
+      expect(await readFile(join(tmpDir, "MEMORY.md"), "utf8")).toContain("— Review style");
+    },
+  );
 
   it("does not let multiline titles introduce other index entries", async () => {
     tmpDir = await mkdtemp(join(tmpdir(), "memory-repo-"));
@@ -153,7 +147,8 @@ describe("memory repository", () => {
     const revised = await upsertMemory(tmpDir, {
       id: entry.id,
       type: "project",
-      content: "Remaining: floating damage numbers",
+      description: "Remaining: floating damage numbers",
+      content: "Connect the damage numbers to the hit event.",
     });
 
     expect(revised.status).toBe("updated");

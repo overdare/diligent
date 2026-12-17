@@ -26,8 +26,6 @@ const MAX_GENERATED_ID_LENGTH = 48;
 const MAX_DESCRIPTION_LENGTH = 150;
 
 export interface MemoryFile {
-  /** Unmarked descriptions, including those written by other tools, are user-owned. */
-  autoDescription?: boolean;
   /** Parsed entry; absent when the file has no valid frontmatter type. */
   entry?: MemoryEntry;
   /** Raw frontmatter, kept so fields written by other tools survive a rewrite. */
@@ -140,15 +138,12 @@ export async function writeMemoryFile(
   memoryPath: string,
   entry: MemoryEntry,
   previous: Record<string, unknown>,
-  autoDescription = false,
 ): Promise<void> {
   const rest = { ...previous };
   delete rest.name;
   delete rest.description;
   delete rest.metadata;
-  const metadata = isRecord(previous.metadata) ? { ...previous.metadata } : {};
-  if (autoDescription) metadata.autoDescription = true;
-  else delete metadata.autoDescription;
+  const metadata = isRecord(previous.metadata) ? previous.metadata : {};
   const frontmatter = {
     name: entry.id,
     description: entry.description,
@@ -250,7 +245,6 @@ function parseMemoryFile(id: string, text: string, path: string, mtime: Date): M
   const sessionId = asString(metadata.originSessionId);
   return {
     frontmatter,
-    autoDescription: metadata.autoDescription === true,
     entry: {
       id,
       name: asString(frontmatter.name) ?? id,

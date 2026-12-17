@@ -344,13 +344,16 @@ and public reviews. To change only the default, keep the public exception in the
   "action": "upsert",
   "id": "review-style",
   "type": "feedback",
+  "description": "Review language defaults and exceptions",
   "content": "Default: French.\nPublic reviews: English."
 }
 ```
 
-Use the same ID for a correction. `upsert` replaces the whole body, not individual words. Only descriptions
-marked as automatically generated follow the first meaningful line. For older or custom descriptions,
-supply `description` when the summary changes. Unrecognized files and symbolic links are not memory entries
+Use the same ID for a correction. `upsert` replaces the whole body, not individual words. Give new notes
+a one-line `description` for the index. Omit it on edits to keep the existing description. If neither is
+available, the first meaningful line of the body supplies the summary.
+
+Unrecognized files and symbolic links are not memory entries
 and cannot be overwritten or deleted with the memory tool. Use `delete` only to forget the whole note.
 A one-time exception should not change the standing rule. Check the tool result to confirm a save.
 

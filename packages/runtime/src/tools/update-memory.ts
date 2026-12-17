@@ -31,7 +31,7 @@ const updateMemorySchema = z
     description: z
       .string()
       .optional()
-      .describe("One-line summary for the MEMORY.md index that tells a future session when to read this memory."),
+      .describe("Write a one-line MEMORY.md summary for a new note. On edits, omit it to keep the existing summary."),
     content: z
       .string()
       .optional()
@@ -66,7 +66,7 @@ export function createUpdateMemoryTool(memoryPath: string, sessionId?: string): 
     description:
       "Create, update, or delete a project memory: one Markdown file in this project's memory directory plus its line in MEMORY.md, which later sessions in this project load at start. " +
       "Record durable preferences, corrections and non-obvious constraints that change future work. If a project document already covers the topic, link it only when needed to resume; do not duplicate its rules. " +
-      "Keep one topic per note. Read the full note before revising it. Upsert the same id with the complete revised content, preserving exceptions and unrelated constraints. Supply description if the custom summary needs changing. Skip unchanged notes. " +
+      "Keep one topic per note. Read the full note before revising it. Upsert the same id with the complete revised content, preserving exceptions and unrelated constraints. Include description if the summary needs to change. Skip unchanged notes. " +
       "Do not store the current request, step-by-step plans for this turn, or anything readable from the code, project docs, or git history. " +
       "Use action='delete' with id to remove a memory that is no longer true.",
     parameters: updateMemorySchema,

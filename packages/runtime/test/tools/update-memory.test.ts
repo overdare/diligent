@@ -84,7 +84,13 @@ describe("update_memory tool", () => {
 
     const tool = createUpdateMemoryTool(tmpDir, "later");
     const result = await tool.execute(
-      { action: "upsert", id: "review", type: "feedback", content: "Default: French.\nPublic reviews: English." },
+      {
+        action: "upsert",
+        id: "review",
+        type: "feedback",
+        description: "Default: French.",
+        content: "Default: French.\nPublic reviews: English.",
+      },
       makeCtx(),
     );
     expect(result.metadata).toMatchObject({ action: "upsert", memoryId: "review", updated: true });

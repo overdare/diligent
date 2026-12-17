@@ -73,29 +73,23 @@ export function upsertMemory(memoryPath: string, input: MemoryUpsertInput): Prom
         id = duplicate.id;
         existing = await readMemoryFile(memoryPath, id);
         status = "duplicate";
-      } else {
-        const taken = new Set((await listMemoryFileIds(memoryPath)).map((fileId) => fileId.toLowerCase()));
-        id = allocateMemoryId(
-          input.name?.trim() || input.description?.trim() || summarizeMemoryContent(content),
-          taken,
-        );
-        status = "created";
       }
     }
 
     const previous = existing?.entry;
     if (existing && !previous) throw new Error(`Cannot overwrite ${id}.md: not a valid memory file.`);
+    const description = input.description?.trim() || previous?.description || summarizeMemoryContent(content);
+    if (!id) {
+      const taken = new Set((await listMemoryFileIds(memoryPath)).map((fileId) => fileId.toLowerCase()));
+      id = allocateMemoryId(input.name?.trim() || description, taken);
+      status = "created";
+    }
     const index = await readMemoryIndex(memoryPath);
     const sessionId = previous?.sessionId ?? input.sessionId;
     const name = (input.name?.trim() || readIndexTitles(index).get(id) || previous?.name || id).replace(
       /[\r\n]+/g,
       " ",
     );
-    // An editor can replace the summary without knowing about our frontmatter marker.
-    const generated =
-      existing?.autoDescription && previous && previous.description === summarizeMemoryContent(previous.content);
-    const supplied = input.description?.trim() || (generated ? undefined : previous?.description);
-    const description = supplied || summarizeMemoryContent(content);
     const entry: MemoryEntry = {
       id,
       name,
@@ -105,7 +99,7 @@ export function upsertMemory(memoryPath: string, input: MemoryUpsertInput): Prom
       modified: new Date().toISOString(),
       ...(sessionId ? { sessionId } : {}),
     };
-    await writeMemoryFile(memoryPath, entry, existing?.frontmatter ?? {}, !supplied);
+    await writeMemoryFile(memoryPath, entry, existing?.frontmatter ?? {});
     const next = upsertIndexLine(index, id, formatIndexLine(entry));
     if (next !== index) await writeMemoryIndex(memoryPath, next);
     return { entry, status };
