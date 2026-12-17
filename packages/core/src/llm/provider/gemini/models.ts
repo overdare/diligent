@@ -38,28 +38,11 @@ export const GEMINI_MODELS = defineProviderModels("gemini", [
     supportsThinking: true,
     supportedEfforts: ["low", "medium", "high"],
     supportsVision: true,
+    aliases: ["gemini-4-argon"],
     provenance: {
-      source: "Gemini 4 Carbon model documentation and Standard paid pricing",
-      sourceUrl: "https://ai.google.dev/gemini-api/docs/models/gemini-4-carbon",
-      updatedAt: "2026-11-18",
-    },
-  },
-  {
-    modelId: "gemini-4-argon",
-    display: "Gemini 4 Argon",
-    contextWindow: 1_048_576,
-    maxOutputTokens: 65_536,
-    // Standard paid rates from December 1, 2026; historical estimates use current rates.
-    inputCostPer1M: 4,
-    outputCostPer1M: 20,
-    cacheReadCostPer1M: 0.2,
-    supportsThinking: true,
-    supportedEfforts: ["low", "medium", "high"],
-    supportsVision: true,
-    provenance: {
-      source: "Gemini 4 Argon model documentation and Standard paid pricing",
-      sourceUrl: "https://ai.google.dev/gemini-api/docs/models/gemini-4-argon",
-      updatedAt: "2026-11-18",
+      source: "Gemini 4 Carbon Standard pricing and routed Argon deprecation",
+      sourceUrl: "https://aistudio.google.com/docs/models/gemini-4-argon",
+      updatedAt: "2026-12-15",
     },
   },
   {
@@ -93,7 +76,7 @@ export const GEMINI_MODELS = defineProviderModels("gemini", [
     supportedEfforts: ["low", "medium", "high"],
     supportsVision: true,
     // Google keeps this deprecated endpoint available but serves Gemini 3.8 Flash for it.
-    aliases: ["gemini-3.7-flash"],
+    aliases: ["gemini-3.7-flash", "gemini-2.5-pro"],
     provenance: {
       source: "Gemini 3.8 Flash model documentation and routed Gemini 3.7 deprecation",
       sourceUrl: "https://ai.google.dev/gemini-api/docs/deprecations#gemini-3-models",
@@ -131,7 +114,7 @@ export const GEMINI_MODELS = defineProviderModels("gemini", [
     supportsThinking: true,
     supportedEfforts: ["low", "medium", "high"],
     supportsVision: true,
-    aliases: ["gemini-flash-lite"],
+    aliases: ["gemini-flash-lite", "gemini-2.5-flash"],
     provenance: {
       source: "Gemini Developer API Standard paid pricing",
       sourceUrl: "https://ai.google.dev/gemini-api/docs/pricing#gemini-3.5-flash-lite",

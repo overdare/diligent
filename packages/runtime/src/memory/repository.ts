@@ -1,21 +1,21 @@
 // @summary Single owner of memory mutations and lookup shared by agent tools and client RPC
 import {
   allocateMemoryId,
+  commitMemoryChange,
   formatIndexLine,
   isMemoryId,
   listMemoryFileIds,
   type MemoryFile,
+  readIndexSnapshot,
   readIndexTitles,
   readMemory,
   readMemoryFile,
-  readMemoryIndex,
   removeIndexLines,
   removeMemoryFile,
   summarizeMemoryContent,
   upsertIndexLine,
   withMemoryLock,
   writeMemoryFile,
-  writeMemoryIndex,
 } from "./store";
 import type { MemoryEntry, MemoryType } from "./types";
 
@@ -84,9 +84,9 @@ export function upsertMemory(memoryPath: string, input: MemoryUpsertInput): Prom
       id = allocateMemoryId(input.name?.trim() || description, taken);
       status = "created";
     }
-    const index = await readMemoryIndex(memoryPath);
+    const index = await readIndexSnapshot(memoryPath);
     const sessionId = previous?.sessionId ?? input.sessionId;
-    const name = (input.name?.trim() || readIndexTitles(index).get(id) || previous?.name || id).replace(
+    const name = (input.name?.trim() || readIndexTitles(index ?? "").get(id) || previous?.name || id).replace(
       /[\r\n]+/g,
       " ",
     );
@@ -99,9 +99,10 @@ export function upsertMemory(memoryPath: string, input: MemoryUpsertInput): Prom
       modified: new Date().toISOString(),
       ...(sessionId ? { sessionId } : {}),
     };
-    await writeMemoryFile(memoryPath, entry, existing?.frontmatter ?? {});
-    const next = upsertIndexLine(index, id, formatIndexLine(entry));
-    if (next !== index) await writeMemoryIndex(memoryPath, next);
+    const nextIndex = upsertIndexLine(index ?? "", id, formatIndexLine(entry));
+    await commitMemoryChange(memoryPath, index, nextIndex, () =>
+      writeMemoryFile(memoryPath, entry, existing?.frontmatter ?? {}),
+    );
     return { entry, status };
   });
 }
@@ -113,11 +114,12 @@ export function deleteMemory(memoryPath: string, id: string): Promise<boolean> {
   return withMemoryLock(memoryPath, async () => {
     const existing = await readMemoryFile(memoryPath, trimmed);
     if (existing && !existing.entry) throw new Error(`Cannot delete ${trimmed}.md: not a valid memory file.`);
-    const index = await readMemoryIndex(memoryPath);
-    const removedFile = existing ? await removeMemoryFile(memoryPath, trimmed) : false;
-    const nextIndex = removeIndexLines(index, trimmed);
-    if (nextIndex !== index) await writeMemoryIndex(memoryPath, nextIndex);
-    return removedFile || nextIndex !== index;
+    const index = await readIndexSnapshot(memoryPath);
+    const nextIndex = removeIndexLines(index ?? "", trimmed);
+    const removedFile = await commitMemoryChange(memoryPath, index, nextIndex, () =>
+      removeMemoryFile(memoryPath, trimmed),
+    );
+    return removedFile || nextIndex !== (index ?? "");
   });
 }
 

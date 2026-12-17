@@ -128,6 +128,30 @@ describe("createAppServerConfig", () => {
     expect(observed[0]).not.toContain("update_memory");
   });
 
+  it("retries project storage on the next agent creation after a failed load", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "agent-path-recovery-"));
+    tempHomes.push(cwd);
+    const sessions = join(cwd, ".diligent", "sessions");
+    await mkdir(join(cwd, ".diligent"));
+    await writeFile(sessions, "blocked");
+    const runtimeConfig = makeRuntimeConfig();
+    const config = createAppServerConfig({ cwd, runtimeConfig });
+    const create = () =>
+      config.createAgent({
+        cwd,
+        mode: "default",
+        effort: "medium",
+        model: runtimeConfig.model,
+        approve: async () => ({ decision: "once" }),
+        ask: async () => null,
+      });
+    await expect(create()).rejects.toThrow("Expected directory");
+
+    await rm(sessions);
+    const agent = await create();
+    expect(agent.systemPrompt).toContainEqual({ label: "base", content: "test" });
+  });
+
   it("produces a valid config from a minimal RuntimeConfig", () => {
     const runtimeConfig = makeRuntimeConfig();
     const config = createAppServerConfig({ cwd: "/tmp/test", runtimeConfig });

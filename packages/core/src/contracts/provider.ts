@@ -18,6 +18,7 @@ export type {
   NativeCompactionSuccess,
   NativeCompactionUnsupported,
 } from "../llm/provider/native-compaction";
+export { bindVideoInput, supportsHostedVideo } from "../llm/provider/openai/video";
 export type { ExternalProviderAuth, ProviderManagerConfig } from "../llm/provider-manager";
 export {
   createStreamForProvider,

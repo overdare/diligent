@@ -4,7 +4,7 @@ import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type LogRecord, resetDefaultLogSinkForTests, setDefaultLogSink } from "@diligent/logging";
-import { buildMemorySection, loadMemorySection } from "@diligent/runtime/memory";
+import { buildMemorySection, loadMemorySection, readMemoryIndex } from "@diligent/runtime/memory";
 
 const INDEX =
   "# Memory Index\n\n- [Combat](combat.md) — server-authoritative hitscan\n- [Publish](publish.md) — last publish state\n";
@@ -96,7 +96,8 @@ describe("memory injector", () => {
       expect(await loadMemorySection(tmpDir, { enabled: false })).toBe("");
       expect(logs).toHaveLength(0);
       expect(await loadMemorySection(tmpDir, undefined)).toBe("");
-      expect(logs).toContainEqual(expect.objectContaining({ level: "warn", event: "memory_index_unavailable" }));
+      expect(await loadMemorySection(tmpDir, undefined)).toBe("");
+      expect(logs.filter((log) => log.level === "warn" && log.event === "memory_index_read_failed")).toHaveLength(1);
     } finally {
       resetDefaultLogSinkForTests();
     }
@@ -107,6 +108,19 @@ describe("memory injector", () => {
     await writeFile(join(tmpDir, "private.txt"), "Private text");
     await symlink("private.txt", join(tmpDir, "MEMORY.md"));
     expect(await loadMemorySection(tmpDir, undefined)).toBe("");
+  });
+
+  it("skips an unreadable index only for injection and reloads it after recovery", async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), "memory-inject-"));
+    const path = join(tmpDir, "MEMORY.md");
+    await mkdir(path);
+
+    await expect(readMemoryIndex(tmpDir)).rejects.toThrow();
+    expect(await loadMemorySection(tmpDir, undefined)).toBe("");
+
+    await rm(path, { recursive: true });
+    await writeFile(path, INDEX);
+    expect(await loadMemorySection(tmpDir, undefined)).toContain("[Combat](combat.md)");
   });
 
   it("loads MEMORY.md from the memory directory unless memory is disabled", async () => {

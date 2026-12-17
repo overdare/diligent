@@ -1,6 +1,6 @@
 // @summary Tests for shared memory mutations used by agent tools and client RPC
 import { afterEach, describe, expect, it } from "bun:test";
-import { lstat, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { lstat, mkdir, mkdtemp, readdir, readFile, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ToolContext } from "@diligent/core/tool-contract";
@@ -193,6 +193,30 @@ describe("memory repository", () => {
       await expect(upsertMemory(tmpDir, { id, type: "project", content: "x" })).rejects.toThrow("Invalid memory id");
     }
     expect(await readdir(tmpDir)).toEqual([]);
+  });
+
+  it("restores the original index when a note cannot be installed", async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), "memory-repo-"));
+    await mkdir(join(tmpDir, "blocked.md"));
+    const input = { id: "blocked", type: "project" as const, content: "Not saved" };
+    await expect(upsertMemory(tmpDir, input)).rejects.toThrow();
+    expect(await readdir(tmpDir)).toEqual(["blocked.md"]);
+
+    const original = "# Custom index\n\n- [Keep](keep.md) — unrelated\n";
+    const index = join(tmpDir, "MEMORY.md");
+    await writeFile(index, original);
+    await expect(upsertMemory(tmpDir, input)).rejects.toThrow();
+    expect(await readFile(index, "utf8")).toBe(original);
+  });
+
+  it("keeps the memory file when deletion cannot read the index", async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), "memory-repo-"));
+    await mkdir(join(tmpDir, "MEMORY.md"));
+    const original = "---\nmetadata:\n  type: project\n---\n\nOriginal body\n";
+    await writeFile(join(tmpDir, "kept.md"), original);
+
+    await expect(deleteMemory(tmpDir, "kept")).rejects.toThrow();
+    expect(await readFile(join(tmpDir, "kept.md"), "utf8")).toBe(original);
   });
 
   it("deletes the memory file and its index line", async () => {

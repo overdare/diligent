@@ -437,7 +437,10 @@ export function createAppServerConfig(opts: CreateAppServerConfigOptions): Dilig
   let pathsPromise: ReturnType<typeof ensureDiligentDir> | undefined;
   const getPaths = (requestCwd = cwd) => {
     if (requestCwd !== cwd) return ensureDiligentDir(requestCwd);
-    pathsPromise ??= ensureDiligentDir(cwd);
+    pathsPromise ??= ensureDiligentDir(cwd).catch((error) => {
+      pathsPromise = undefined;
+      throw error;
+    });
     return pathsPromise;
   };
   const resolveProjectConfig = async (requestCwd: string) => {

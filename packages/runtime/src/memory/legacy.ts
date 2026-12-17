@@ -3,15 +3,18 @@ import { mkdir, rename, rmdir } from "node:fs/promises";
 import { join } from "node:path";
 import {
   allocateMemoryId,
+  commitMemoryChange,
   formatIndexLine,
   isMemoryId,
   listMemoryFileIds,
+  readIndexTitles,
+  readMemoryFile,
+  readStartupMemoryIndex,
+  removeMemoryFile,
   summarizeMemoryContent,
-  tryReadMemoryIndex,
   upsertIndexLine,
   withMemoryLock,
   writeMemoryFile,
-  writeMemoryIndex,
 } from "./store";
 import type { MemoryEntry, MemoryType } from "./types";
 
@@ -32,9 +35,12 @@ const LEGACY_TYPES: Record<string, MemoryType> = {
 
 interface LegacyRecord {
   id: string;
+  keepsId: boolean;
   type: MemoryType;
   content: string;
   modified: string;
+  /** Undated records get the conversion time, which differs on every attempt. */
+  dated: boolean;
   sessionId?: string;
 }
 
@@ -71,32 +77,71 @@ async function convertJsonlStore(memoryPath: string): Promise<void> {
   await withMemoryLock(memoryPath, async () => {
     const jsonlFile = Bun.file(jsonlPath);
     if (!(await jsonlFile.exists())) return;
-    let index = await tryReadMemoryIndex(memoryPath);
-    if (index === undefined) return;
+    const previous = await readStartupMemoryIndex(memoryPath);
+    if (previous === undefined) return;
+    let index = previous ?? "";
+    const linked = readIndexTitles(index);
     const records = parseLegacyRecords(await jsonlFile.text());
-    const existingIds = new Set((await listMemoryFileIds(memoryPath)).map((id) => id.toLowerCase()));
-    const taken = new Set(existingIds);
+    const existing = new Map((await listMemoryFileIds(memoryPath)).map((id) => [id.toLowerCase(), id]));
+    const taken = new Set<string>();
     for (const record of records) {
-      const keepsId = isMemoryId(record.id) && !UUID_PATTERN.test(record.id);
-      // A kept id that already exists was converted by an interrupted earlier run or written since.
-      if (keepsId && existingIds.has(record.id.toLowerCase())) continue;
-      const id = keepsId ? record.id : allocateMemoryId(summarizeMemoryContent(record.content), taken);
+      if (record.keepsId) taken.add(record.id.toLowerCase());
+    }
+    const pending: MemoryEntry[] = [];
+    for (const record of records) {
+      const description = summarizeMemoryContent(record.content);
+      let id = record.keepsId ? record.id : allocateMemoryId(description, taken);
+      // Older conversions could leave unindexed notes. Reuse only an exact match, never overwrite a collision.
+      let found = existing.get(id.toLowerCase());
+      while (found) {
+        const note = (await readMemoryFile(memoryPath, found))?.entry;
+        if (note && matchesRecord(note, record)) {
+          if (!linked.has(found)) index = upsertIndexLine(index, found, formatIndexLine(note));
+          break;
+        }
+        if (record.keepsId) break;
+        taken.add(id.toLowerCase());
+        id = allocateMemoryId(description, taken);
+        found = existing.get(id.toLowerCase());
+      }
       taken.add(id.toLowerCase());
+      if (found) continue;
       const entry: MemoryEntry = {
         id,
         name: id,
-        description: summarizeMemoryContent(record.content),
+        description,
         type: record.type,
         content: record.content,
         modified: record.modified,
         ...(record.sessionId ? { sessionId: record.sessionId } : {}),
       };
-      await writeMemoryFile(memoryPath, entry, {});
+      pending.push(entry);
       index = upsertIndexLine(index, id, formatIndexLine(entry));
     }
-    if (records.length > 0) await writeMemoryIndex(memoryPath, index);
-    await rename(jsonlPath, join(memoryPath, MIGRATED_FILENAME));
+    await commitMemoryChange(memoryPath, previous, index, async () => {
+      let written = 0;
+      try {
+        for (const entry of pending) {
+          await writeMemoryFile(memoryPath, entry, {});
+          written++;
+        }
+        await rename(jsonlPath, join(memoryPath, MIGRATED_FILENAME));
+      } catch (error) {
+        for (let i = 0; i < written; i++) {
+          const entry = pending[i];
+          const note = (await readMemoryFile(memoryPath, entry.id))?.entry;
+          if (note && matchesRecord(note, entry)) await removeMemoryFile(memoryPath, entry.id);
+        }
+        throw error;
+      }
+    });
   });
+}
+
+function matchesRecord(note: MemoryEntry, record: LegacyRecord | MemoryEntry): boolean {
+  const dated = !("dated" in record) || record.dated;
+  if ((dated && note.modified !== record.modified) || note.sessionId !== record.sessionId) return false;
+  return note.type === record.type && note.content === record.content;
 }
 
 function parseLegacyRecords(text: string): LegacyRecord[] {
@@ -113,11 +158,15 @@ function parseLegacyRecords(text: string): LegacyRecord[] {
     const content = typeof value?.content === "string" ? value.content.trim() : "";
     if (typeof value?.id !== "string" || !type || !content) continue;
     const time = typeof value.timestamp === "number" ? value.timestamp : Date.parse(String(value.timestamp));
+    const id = value.id.trim();
+    const dated = Number.isFinite(time);
     records.push({
-      id: value.id.trim(),
+      id,
+      keepsId: isMemoryId(id) && !UUID_PATTERN.test(id),
       type,
       content,
-      modified: new Date(Number.isFinite(time) ? time : Date.now()).toISOString(),
+      modified: new Date(dated ? time : Date.now()).toISOString(),
+      dated,
       ...(typeof value.sessionId === "string" ? { sessionId: value.sessionId } : {}),
       ...(typeof value.supersedes === "string" ? { supersedes: value.supersedes } : {}),
     });
