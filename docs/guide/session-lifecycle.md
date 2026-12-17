@@ -325,6 +325,8 @@ notes. Saving or deleting a note updates the files immediately. `search_memory` 
 the current files. The initial index stays fixed so memory writes do not disrupt prompt caching.
 Deleting a note does not erase its description from an existing snapshot or earlier messages.
 Start a new session to load the latest index.
+If `MEMORY.md` is unreadable or a symbolic link, the session starts without the index and logs a warning.
+You can still look up valid notes. Repair the index before saving, deleting, or migrating notes.
 
 To keep important entries visible as the index grows, set startup priorities in `config.jsonc`:
 

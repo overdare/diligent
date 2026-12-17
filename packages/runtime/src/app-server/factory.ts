@@ -129,7 +129,7 @@ interface AgentAssemblyOptions {
   request: CreateAgentArgs;
   runtimeConfig: RuntimeConfig;
   getPaths: (cwd: string) => Promise<DiligentPaths>;
-  loadSkills: (cwd: string) => Promise<ProjectContext>;
+  loadProjectContext: (cwd: string) => Promise<ProjectContext>;
   bundledToolProviders?: BundledToolProvider[];
   pluginDiscovery: PluginDiscoveryMode;
   transformTools?: CreateAppServerConfigOptions["transformTools"];
@@ -140,13 +140,13 @@ interface AgentAssemblyOptions {
 async function buildRuntimeAgentTools(
   args: AgentAssemblyOptions,
   parentSystemPrompt: SystemSection[],
-  activeSkills: ProjectContext,
+  projectContext: ProjectContext,
 ) {
   const {
     request,
     runtimeConfig,
     getPaths,
-    loadSkills,
+    loadProjectContext,
     bundledToolProviders,
     pluginDiscovery,
     transformTools,
@@ -200,7 +200,7 @@ async function buildRuntimeAgentTools(
   const toolsResult = await buildDefaultTools({
     cwd,
     paths,
-    memoryEnabled: activeSkills.memory?.enabled,
+    memoryEnabled: projectContext.memory?.enabled,
     collabDeps: {
       parentSystemPrompt,
       mode: mode ?? "default",
@@ -227,7 +227,7 @@ async function buildRuntimeAgentTools(
       codeMode,
     },
     toolsConfig: runtimeConfig.diligent.tools,
-    skills: { skills: activeSkills.skills, errors: activeSkills.errors, reload: () => loadSkills(cwd) },
+    skills: { skills: projectContext.skills, errors: projectContext.errors, reload: () => loadProjectContext(cwd) },
     enableCollabTools: true,
     existingRegistry: existingAgent?.registry,
     host: createRuntimeToolHost(approve, ask),
@@ -308,17 +308,17 @@ async function createRuntimeAgent(args: AgentAssemblyOptions): Promise<RuntimeAg
   const { cwd, mode, effort, fastMode, model: modelRef } = request;
   const model = resolveModel(modelRef);
   const activeMode = (mode ?? "default") as Mode;
-  const activeSkills = await args.loadSkills(cwd);
+  const projectContext = await args.loadProjectContext(cwd);
   const systemPrompt = await withSessionMemory(
-    withSkills(runtimeConfig.systemPrompt, activeSkills.skills),
+    withSkills(runtimeConfig.systemPrompt, projectContext.skills),
     await getPaths(cwd),
-    activeSkills.memory,
+    projectContext.memory,
     request.memorySnapshot,
   );
   const { tools, registry, codeModeSession, availableTools } = await buildRuntimeAgentTools(
     args,
     systemPrompt,
-    activeSkills,
+    projectContext,
   );
   // Tool assembly syncs MCP auth first; read that same cached status for the prompt note.
   const promptSections = await appendMcpNeedsAuthNote(systemPrompt, runtimeConfig.diligent.mcpServers);
@@ -334,7 +334,7 @@ async function createRuntimeAgent(args: AgentAssemblyOptions): Promise<RuntimeAg
       createReminderHook({ intervalTurns: planIntervalTurns, policy: createPlanReminder(loopHookLogger) }),
     );
   }
-  const cadence = activeSkills.memoryIntervalTurns;
+  const cadence = projectContext.memoryIntervalTurns;
   if (cadence > 0 && availableTools.some((tool) => tool.name === "update_memory")) {
     loopHooks.push(createReminderHook({ intervalTurns: cadence, policy: createMemoryNudge(loopHookLogger) }));
   }
@@ -444,8 +444,8 @@ export function createAppServerConfig(opts: CreateAppServerConfigOptions): Dilig
     if (requestCwd === cwd) return { config: runtimeConfig.diligent, layers: runtimeConfig.configLayers ?? {} };
     return loadDiligentConfig(requestCwd);
   };
-  // Skills are rediscovered per request cwd so threads see skills installed after startup and in their own project.
-  const loadSkills = async (requestCwd: string) => {
+  // Resolve memory settings and rediscover skills in the thread's project, not the startup directory.
+  const loadProjectContext = async (requestCwd: string) => {
     const { config: project, layers } = await resolveProjectConfig(requestCwd);
     const config = project.skills;
     const active = await loadActiveSkills({
@@ -465,7 +465,7 @@ export function createAppServerConfig(opts: CreateAppServerConfigOptions): Dilig
   const assemblyOptions = {
     runtimeConfig,
     getPaths,
-    loadSkills,
+    loadProjectContext,
     bundledToolProviders,
     pluginDiscovery,
     transformTools,
@@ -492,15 +492,15 @@ export function createAppServerConfig(opts: CreateAppServerConfigOptions): Dilig
     createAgent: (args: CreateAgentArgs): Promise<RuntimeAgent> =>
       createRuntimeAgent({ ...assemblyOptions, request: args }),
     refreshAgentTools: async (agent, request) => {
-      const activeSkills = await loadSkills(request.cwd);
-      const systemPrompt = withSkills(agent.systemPrompt, activeSkills.skills);
+      const projectContext = await loadProjectContext(request.cwd);
+      const systemPrompt = withSkills(agent.systemPrompt, projectContext.skills);
       const { tools, availableTools } = await buildRuntimeAgentTools(
         {
           ...assemblyOptions,
           request: { ...request, existingAgent: agent },
         },
         systemPrompt,
-        activeSkills,
+        projectContext,
       );
       agent.tools = tools;
       agent.systemPrompt = withToolInstructions(systemPrompt, availableTools);
@@ -525,7 +525,7 @@ export function createAppServerConfig(opts: CreateAppServerConfigOptions): Dilig
     },
     skillConfig: {
       resolve: async (requestCwd) => {
-        const { config, layers, discovered } = await loadSkills(requestCwd);
+        const { config, layers, discovered } = await loadProjectContext(requestCwd);
         return {
           cwd: requestCwd,
           config,
@@ -573,7 +573,7 @@ export function createAppServerConfig(opts: CreateAppServerConfigOptions): Dilig
     authStore: runtimeConfig.authStore,
     permissionEngine: runtimeConfig.permissionEngine,
     denialBreakerThreshold: runtimeConfig.diligent.approvals?.denialBreakerThreshold,
-    getSkillNames: async (requestCwd) => (await loadSkills(requestCwd)).skills.map((skill) => skill.name),
+    getSkillNames: async (requestCwd) => (await loadProjectContext(requestCwd)).skills.map((skill) => skill.name),
     hooks: runtimeConfig.diligent.hooks,
     bundledToolProviders,
     mcpServers: runtimeConfig.diligent.mcpServers,

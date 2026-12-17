@@ -105,12 +105,17 @@ describe("memory repository", () => {
     tmpDir = await mkdtemp(join(tmpdir(), "memory-repo-"));
     const target = join(tmpDir, "notes.txt");
     await writeFile(target, "Personal notes");
+    const path = join(tmpDir, "saved.md");
+    const note = "---\nmetadata:\n  type: project\n---\n\nKeep this note.\n";
+    await writeFile(path, note);
     await symlink(target, join(tmpDir, "MEMORY.md"));
     await expect(upsertMemory(tmpDir, { id: "one", type: "project", content: "New note" })).rejects.toThrow(
       "MEMORY.md",
     );
+    await expect(deleteMemory(tmpDir, "saved")).rejects.toThrow("MEMORY.md");
+    expect(await readFile(path, "utf8")).toBe(note);
     expect(await readFile(target, "utf8")).toBe("Personal notes");
-    expect((await readdir(tmpDir)).sort()).toEqual(["MEMORY.md", "notes.txt"]);
+    expect((await readdir(tmpDir)).sort()).toEqual(["MEMORY.md", "notes.txt", "saved.md"]);
   });
 
   it.each([undefined, "Review style"])(

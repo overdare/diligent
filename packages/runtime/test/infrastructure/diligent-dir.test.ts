@@ -161,6 +161,22 @@ describe("ensureDiligentDir legacy knowledge migration", () => {
     expect(await stat(join(root, "knowledge")).catch(() => null)).toBeNull();
   });
 
+  it("defers conversion when the index is unsafe and retries after repair", async () => {
+    const { memory } = resolvePaths(TEST_ROOT);
+    const index = join(memory, "MEMORY.md");
+    await mkdir(index, { recursive: true });
+    await Bun.write(join(memory, "memory.jsonl"), legacyStore);
+
+    await ensureDiligentDir(TEST_ROOT);
+    expect(await Bun.file(join(memory, "memory.jsonl")).text()).toBe(legacyStore);
+    expect(await Bun.file(join(memory, "new-runtime.md")).exists()).toBe(false);
+    expect((await stat(index)).isDirectory()).toBe(true);
+
+    await rm(index, { recursive: true });
+    await ensureDiligentDir(TEST_ROOT);
+    expect(await Bun.file(index).text()).toContain("(new-runtime.md)");
+  });
+
   it("converts a JSONL memory store written before the Markdown format", async () => {
     const { memory } = resolvePaths(TEST_ROOT);
     await mkdir(memory, { recursive: true });

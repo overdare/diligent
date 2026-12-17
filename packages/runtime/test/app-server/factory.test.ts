@@ -944,6 +944,37 @@ describe("createAppServerConfig", () => {
     }
   });
 
+  it("starts without a broken index and can still look up a valid note by ID", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "memory-unavailable-"));
+    tempHomes.push(cwd);
+    const runtimeConfig = makeRuntimeConfig({
+      diligent: { tools: { codeMode: "off" } },
+      systemPrompt: [
+        { label: "base", content: "Base" },
+        { label: "memory", content: "Stale index" },
+      ],
+    });
+    const config = createAppServerConfig({ cwd, runtimeConfig });
+    const { memory } = await config.resolvePaths(cwd);
+    await mkdir(join(memory, "MEMORY.md"));
+    await writeFile(join(memory, "release.md"), "---\nmetadata:\n  type: project\n---\n\nUse stable builds.");
+    const agent = await config.createAgent({
+      cwd,
+      mode: "default",
+      effort: "medium",
+      model: getDefaultModelRef("anthropic"),
+      approve: async () => "once",
+      ask: async () => null,
+    });
+    expect(agent.systemPrompt.some((section) => section.label === "memory")).toBe(false);
+    const search = agent.tools.find((tool) => tool.name === "search_memory")!;
+    const result = await search.execute(
+      { id: "release" },
+      { toolCallId: "lookup", signal: new AbortController().signal, abort() {} },
+    );
+    expect(result.output).toContain("Use stable builds.");
+  });
+
   it("reads the latest persisted memory whenever it creates an agent", async () => {
     const projectRoot = await mkdtemp(join(tmpdir(), "diligent-factory-memory-"));
     tempHomes.push(projectRoot);

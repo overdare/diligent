@@ -2,6 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { lstat, mkdir, readdir, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
+import { createLogger } from "@diligent/logging";
 import { stringify as stringifyYaml } from "yaml";
 import { parseYamlFrontmatter } from "../frontmatter/yaml";
 import { MemoryTypeSchema } from "../protocol/index";
@@ -32,6 +33,7 @@ export interface MemoryFile {
   frontmatter: Record<string, unknown>;
 }
 
+const logger = createLogger({ scope: "runtime.memory" });
 const writeQueues = new Map<string, Promise<unknown>>();
 
 /** Ids are file stems: a letter or digit, then letters, digits, ".", "_", or "-"; never the index name. */
@@ -74,7 +76,7 @@ export async function readMemoryCandidates(memoryPath: string, id?: string, pref
     candidates = candidates.filter((key) => key.startsWith(prefix));
   }
   if (!candidates.length) return [];
-  const titles = readIndexTitles(await readMemoryIndex(memoryPath));
+  const titles = readIndexTitles((await tryReadMemoryIndex(memoryPath)) ?? "");
   const entries: MemoryEntry[] = [];
   const pending: Promise<MemoryFile | undefined>[] = [];
   for (let i = 0; i < candidates.length; i++) {
@@ -119,6 +121,20 @@ export async function readMemoryIndex(memoryPath: string): Promise<string> {
   if (!info) return "";
   if (!info.isFile()) throw new Error(`${MEMORY_INDEX_FILENAME} must be a regular file`);
   return Bun.file(path).text();
+}
+
+/** Missing means an empty index. An unreadable index must never be replaced with an empty one. */
+export async function tryReadMemoryIndex(memoryPath: string): Promise<string | undefined> {
+  try {
+    return await readMemoryIndex(memoryPath);
+  } catch (error) {
+    logger.warn("memory_index_unavailable", {
+      message: "Skipping unreadable MEMORY.md. Check the index file and its permissions.",
+      fields: { memoryPath },
+      error,
+    });
+    return undefined;
+  }
 }
 
 export function writeMemoryIndex(memoryPath: string, index: string): Promise<void> {

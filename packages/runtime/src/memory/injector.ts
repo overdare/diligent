@@ -1,6 +1,6 @@
 // @summary Builds the Project Memory system prompt section from the MEMORY.md index within line and token budgets
 import type { DiligentConfig } from "../config/schema";
-import { INDEX_LINK_PATTERN, MEMORY_INDEX_HEADER, readMemoryIndex } from "./store";
+import { INDEX_LINK_PATTERN, MEMORY_INDEX_HEADER, tryReadMemoryIndex } from "./store";
 
 /** Claude Code loads the same number of MEMORY.md lines at session start. */
 const DEFAULT_MAX_INDEX_LINES = 200;
@@ -89,11 +89,7 @@ export async function loadMemorySection(
   config: MemoryInjectionConfig | undefined,
 ): Promise<string> {
   if (config?.enabled === false) return "";
-  return buildMemorySection(
-    await readMemoryIndex(memoryPath),
-    memoryPath,
-    config?.injectionBudget,
-    config?.maxItems,
-    config?.startup,
-  );
+  const index = await tryReadMemoryIndex(memoryPath);
+  if (!index) return "";
+  return buildMemorySection(index, memoryPath, config?.injectionBudget, config?.maxItems, config?.startup);
 }
