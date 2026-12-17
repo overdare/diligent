@@ -1,7 +1,11 @@
 // @summary Manages .diligent directory structure with paths and gitignore setup
-import { mkdir, stat } from "node:fs/promises";
+import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
+import { createLogger } from "@diligent/logging";
 import { migrateLegacyMemoryStore } from "../memory/legacy";
+import { clearBlocked, warnBlocked } from "./blocked-warnings";
+
+const logger = createLogger({ scope: "runtime.diligent-dir" });
 
 export const DEFAULT_STORAGE_NAMESPACE = "diligent";
 
@@ -66,18 +70,52 @@ async function ensureDir(path: string): Promise<void> {
   await mkdir(path, { recursive: true });
 }
 
-async function ensureGitignore(path: string): Promise<void> {
-  const file = Bun.file(path);
-  if (!(await file.exists())) {
-    await Bun.write(path, GITIGNORE_CONTENT);
+function warnIfAccessBlocked(error: unknown, event: string, path: string, message: string): void {
+  const { code } = error as NodeJS.ErrnoException;
+  if (code !== "EACCES" && code !== "EPERM" && code !== "EBUSY" && code !== "EROFS") throw error;
+  warnBlocked(logger, event, path, { message, error });
+}
+
+async function ensureGitignore(path: string, keepLegacyRules: boolean): Promise<void> {
+  let content: string;
+  try {
+    content = await readFile(path, "utf8");
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException).code;
+    if (!code) throw error;
+    if (code === "ENOENT") {
+      // Never replace another process's file if it appeared after the read.
+      const rules = keepLegacyRules ? `${GITIGNORE_CONTENT}knowledge/\n` : GITIGNORE_CONTENT;
+      await writeFile(path, rules, { flag: "wx" }).catch((cause: NodeJS.ErrnoException) => {
+        if (cause.code !== "EEXIST") throw cause;
+      });
+    } else {
+      warnBlocked(logger, "gitignore_read_failed", path, {
+        message: "Could not read the project .gitignore. Skipping ignore rule migration.",
+        error,
+      });
+    }
     return;
   }
-  const content = await file.text();
+  clearBlocked("gitignore_read_failed", path);
+  // Do not unignore a legacy store that could not be moved.
+  if (keepLegacyRules) return;
   const migrated = content
     .split("\n")
     .map((line) => LEGACY_GITIGNORE_LINES.get(line) ?? line)
     .join("\n");
-  if (migrated !== content) await Bun.write(path, migrated);
+  if (migrated === content) return;
+  try {
+    await writeFile(path, migrated);
+    clearBlocked("gitignore_migration_deferred", path);
+  } catch (error) {
+    warnIfAccessBlocked(
+      error,
+      "gitignore_migration_deferred",
+      path,
+      "Could not update .gitignore. Check memory/ before committing.",
+    );
+  }
 }
 
 export async function ensureDiligentDir(
@@ -86,11 +124,30 @@ export async function ensureDiligentDir(
 ): Promise<DiligentPaths> {
   const paths = resolvePaths(projectRoot, env);
   await ensureDir(paths.sessions);
-  await ensureDir(paths.memory);
-  await ensureDir(paths.skills);
-  await ensureDir(paths.images);
-  await migrateLegacyMemoryStore(paths.root, paths.memory);
-  await ensureGitignore(join(paths.root, ".gitignore"));
+  for (const dir of [paths.skills, paths.images]) {
+    try {
+      await ensureDir(dir);
+      clearBlocked("optional_directory_unavailable", dir);
+    } catch (error) {
+      warnIfAccessBlocked(error, "optional_directory_unavailable", dir, `Could not prepare optional directory: ${dir}`);
+    }
+  }
+
+  let keepLegacyRules = false;
+  try {
+    await ensureDir(paths.memory);
+    await migrateLegacyMemoryStore(paths.root, paths.memory);
+    clearBlocked("memory_setup_deferred", paths.memory);
+  } catch (error) {
+    warnIfAccessBlocked(
+      error,
+      "memory_setup_deferred",
+      paths.memory,
+      "Could not prepare project memory. Deferring migration.",
+    );
+    keepLegacyRules = true;
+  }
+  await ensureGitignore(join(paths.root, ".gitignore"), keepLegacyRules);
 
   return paths;
 }

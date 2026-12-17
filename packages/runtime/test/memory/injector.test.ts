@@ -1,9 +1,9 @@
 // @summary Tests for injecting the MEMORY.md index within configured limits
 import { afterEach, describe, expect, it } from "bun:test";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { buildMemorySection, loadMemorySection } from "@diligent/runtime/memory";
+import { buildMemorySection, loadMemorySection, readMemoryIndex } from "@diligent/runtime/memory";
 
 const INDEX =
   "# Memory Index\n\n- [Combat](combat.md) — server-authoritative hitscan\n- [Publish](publish.md) — last publish state\n";
@@ -45,6 +45,19 @@ describe("memory injector", () => {
     expect(section).toContain("more lines are not shown.)");
     expect(section).toContain("- [Item 0](item-0.md)");
     expect(section).not.toContain("- [Item 99](item-99.md)");
+  });
+
+  it("skips an unreadable index only for injection and reloads it after recovery", async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), "memory-inject-"));
+    const path = join(tmpDir, "MEMORY.md");
+    await mkdir(path);
+
+    await expect(readMemoryIndex(tmpDir)).rejects.toThrow();
+    expect(await loadMemorySection(tmpDir, undefined)).toBe("");
+
+    await rm(path, { recursive: true });
+    await writeFile(path, INDEX);
+    expect(await loadMemorySection(tmpDir, undefined)).toContain("[Combat](combat.md)");
   });
 
   it("loads MEMORY.md from the memory directory unless memory is disabled", async () => {

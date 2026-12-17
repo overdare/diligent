@@ -1,6 +1,6 @@
 // @summary Goal behavior through the public JSON-RPC boundary
 import { afterEach, expect, test } from "bun:test";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ProviderEvent, ProviderResult } from "@diligent/core/provider-contract";
@@ -193,6 +193,15 @@ test("token budget aborts before the sampled tool callback can report completion
   const result = (await client.request("thread/goal/get", { threadId })) as ThreadGoalResponse;
   expect(result.goal).toMatchObject({ status: "budget_limited", tokensUsed: 2 });
   expect(result.goal?.completionEvidence).toBeUndefined();
+});
+test("the same thread can load its goal after a failed ledger read", async () => {
+  const { client, threadId, cwd } = await setup();
+  const ledger = join(cwd, ".diligent", "sessions", "goals", `${threadId}.jsonl`);
+  await mkdir(ledger, { recursive: true });
+  await expect(client.request("thread/goal/get", { threadId })).rejects.toThrow();
+
+  await rm(ledger, { recursive: true });
+  expect(await client.request("thread/goal/get", { threadId })).toEqual({ goal: null, sequence: 0 });
 });
 test("feature gate permits status reads but prevents creating goals", async () => {
   const { client, threadId } = await setup(undefined, false);
