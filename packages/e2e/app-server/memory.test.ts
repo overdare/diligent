@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ensureDiligentDir } from "@diligent/runtime";
 import { readMemory } from "@diligent/runtime/memory";
-import { createSimpleStream } from "./helpers/fake-stream";
+import { createSimpleStream, createToolUseStream } from "./helpers/fake-stream";
 import { createProtocolClient, type ProtocolTestClient } from "./helpers/protocol-client";
 import { createTestServer } from "./helpers/server-factory";
 
@@ -20,15 +20,17 @@ afterEach(async () => {
 });
 
 describe("memory", () => {
-  test("a retained thread sees index edits and deletions on the next request", async () => {
+  test("memory edits and deletions change live searches but not the active prompt prefix", async () => {
     tmpDir = await mkdtemp(join(tmpdir(), "diligent-e2e-memory-"));
-    const prompts: string[] = [];
-    const stream = createSimpleStream("ok");
+    const prefixes: string[] = [];
+    const lastMessages: string[] = [];
+    let stream = createSimpleStream("ok");
     const server = createTestServer({
       cwd: tmpDir,
       runtimeToolsConfig: { codeMode: "off" },
       streamFunction: (model, context, options) => {
-        prompts.push(context.systemPrompt.find((section) => section.label === "memory")?.content ?? "");
+        prefixes.push(JSON.stringify([context.systemPrompt, context.tools]));
+        lastMessages.push(JSON.stringify(context.messages.at(-1)));
         return stream(model, context, options);
       },
     });
@@ -37,18 +39,65 @@ describe("memory", () => {
     const note = { threadId, id: "language", type: "feedback", action: "upsert" } as const;
     await client.request("memory/update", { ...note, content: "Write in English" });
     await client.sendTurnAndWait(threadId, "first");
-    await client.request("memory/update", {
-      ...note,
-      description: "Write in French",
-      content: "Use French for reviews.",
-    });
-    await client.sendTurnAndWait(threadId, "second");
+    const initial = prefixes[0];
+    expect(initial).toContain("Write in English");
+
+    await client.request("memory/update", { ...note, description: "Review language", content: "Write in French" });
+    const lookup = (id: string) => createToolUseStream([{ id, name: "search_memory", input: { id: note.id } }], "ok");
+    stream = lookup("after-edit");
+    await client.sendTurnAndWait(threadId, "check the current language");
+    expect(lastMessages.at(-1)).toContain("Write in French");
+
     await client.request("memory/update", { threadId, id: note.id, action: "delete" });
-    await client.sendTurnAndWait(threadId, "third");
-    expect(prompts[0]).toContain("Write in English");
-    expect(prompts[1]).toContain("Write in French");
-    expect(prompts[1]).not.toContain("Write in English");
-    expect(prompts[2]).toBe("");
+    stream = lookup("after-delete");
+    await client.sendTurnAndWait(threadId, "check again");
+    expect(lastMessages.at(-1)).toContain("No memory entries found");
+    expect(prefixes).toEqual([initial, initial, initial, initial, initial]);
+
+    await client.request("mode/set", { threadId, mode: "plan" });
+    await client.sendTurnAndWait(threadId, "plan");
+    expect(prefixes.at(-1)).toContain("Write in English");
+
+    const next = (await client.request("thread/start", { cwd: tmpDir, mode: "default" })) as { threadId: string };
+    await client.sendTurnAndWait(next.threadId, "fresh session");
+    expect(prefixes.at(-1)).not.toContain("Write in English");
+    expect(prefixes.at(-1)).not.toContain("Review language");
+  });
+
+  test("a tool save leaves an empty startup index empty until a new thread", async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), "diligent-e2e-memory-"));
+    const prompts: string[] = [];
+    const stream = createToolUseStream(
+      [
+        {
+          id: "save",
+          name: "update_memory",
+          input: { action: "upsert", id: "reviews", type: "feedback", content: "Use short reviews" },
+        },
+      ],
+      "ok",
+    );
+    const server = createTestServer({
+      cwd: tmpDir,
+      runtimeToolsConfig: { codeMode: "off" },
+      streamFunction: (model, context, options) => {
+        prompts.push(JSON.stringify(context.systemPrompt));
+        return stream(model, context, options);
+      },
+    });
+    client = createProtocolClient(server);
+    const threadId = await client.initAndStartThread(tmpDir);
+    await client.sendTurnAndWait(threadId, "remember my preference");
+    await client.sendTurnAndWait(threadId, "continue");
+    expect(prompts[0]).not.toContain("Use short reviews");
+    expect(prompts).toEqual([prompts[0], prompts[0], prompts[0]]);
+    await client.request("mode/set", { threadId, mode: "plan" });
+    await client.sendTurnAndWait(threadId, "plan");
+    expect(prompts.at(-1)).not.toContain("Use short reviews");
+
+    const next = (await client.request("thread/start", { cwd: tmpDir, mode: "default" })) as { threadId: string };
+    await client.sendTurnAndWait(next.threadId, "fresh session");
+    expect(prompts.at(-1)).toContain("Use short reviews");
   });
 
   test("disabling agent memory hides the tools and notes but does not prevent user-managed deletion", async () => {

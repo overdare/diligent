@@ -320,9 +320,11 @@ Current hook events:
 
 ## Looking up and correcting project memory
 
-The agent gets a bounded `MEMORY.md` index, not the bodies of matching notes. The app server refreshes
-the index on the next turn after a memory tool or management request changes it in this process. Deleting a
-note does not erase earlier messages. Start a new session to pick up external edits to the index.
+The agent gets a bounded snapshot of `MEMORY.md` at the start of a session, not the bodies of matching
+notes. Saving or deleting a note updates the files immediately. `search_memory` and `memory/list` read
+the current files. The initial index stays fixed so memory writes do not disrupt prompt caching.
+Deleting a note does not erase its description from an existing snapshot or earlier messages.
+Start a new session to load the latest index.
 
 Set `memory.enabled` to `false` to disable the agent's index, memory tools and recording reminders. You can
 still manage saved notes explicitly through `memory/list` and `memory/update`. This setting does not restrict

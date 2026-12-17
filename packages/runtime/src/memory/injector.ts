@@ -29,7 +29,7 @@ export function buildMemorySection(
   const header = [
     "## Project Memory",
     `Memory directory: ${memoryPath}`,
-    "MEMORY.md, shown below, indexes memory that earlier sessions saved for this project, one Markdown file per memory in that directory. Read a linked file when its entry is relevant. Memory can be outdated; check it against the current project before relying on it.",
+    "This is a snapshot of MEMORY.md from session start. Later changes and deletions take precedence. Check the current note before relying on it. Do not use a deleted note.",
     "",
     "",
   ].join("\n");

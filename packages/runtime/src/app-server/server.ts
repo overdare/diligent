@@ -32,7 +32,6 @@ import {
   runPluginHooks,
 } from "../hooks/runner";
 import type { DiligentPaths } from "../infrastructure";
-import { memoryIndexVersion } from "../memory/store";
 import {
   AgentEventSchema,
   DILIGENT_CLIENT_NOTIFICATION_METHODS,
@@ -111,6 +110,8 @@ export interface CreateAgentArgs {
   getSessionId?: () => string | undefined;
   /** The thread's current agent, if one already exists. Passed so createAgent can reuse the registry. */
   existingAgent?: RuntimeAgent;
+  /** Retain the initial index, including an empty one, across agent rebuilds in this thread. */
+  memorySnapshot?: { content?: string };
   /** Owns yielded Bash processes across agent rebuilds within the thread. */
   shellProcesses?: ShellProcessRegistry;
   /** Called when a child agent's turn completes or is interrupted. Propagated to the collab registry. */
@@ -860,7 +861,7 @@ export class DiligentAppServer {
     const paths = await this.config.resolvePaths(cwd);
     // Track the resolved selection independently from config/set's immediate model update.
     let lastResolvedModel: ModelRef | undefined;
-    let lastMemoryVersion = memoryIndexVersion(paths.memory);
+    const memorySnapshot = {};
     runtime.manager = new SessionManager({
       cwd,
       paths,
@@ -888,6 +889,7 @@ export class DiligentAppServer {
           ask: (request, options) => this.requestUserInput(runtime.id, request, options),
           getSessionId: () => runtime.manager.sessionId,
           existingAgent: runtime.agent,
+          memorySnapshot,
           shellProcesses: runtime.shellProcesses,
           onChildStop: (info) => this.runStopHooksFor(info),
           onChildEntryAppended: (info) => this.runEntryAppendedHooks(info),
@@ -896,7 +898,6 @@ export class DiligentAppServer {
           runObserved: this.config.runObserved,
           observeModelAttempt: this.config.observeModelAttempt,
         };
-        const memoryVersion = memoryIndexVersion(paths.memory);
         let agent = runtime.agent;
         if (!agent) {
           agent = await this.config.createAgent(request);
@@ -906,11 +907,7 @@ export class DiligentAppServer {
           }
         } else {
           // Defer catalog/registry updates until the active turn has finished using them.
-          if (
-            memoryVersion !== lastMemoryVersion ||
-            !sameModelRef(lastResolvedModel, selectedModel) ||
-            agent.fastMode !== request.fastMode
-          ) {
+          if (!sameModelRef(lastResolvedModel, selectedModel) || agent.fastMode !== request.fastMode) {
             await this.config.refreshAgentTools?.(agent, request);
           }
           if (!sameModelRef(lastResolvedModel, selectedModel) && !sameModelRef(agent.model, selectedModel)) {
@@ -924,7 +921,6 @@ export class DiligentAppServer {
         }
         agent.setFastMode(request.fastMode ?? false);
         lastResolvedModel = selectedModel;
-        lastMemoryVersion = memoryVersion;
         return agent;
       },
       compaction: this.config.compaction,

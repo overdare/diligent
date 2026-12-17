@@ -809,6 +809,8 @@ describe("createAppServerConfig", () => {
     const registry = agent.registry!;
     registry.restoreAgent("existing-child", "Child");
     const children = registry.getKnownAgents();
+    const paths = await config.resolvePaths(cwd);
+    await upsertMemory(paths.memory, { id: "later", type: "project", content: "Saved after startup" });
 
     await config.refreshAgentTools!(agent, { ...request, model: getDefaultModelRef("chatgpt") });
 

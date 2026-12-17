@@ -121,16 +121,8 @@ export async function readMemoryIndex(memoryPath: string): Promise<string> {
   return Bun.file(path).text();
 }
 
-// Invalidate retained prompts after a tool or RPC write without scanning the directory on every request.
-const indexVersions = new Map<string, number>();
-
-export function memoryIndexVersion(memoryPath: string): number {
-  return indexVersions.get(memoryPath) ?? 0;
-}
-
-export async function writeMemoryIndex(memoryPath: string, index: string): Promise<void> {
-  await writeAtomic(join(memoryPath, MEMORY_INDEX_FILENAME), index);
-  indexVersions.set(memoryPath, memoryIndexVersion(memoryPath) + 1);
+export function writeMemoryIndex(memoryPath: string, index: string): Promise<void> {
+  return writeAtomic(join(memoryPath, MEMORY_INDEX_FILENAME), index);
 }
 
 /** Write a memory file, keeping unrelated frontmatter fields from `previous`. */

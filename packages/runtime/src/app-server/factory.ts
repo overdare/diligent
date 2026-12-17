@@ -74,17 +74,16 @@ function applyModeToPrompt(mode: Mode, systemPrompt: RuntimeConfig["systemPrompt
   return [...systemPrompt, { tag: "collaboration_mode", label: "mode", content: MODE_SYSTEM_PROMPT_SUFFIXES[mode] }];
 }
 
-/**
- * Read the persistent memory store at agent creation time, so every newly started session
- * receives memory saved after the app server itself started.
- */
-async function withLatestMemory(
+/** Keep the prompt prefix stable. Only explicit memory lookups read subsequent changes. */
+async function withSessionMemory(
   systemPrompt: SystemSection[],
   paths: DiligentPaths,
   memoryConfig: RuntimeConfig["diligent"]["memory"],
+  snapshot: CreateAgentArgs["memorySnapshot"] = {},
 ): Promise<SystemSection[]> {
   const withoutMemory = systemPrompt.filter((section) => section.label !== "memory");
-  const content = await loadMemorySection(paths.memory, memoryConfig);
+  if (memoryConfig?.enabled === false) return withoutMemory;
+  const content = (snapshot.content ??= await loadMemorySection(paths.memory, memoryConfig));
   if (!content) return withoutMemory;
 
   const memorySection: SystemSection = {
@@ -310,10 +309,11 @@ async function createRuntimeAgent(args: AgentAssemblyOptions): Promise<RuntimeAg
   const model = resolveModel(modelRef);
   const activeMode = (mode ?? "default") as Mode;
   const activeSkills = await args.loadSkills(cwd);
-  const systemPrompt = await withLatestMemory(
+  const systemPrompt = await withSessionMemory(
     withSkills(runtimeConfig.systemPrompt, activeSkills.skills),
     await getPaths(cwd),
     activeSkills.memory,
+    request.memorySnapshot,
   );
   const { tools, registry, codeModeSession, availableTools } = await buildRuntimeAgentTools(
     args,
@@ -487,11 +487,7 @@ export function createAppServerConfig(opts: CreateAppServerConfigOptions): Dilig
       createRuntimeAgent({ ...assemblyOptions, request: args }),
     refreshAgentTools: async (agent, request) => {
       const activeSkills = await loadSkills(request.cwd);
-      const systemPrompt = await withLatestMemory(
-        withSkills(agent.systemPrompt, activeSkills.skills),
-        await getPaths(request.cwd),
-        activeSkills.memory,
-      );
+      const systemPrompt = withSkills(agent.systemPrompt, activeSkills.skills);
       const { tools, availableTools } = await buildRuntimeAgentTools(
         {
           ...assemblyOptions,
