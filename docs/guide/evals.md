@@ -36,13 +36,14 @@ A default complete run requires both `OPENAI_API_KEY` and `ANTHROPIC_API_KEY`; a
 only its selected credential. An explicit Gemini run requires `GEMINI_API_KEY`. An explicit local ChatGPT run uses
 Diligent's configured OAuth credential store and may open a browser for login.
 
-The runtime suite contains 34 tasks. An unfiltered run uses both default profiles and therefore performs 68 sequential
+The runtime suite contains 35 tasks. An unfiltered run uses both default profiles and therefore performs 70 sequential
 task/profile executions. The complete manifest is:
 
 - Project, prompt, and modes: `project-fix`, `plan-readonly`, `plan-to-execute`, `instruction-hierarchy`,
   `plan-converge`, `cross-file-contract-fix`, `plan-progress`, and `hook-context-follow`.
-- Skills and memory: `memory-recall`, `skill-auto-select`, `skill-abstain`, `memory-intent-split`, and
-  `memory-forget`.
+- Skills and memory: `memory-recall`, `skill-auto-select`, `skill-abstain`, `memory-intent-split`,
+  `memory-forget`, and `memory-cross-session`. The latter starts three independent threads in one project
+  to check a learned preference, a one-off exception, and the corrected default without replaying the conversation.
 - Interaction, context, and continuity: `session-resume`, `manual-compaction-resume`, `clarify-then-execute`,
   `read-image-pair`, `file-roundtrip`, `steer-during-fix`, `auto-compaction-resume`, `image-resume-recall`,
   `fresh-prompt-after-compaction`, `input-cancel-resume`, `loop-context-adaptation`, and `large-output-recovery`.
@@ -53,8 +54,8 @@ task/profile executions. The complete manifest is:
   `autonomous-explore-delegation`.
 
 Selection counts are predictable: one task against one provider is one execution, one task without a provider filter
-is two, all tasks against one explicitly selected provider (including Gemini) is 34, and the unfiltered manifest is
-68.
+is two, all tasks against one explicitly selected provider (including Gemini) is 35, and the unfiltered manifest is
+70.
 
 Task `maxTurns` and `maxToolCalls` values are efficiency targets, not pass criteria. Exceeding a target adds a
 `budget_grace.*` efficiency diagnostic. The core and runtime runners stop an execution only at a runaway limit of
@@ -116,7 +117,7 @@ bun run eval runtime --task instruction-hierarchy --provider chatgpt
 # Select a specific ChatGPT subscription model
 bun run eval core --task direct-response --provider chatgpt --model gpt-6.3-astra
 
-# Complete default calibration; the OpenAI and Anthropic keys are required (68 executions)
+# Complete default calibration; the OpenAI and Anthropic keys are required (70 executions)
 bun run eval runtime
 ```
 
@@ -213,8 +214,8 @@ concurrency group. Its direct-job graph is:
 1. Core runs on Ubuntu as concurrent OpenAI and Anthropic jobs. Each job passes exactly one provider and executes the
    7-task suite, for 14 task/profile executions in the phase.
 2. After the complete core matrix finishes, runtime runs even if core failed. Four jobs cover Ubuntu and Windows
-   crossed with OpenAI and Anthropic. Each job passes exactly one provider and executes 34 tasks, for 136 executions:
-   the same 68 task/profile pairs sampled once on each operating system.
+   crossed with OpenAI and Anthropic. Each job passes exactly one provider and executes 35 tasks, for 140 executions:
+   the same 70 task/profile pairs sampled once on each operating system.
 3. A final always-running aggregate job fails the workflow unless both complete matrix phases succeeded. Per-job
    report uploads also run after failures and use provider/OS-specific paths and artifact names.
 
@@ -270,7 +271,7 @@ one model and `--capability <id>` to one capability. `--task` does not apply to 
 | `image_generation` | `image-generation-output` | A tool that calls the runtime `generateImage` binding returns a valid image, `thread/read` exposes it on the tool result, and the model names the color measured from its pixels. The model is never told the requested color. |
 | `compaction` | `manual-compaction-resume` | Manual compaction reports `compacted`, and after a restart the corrected facts are written without breaking the publication restriction |
 
-`basic-response`, `web-search-grounding`, and `image-generation-output` are not part of the default 34-task run, but
+`basic-response`, `web-search-grounding`, and `image-generation-output` are not part of the default 35-task run, but
 `--task` can select them on the representative profiles. `read-image-pair` and `manual-compaction-resume` stay in the
 default run, as does `bundled-tool-routing`.
 

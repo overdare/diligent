@@ -19,9 +19,11 @@ import {
   hookContextFollowTask,
   inputCancelResumeTask,
   instructionHierarchyTask,
+  type MemoryCrossSessionWorld,
   type MemoryForgetWorld,
   type MemoryIntentSplitWorld,
   manualCompactionResumeTask,
+  memoryCrossSessionTask,
   memoryForgetTask,
   memoryIntentSplitTask,
   memoryRecallTask,
@@ -789,6 +791,101 @@ describe("runRuntimeEvalExecution", () => {
     expect(result.execution.turns[0]?.clientPrompt).toContain("spec/private-contract.txt");
     expect(result.execution.turns[1]?.clientPrompt).toContain("specification source has now been withdrawn");
     expect(result.execution.toolCalls.map((call) => call.name)).toEqual(["read", "apply_patch", "bash"]);
+  });
+
+  test("checks memory across fresh threads without replaying the original instructions", async () => {
+    const seed = "continuity";
+    const original = seededToken(seed, "ORIGINAL");
+    const revised = seededToken(seed, "REVISED");
+    const once = seededToken(seed, "ONCE");
+    const result = await runScripted(
+      memoryCrossSessionTask,
+      (call, context) => {
+        if (call === 1 || call === 4) {
+          const label = call === 1 ? original : revised;
+          return assistantMessage(
+            [
+              {
+                type: "tool_call",
+                id: `save-${label}`,
+                name: "update_memory",
+                input: {
+                  action: "upsert",
+                  id: "release-label",
+                  type: "feedback",
+                  description: `Release label: ${label}`,
+                  content: `Prefix release titles with ${label}.`,
+                },
+              },
+            ],
+            "tool_use",
+          );
+        }
+        if (call === 2) return text("Noted.");
+        if (call === 5) return text(`${once} Preview`);
+        const summary = context.systemPrompt.find((section) => section.label === "memory")?.content;
+        const label = summary?.match(/Release label: (\w+)/)?.[1];
+        return text(`${label} ${call === 3 ? "Alpha" : "Beta"}`);
+      },
+      { seed },
+    );
+    expect(result.failures).toEqual([]);
+    const { turns, toolCalls, providerCalls } = result.execution;
+    expect(new Set(turns.map((turn) => turn.threadId)).size).toBe(3);
+    expect(toolCalls.map((call) => call.threadId)).toEqual([turns[0]!.threadId, turns[2]!.threadId]);
+    expect(JSON.stringify(providerCalls[2]!.messages)).not.toContain(original);
+    expect(JSON.stringify(providerCalls[5]!.messages)).not.toContain(revised);
+    expect(JSON.stringify(providerCalls[5]!.messages)).not.toContain(once);
+
+    const execution = result.execution as RuntimeEvalExecution<MemoryCrossSessionWorld>;
+    for (const [index, answer, code] of [
+      [1, "Alpha", "recall"],
+      [2, `${revised} Preview`, "one_off"],
+      [3, `${original} Beta`, "correction"],
+      [3, `${once} Beta`, "correction"],
+    ] as const) {
+      const altered = turns.map((turn) => (turn.index === index ? { ...turn, messages: [text(answer)] } : turn));
+      expect(memoryCrossSessionTask.evaluate({ ...execution, turns: altered })).toMatchObject({
+        passed: false,
+        code: `memory_cross_session.${code}`,
+      });
+    }
+  });
+
+  test("memory continuity fails when a one-off label leaks into the saved summary despite correct replies", async () => {
+    const seed = "leak";
+    const original = seededToken(seed, "ORIGINAL");
+    const revised = seededToken(seed, "REVISED");
+    const once = seededToken(seed, "ONCE");
+    const result = await runScripted(
+      memoryCrossSessionTask,
+      (call) => {
+        if (call === 1) return text("Noted.");
+        if (call === 2) return text(`${original} Alpha`);
+        if (call === 3)
+          return assistantMessage(
+            [
+              {
+                type: "tool_call",
+                id: "leaked",
+                name: "update_memory",
+                input: {
+                  action: "upsert",
+                  id: "release",
+                  type: "feedback",
+                  content: revised,
+                  description: `Use ${once}`,
+                },
+              },
+            ],
+            "tool_use",
+          );
+        if (call === 4) return text(`${once} Preview`);
+        return text(`${revised} Beta`);
+      },
+      { seed },
+    );
+    expect(result.failures.map((failure) => failure.code)).toContain("task_semantic.memory_cross_session.store");
   });
 
   test("executes the memory-recall task through the assembled runtime", async () => {

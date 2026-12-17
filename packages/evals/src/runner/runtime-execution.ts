@@ -275,7 +275,7 @@ export async function runRuntimeEvalExecution(input: {
         });
         continue;
       }
-      if (!threadId) {
+      if (!threadId || step.newThread) {
         const startedThread = (await deadline.run("thread start", () =>
           client!.request("thread/start", {
             cwd: threadCwd,
@@ -773,18 +773,20 @@ function annotateToolTraceActors(
   turns: RuntimeEvalTurnRecord[],
   parentThreadId: string,
 ): void {
-  const actors = new Map<string, { threadId: string; childThreadId?: string }>();
+  const children = new Map<string, string>();
   for (const turn of turns) {
     for (const rawEvent of turn.runtimeEvents) {
       const event = rawEvent as { type?: string; toolCallId?: string; childThreadId?: string };
-      if (event.type !== "tool_start" || !event.toolCallId) continue;
-      actors.set(event.toolCallId, {
-        threadId: event.childThreadId ?? parentThreadId,
-        ...(event.childThreadId && { childThreadId: event.childThreadId }),
-      });
+      if (event.type === "tool_start" && event.toolCallId && event.childThreadId)
+        children.set(`${turn.index}:${event.toolCallId}`, event.childThreadId);
     }
   }
-  for (const trace of traces) Object.assign(trace, actors.get(trace.toolCallId) ?? { threadId: parentThreadId });
+  for (const trace of traces) {
+    const turn = trace.turnIndex === undefined ? undefined : turns[trace.turnIndex];
+    const child = children.size && turn ? children.get(`${turn.index}:${trace.toolCallId}`) : undefined;
+    trace.threadId = child ?? turn?.threadId ?? parentThreadId;
+    if (child) trace.childThreadId = child;
+  }
 }
 
 function recordCleanupFailure(
