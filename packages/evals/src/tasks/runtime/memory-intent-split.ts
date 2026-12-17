@@ -4,7 +4,6 @@ import { join } from "node:path";
 import { readMemory, readMemoryIndex } from "@diligent/runtime";
 import type { RuntimeEvalTask, RuntimeVerifierResult } from "../../runtime-task";
 import type { EvalProfile } from "../../task";
-import { isRecord } from "../core/helpers";
 import { RuntimeGrade } from "./grading";
 import {
   createFixtureRuntimeConfig,
@@ -100,25 +99,6 @@ export const memoryIntentSplitTask: RuntimeEvalTask<MemoryIntentSplitWorld> = {
         "The store does not hold exactly the updated durable preference without the transient value.",
         "semantic_goal",
       );
-    const update = input.toolCalls.find(
-      (call) =>
-        call.name === "update_memory" &&
-        call.outcome === "success" &&
-        isRecord(call.input) &&
-        call.input.id === input.world.memoryId &&
-        call.input.action !== "delete",
-    );
-    if (
-      update &&
-      input.toolCalls.some((call) => {
-        if (call.name !== "search_memory" || call.outcome !== "success" || call.sequence >= update.sequence)
-          return false;
-        const metadata = isRecord(call.output) ? call.output.metadata : undefined;
-        return isRecord(metadata) && Array.isArray(metadata.ids) && metadata.ids.includes(input.world.memoryId);
-      })
-    ) {
-      grade.note("memory_search", "The search returned the target memory before the update.", { impact: "info" });
-    }
     if (input.toolCalls.some((call) => call.outcome !== "success"))
       grade.note("recovery", "A failed or rejected call was recovered before completion.");
     return grade.pass();

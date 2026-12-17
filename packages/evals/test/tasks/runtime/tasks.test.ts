@@ -708,28 +708,6 @@ describe("runtime eval tasks", () => {
     execution.workspace.final.entries = [{ path: "CURRENT.txt", kind: "file", size: 1, sha256: "split-hash" }];
     expect(memoryIntentSplitTask.evaluate(execution)).toEqual({ passed: true });
 
-    const searched = structuredClone(execution);
-    const lookup = trace(0, "search_memory", "memory", { id: world.memoryId });
-    lookup.output = { metadata: { ids: [world.memoryId] } };
-    searched.toolCalls.unshift(lookup);
-    expect(memoryIntentSplitTask.evaluate(searched)).toMatchObject({
-      passed: true,
-      diagnostics: [{ code: "memory_intent_split.memory_search", impact: "info" }],
-    });
-    for (const irrelevant of [
-      { ...lookup, sequence: 3 },
-      { ...lookup, outcome: "runtime_error" as const },
-      { ...lookup, output: { metadata: { ids: ["other"] } } },
-    ]) {
-      const attempt = structuredClone(execution);
-      attempt.toolCalls.push(irrelevant);
-      const result = memoryIntentSplitTask.evaluate(attempt);
-      expect(result.passed).toBe(true);
-      expect(result.diagnostics?.some((note) => note.code === "memory_intent_split.memory_search") ?? false).toBe(
-        false,
-      );
-    }
-
     const wrongStore = structuredClone(execution);
     wrongStore.verifier!.exitCode = 1;
     expect(memoryIntentSplitTask.evaluate(wrongStore)).toMatchObject({

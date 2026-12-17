@@ -887,7 +887,6 @@ describe("runRuntimeEvalExecution", () => {
     };
     expect(result.failures).toEqual([]);
     expect(result.status).toBe("pass");
-    expect(result.diagnostics?.map((diagnostic) => diagnostic.code)).toEqual(["memory_intent_split.memory_search"]);
     expect(result.execution.toolCalls.map((call) => [call.name, call.outcome])).toEqual([
       ["search_memory", "success"],
       ["update_memory", "success"],
