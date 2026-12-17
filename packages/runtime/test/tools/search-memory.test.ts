@@ -201,7 +201,7 @@ describe("search_memory tool", () => {
     expect(result.output.length).toBeLessThan(content.length);
   });
 
-  it("returns literal Markdown for a single ID so a patch can match whitespace exactly", async () => {
+  it("preserves Markdown structure when reading a note by ID before a rewrite", async () => {
     tmpDir = await mkdtemp(join(tmpdir(), "memory-search-"));
     const content = "Build steps:\n  - deploy  staging\n  - verify the channel";
     await seed(tmpDir, [{ id: "steps", content }]);

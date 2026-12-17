@@ -325,20 +325,24 @@ that depends on past decisions, the agent can follow a link or use `search_memor
 the visible index. Self-contained tasks need no lookup. There is no per-request scan or background model.
 
 `search_memory` ranks exact IDs and titles first and shows up to 20 previews. Narrow a large result by ID
-or prefix. An ID-only lookup preserves Markdown whitespace for copying a precise passage. If the result is
-truncated, read the original file before editing.
+or prefix. Before revising a note, read it by ID alone. This preserves Markdown whitespace. If the tool
+reports truncation, read the original file. Do not rewrite a note from a search preview.
 
-For example, a note might say "Use English for reviews. Keep the release checklist." To change only the
-language for future reviews, call `update_memory` with:
+Keep one topic per note. For example, a review note might specify English for both the default language
+and public reviews. To change only the default, keep the public exception in the full revised body:
 
 ```json
-{ "action": "patch", "id": "review-style", "old_text": "English", "content": "French" }
+{
+  "action": "upsert",
+  "id": "review-style",
+  "type": "feedback",
+  "content": "Default: French.\nPublic reviews: English."
+}
 ```
 
-A patch requires one exact occurrence in the current note. Missing, ambiguous or unchanged text fails without
-rewriting the file. Supply `description` if the index summary needs a separate correction. Use `upsert` for a
-new note or a complete rewrite and `delete` only to forget the whole note. A one-time exception should not
-change the standing rule. The agent decides when to save; a successful tool result confirms the write.
+Use the same ID for a correction. `upsert` replaces the whole body, not individual words. Provide a new
+`description` if the custom summary needs to change. Use `delete` only to forget the whole note. A one-time
+exception should not change the standing rule. Check the tool result to confirm a save.
 
 ## Manual compaction
 

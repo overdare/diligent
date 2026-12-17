@@ -89,7 +89,7 @@ export function upsertMemory(memoryPath: string, input: MemoryUpsertInput): Prom
     const name = input.name?.trim() || readIndexTitles(index).get(id) || previous?.name || id;
     let description = input.description?.trim();
     if (!description) {
-      if (previous && normalizeContent(previous.content) === normalizeContent(content)) {
+      if (previous?.description && previous.description !== summarizeMemoryContent(previous.content)) {
         description = previous.description;
       } else {
         description = summarizeMemoryContent(content);
@@ -104,62 +104,11 @@ export function upsertMemory(memoryPath: string, input: MemoryUpsertInput): Prom
       modified: new Date().toISOString(),
       ...(sessionId ? { sessionId } : {}),
     };
-    await saveMemory(memoryPath, index, entry, existing?.frontmatter ?? {});
+    await writeMemoryFile(memoryPath, entry, existing?.frontmatter ?? {});
+    const next = upsertIndexLine(index, id, formatIndexLine(entry));
+    if (next !== index) await writeMemoryIndex(memoryPath, next);
     return { entry, status };
   });
-}
-
-/** Replace one literal span in the latest body, never an entire note reconstructed from a preview. */
-export function patchMemory(
-  memoryPath: string,
-  input: { id: string; oldText: string; content: string; description?: string },
-): Promise<MemoryEntry> {
-  const id = input.id.trim();
-  const { oldText, content: replacement } = input;
-  if (!isMemoryId(id)) return Promise.reject(new Error("Invalid memory id"));
-  if (!oldText.trim() || !replacement.trim()) return Promise.reject(new Error("Patch text must not be blank"));
-
-  return withMemoryLock(memoryPath, async () => {
-    const file = await readMemoryFile(memoryPath, id);
-    if (!file?.entry) throw new Error(`No valid memory found for ${id}. Check the id before retrying.`);
-    const previous = file.entry;
-    const start = previous.content.indexOf(oldText);
-    if (start < 0) throw new Error(`Text not found in ${id}. Read the current note before retrying.`);
-    if (previous.content.indexOf(oldText, start + 1) !== -1) {
-      throw new Error(`Multiple matches in ${id}. Include more surrounding text in old_text.`);
-    }
-    const content = (
-      previous.content.slice(0, start) +
-      replacement +
-      previous.content.slice(start + oldText.length)
-    ).trim();
-    if (content === previous.content) throw new Error(`Patch would not change ${id}.`);
-
-    const index = await readMemoryIndex(memoryPath);
-    let description = input.description?.trim();
-    if (!description) {
-      if (!previous.description || previous.description === summarizeMemoryContent(previous.content)) {
-        description = summarizeMemoryContent(content);
-      } else {
-        description = previous.description.replace(oldText, () => replacement.replace(/\s+/g, " "));
-      }
-    }
-    const entry: MemoryEntry = {
-      ...previous,
-      name: readIndexTitles(index).get(id) ?? previous.name,
-      description,
-      content,
-      modified: new Date().toISOString(),
-    };
-    await saveMemory(memoryPath, index, entry, file.frontmatter);
-    return entry;
-  });
-}
-
-async function saveMemory(memoryPath: string, index: string, entry: MemoryEntry, frontmatter: Record<string, unknown>) {
-  await writeMemoryFile(memoryPath, entry, frontmatter);
-  const next = upsertIndexLine(index, entry.id, formatIndexLine(entry));
-  if (next !== index) await writeMemoryIndex(memoryPath, next);
 }
 
 /** Delete a memory file and its MEMORY.md line. Returns whether anything was removed. */

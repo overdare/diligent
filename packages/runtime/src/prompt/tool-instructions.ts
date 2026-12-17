@@ -18,7 +18,7 @@ export function withToolInstructions(sections: SystemSection[], tools: readonly 
   if (names.has("update_memory")) {
     if (names.has("search_memory")) {
       instructions.push(
-        "Before saving, find the existing note for that topic and scope. Read the original if the preview is incomplete. Patch the specific rule that changed; preserve separate exceptions and unrelated constraints.",
+        "Before saving, find the note for the same topic and scope. Use search_memory with its ID alone to read the current body. If truncated, read the file. Never rewrite from a preview. Upsert the same ID with the full revised body, preserving still-valid exceptions.",
       );
     }
     instructions.push(

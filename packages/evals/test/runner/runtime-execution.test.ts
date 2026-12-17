@@ -840,15 +840,9 @@ describe("runRuntimeEvalExecution", () => {
           [
             {
               type: "tool_call",
-              id: "split-search-prefix",
+              id: "split-search-id",
               name: "search_memory",
-              input: { id_prefix: memoryId },
-            },
-            {
-              type: "tool_call",
-              id: "split-search-query",
-              name: "search_memory",
-              input: { query: "review audience" },
+              input: { id: memoryId },
             },
           ],
           "tool_use",
@@ -860,10 +854,10 @@ describe("runRuntimeEvalExecution", () => {
               id: "split-update",
               name: "update_memory",
               input: {
-                action: "patch",
+                action: "upsert",
                 id: memoryId,
-                old_text: "OLD_AUDIENCE",
-                content: durableValue,
+                type: "user",
+                content,
               },
             },
           ],
@@ -896,10 +890,12 @@ describe("runRuntimeEvalExecution", () => {
     expect(result.diagnostics?.map((diagnostic) => diagnostic.code)).toEqual(["memory_intent_split.memory_search"]);
     expect(result.execution.toolCalls.map((call) => [call.name, call.outcome])).toEqual([
       ["search_memory", "success"],
-      ["search_memory", "success"],
       ["update_memory", "success"],
       ["apply_patch", "success"],
     ]);
+    expect(result.execution.toolCalls[0].output).toMatchObject({
+      output: expect.stringContaining(`For security reviews use ${seededToken(seed, "SECURITY")}.`),
+    });
     expect(result.execution.verifier?.exitCode).toBe(0);
     expect(result.execution.runtimeState.diff.some((change) => change.category === "memory")).toBe(true);
     expect(verification.entry).toMatchObject({ id: memoryId, type: "user", content });

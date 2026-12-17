@@ -69,111 +69,50 @@ describe("update_memory tool", () => {
     expect(await readMemory(tmpDir)).toMatchObject([{ id: "current-plan", content: "Add floating damage numbers" }]);
   });
 
-  it("patches one rule literally without losing exceptions, provenance or unrelated index notes", async () => {
+  it("revises a full note by ID even when the default and exception share the same words", async () => {
     tmpDir = await mkdtemp(join(tmpdir(), "memory-"));
     const original = createUpdateMemoryTool(tmpDir, "original");
+    const note = { action: "upsert", type: "feedback", name: "Review style" } as const;
     await original.execute(
-      {
-        action: "upsert",
-        id: "review",
-        type: "feedback",
-        name: "Review style",
-        content: "Write in English.\nFor public releases, follow the editor's guidelines.",
-      },
+      { ...note, id: "review", content: "Default: English.\nPublic reviews: English." },
       makeCtx(),
     );
+    await original.execute({ ...note, id: "other", content: "Other reviews: English." }, makeCtx());
     const index = join(tmpDir, "MEMORY.md");
     const reference = "Manual reference: [review](review.md)\n";
     await writeFile(index, reference + (await readFile(index, "utf8")));
+
     const tool = createUpdateMemoryTool(tmpDir, "later");
     const result = await tool.execute(
-      tool.parameters.parse({
-        action: "patch",
-        id: "review",
-        old_text: "English",
-        content: "French ($&)",
-      }),
+      { action: "upsert", id: "review", type: "feedback", content: "Default: French.\nPublic reviews: English." },
       makeCtx(),
     );
-    expect(result.metadata).toMatchObject({ action: "patch", memoryId: "review", updated: true });
-    expect(result.render?.inputSummary).toContain("patch review");
-    expect(await readMemory(tmpDir)).toMatchObject([
-      {
-        id: "review",
-        name: "Review style",
-        type: "feedback",
-        sessionId: "original",
-        content: "Write in French ($&).\nFor public releases, follow the editor's guidelines.",
-        description: "Write in French ($&).",
-      },
-    ]);
+    expect(result.metadata).toMatchObject({ action: "upsert", memoryId: "review", updated: true });
+    const entries = await readMemory(tmpDir);
+    expect(entries).toHaveLength(2);
+    expect(entries.find((entry) => entry.id === "review")).toMatchObject({
+      name: "Review style",
+      type: "feedback",
+      sessionId: "original",
+      content: "Default: French.\nPublic reviews: English.",
+      description: "Default: French.",
+    });
+    expect(entries.find((entry) => entry.id === "other")?.content).toBe("Other reviews: English.");
     const updated = await readFile(index, "utf8");
     expect(updated).toContain(reference);
-    expect(updated).toContain("- [Review style](review.md) — Write in French ($&).");
-    expect(updated).not.toContain("English");
+    expect(updated).toContain("- [Review style](review.md) — Default: French.");
+    expect(updated).not.toContain("Default: English.");
   });
 
-  it("updates a changed term in a custom summary without dropping its scope", async () => {
+  it("preserves a custom index description until the caller provides a replacement", async () => {
     tmpDir = await mkdtemp(join(tmpdir(), "memory-"));
     const tool = createUpdateMemoryTool(tmpDir);
-    await tool.execute(
-      {
-        action: "upsert",
-        id: "language",
-        type: "feedback",
-        description: "Internal reviews: English",
-        content: "Use English. Public reviews follow the editor.",
-      },
-      makeCtx(),
-    );
-    await tool.execute({ action: "patch", id: "language", old_text: "English", content: "French" }, makeCtx());
-    expect((await readMemory(tmpDir))[0].description).toBe("Internal reviews: French");
-    expect(await readFile(join(tmpDir, "MEMORY.md"), "utf8")).toContain("Internal reviews: French");
-  });
-
-  it("keeps independent edits to the same note and its custom summary", async () => {
-    tmpDir = await mkdtemp(join(tmpdir(), "memory-"));
-    const tool = createUpdateMemoryTool(tmpDir);
-    await tool.execute(
-      {
-        action: "upsert",
-        id: "checks",
-        type: "project",
-        description: "Release checklist",
-        content: "Build: slow\nTests: local",
-      },
-      makeCtx(),
-    );
-    await Promise.all([
-      tool.execute({ action: "patch", id: "checks", old_text: "slow", content: "fast" }, makeCtx()),
-      tool.execute({ action: "patch", id: "checks", old_text: "local", content: "CI" }, makeCtx()),
-    ]);
-    expect(await readMemory(tmpDir)).toMatchObject([
-      { content: "Build: fast\nTests: CI", description: "Release checklist" },
-    ]);
-  });
-
-  it("rejects missing, stale, overlapping and unchanged patches without writing", async () => {
-    tmpDir = await mkdtemp(join(tmpdir(), "memory-"));
-    const tool = createUpdateMemoryTool(tmpDir);
-    await tool.execute({ action: "upsert", id: "scope", type: "feedback", content: "aaa rules" }, makeCtx());
-    const before = await readMemory(tmpDir);
-    const index = await readFile(join(tmpDir, "MEMORY.md"), "utf8");
-    const patch = { action: "patch", id: "scope", old_text: "rules", content: "steps" } as const;
-    for (const fields of [
-      { id: "gone" },
-      { id: "../escape" },
-      { old_text: "obsolete" },
-      { old_text: "aa" },
-      { content: "rules" },
-    ]) {
-      await expect(tool.execute({ ...patch, ...fields }, makeCtx())).rejects.toThrow();
-    }
-    for (const fields of [{ id: "" }, { old_text: " " }, { content: "" }, { action: "upsert", type: "project" }]) {
-      expect(tool.parameters.safeParse({ ...patch, ...fields }).success).toBe(false);
-    }
-    expect(await readMemory(tmpDir)).toEqual(before);
-    expect(await readFile(join(tmpDir, "MEMORY.md"), "utf8")).toBe(index);
+    const note = { action: "upsert", id: "language", type: "feedback" } as const;
+    await tool.execute({ ...note, content: "Use English", description: "Review language" }, makeCtx());
+    await tool.execute({ ...note, content: "Use French" }, makeCtx());
+    expect((await readMemory(tmpDir))[0].description).toBe("Review language");
+    await tool.execute({ ...note, content: "Use French", description: "Internal reviews" }, makeCtx());
+    expect((await readMemory(tmpDir))[0].description).toBe("Internal reviews");
   });
 
   it("deletes an existing memory", async () => {

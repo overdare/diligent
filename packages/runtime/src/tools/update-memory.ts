@@ -1,8 +1,8 @@
-// @summary Create, patch, replace or delete project memory files across sessions
+// @summary Upsert or delete project memory files across sessions
 
 import type { Tool, ToolContext, ToolResult } from "@diligent/core/tool-contract";
 import { z } from "zod";
-import { deleteMemory, type MemoryUpsertStatus, patchMemory, upsertMemory } from "../memory/repository";
+import { deleteMemory, type MemoryUpsertStatus, upsertMemory } from "../memory/repository";
 import { MemoryTypeSchema } from "../protocol/index";
 import { createUpdateMemoryRenderPayload } from "./render-payload";
 
@@ -15,20 +15,14 @@ const UPSERT_OUTPUT_PREFIX: Record<MemoryUpsertStatus, string> = {
 const updateMemorySchema = z
   .object({
     action: z
-      .enum(["upsert", "patch", "delete"])
+      .enum(["upsert", "delete"])
       .default("upsert")
-      .describe(
-        "Use patch for one correction, upsert for a new or fully rewritten note, delete to forget a whole note.",
-      ),
-    old_text: z
-      .string()
-      .optional()
-      .describe("Patch only: exact text occurring once in the current Markdown body, including whitespace."),
+      .describe("Memory operation. Use 'upsert' to create/update, 'delete' to remove by id."),
     id: z
       .string()
       .optional()
       .describe(
-        "Memory file name without '.md'. Required for patch and delete. Use the existing id for a rewrite; omit to create a new note.",
+        "Memory file name without '.md'. Required for delete. Pass the existing id to revise a note; omit it to create a new one.",
       ),
     type: MemoryTypeSchema.optional().describe(
       "Required for upsert. 'project': decisions with their reasons, constraints, and remaining work. 'reference': where external or long-form material lives. 'feedback': how the user wants work done, including corrections. 'user': facts about the user.",
@@ -41,23 +35,16 @@ const updateMemorySchema = z
     content: z
       .string()
       .optional()
-      .describe("For patch, only the literal replacement for old_text. For upsert, the complete Markdown body."),
+      .describe("Required for upsert. The complete revised Markdown body, including any exceptions that still apply."),
   })
   .superRefine((value, ctx) => {
-    if (value.action !== "upsert" && !value.id?.trim()) {
-      ctx.addIssue({ code: "custom", path: ["id"], message: `id is required for ${value.action}` });
-    }
-    if (value.action === "patch") {
-      if (!value.old_text?.trim())
-        ctx.addIssue({ code: "custom", path: ["old_text"], message: "Provide the original text" });
-      if (value.name !== undefined || value.type !== undefined) {
-        ctx.addIssue({ code: "custom", message: "Patch preserves name and type. Omit both fields." });
+    if (value.action === "delete") {
+      if (!value.id?.trim()) {
+        ctx.addIssue({ code: "custom", path: ["id"], message: "id is required when action is delete" });
       }
-    } else if (value.old_text !== undefined) {
-      ctx.addIssue({ code: "custom", path: ["old_text"], message: "old_text requires action='patch'" });
+      return;
     }
-    if (value.action === "delete") return;
-    if (value.action === "upsert" && !value.type) {
+    if (!value.type) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ["type"],
@@ -68,7 +55,7 @@ const updateMemorySchema = z
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ["content"],
-        message: `content is required for ${value.action}`,
+        message: "content is required when action is upsert",
       });
     }
   });
@@ -79,7 +66,7 @@ export function createUpdateMemoryTool(memoryPath: string, sessionId?: string): 
     description:
       "Create, update, or delete a project memory: one Markdown file in this project's memory directory plus its line in MEMORY.md, which later sessions in this project load at start. " +
       "Record what a later session would otherwise have to rediscover: decisions and why they were made, remaining work, where references live (link a path such as a docs/ file instead of copying it), and the user's durable preferences and corrections. " +
-      "Compare existing notes before writing. For a correction use action='patch', id, old_text and replacement content. Include description if the index summary also needs revision. Preserve exceptions and skip unchanged notes. Never merge just because wording is similar. " +
+      "Keep one topic per note. Read the full note before revising it. Upsert the same id with the complete revised content, preserving exceptions and unrelated constraints. Supply description if the custom summary needs changing. Skip unchanged notes. " +
       "Do not store the current request, step-by-step plans for this turn, or anything readable from the code, project docs, or git history. " +
       "Use action='delete' with id to remove a memory that is no longer true.",
     parameters: updateMemorySchema,
@@ -99,21 +86,6 @@ export function createUpdateMemoryTool(memoryPath: string, sessionId?: string): 
           output,
           render: createUpdateMemoryRenderPayload(args, output, false),
           metadata: { action: "delete", id: args.id, deleted: false },
-        };
-      }
-
-      if (args.action === "patch") {
-        const entry = await patchMemory(memoryPath, {
-          id: args.id!,
-          oldText: args.old_text!,
-          content: args.content!,
-          description: args.description,
-        });
-        const output = `Memory patched: ${entry.id} [${entry.type}] ${entry.description}`;
-        return {
-          output,
-          render: createUpdateMemoryRenderPayload(args, output, false),
-          metadata: { action: "patch", memoryId: entry.id, updated: true, status: "updated" },
         };
       }
 

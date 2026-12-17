@@ -43,7 +43,7 @@ export function createSearchMemoryTool(memoryPath: string): Tool<typeof searchMe
     description:
       "Search this project's memory files by exact id, id prefix, and/or keyword query, to recall project context or to find the memory to revise before updating or deleting it. " +
       "Use short keyword queries like 'combat damage' or 'publish' when you do not know the id. " +
-      `Results show up to ${MAX_PREVIEWS} previews. Use id alone for literal Markdown before patching. If truncated, read the memory file.`,
+      `Results show up to ${MAX_PREVIEWS} previews. Use id alone to read the original Markdown before updating a note. If truncated, read the memory file.`,
     parameters: searchMemorySchema,
     execute: async (args, _ctx: ToolContext): Promise<ToolResult> => {
       const id = args.id?.trim();
