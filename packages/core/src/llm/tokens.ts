@@ -9,7 +9,7 @@ import {
 } from "./tool-search-output";
 import type { ProviderName } from "./types";
 
-const CHARS_PER_TOKEN = 4;
+export const CHARS_PER_TOKEN = 4;
 
 // Images cost a roughly fixed, resolution-bounded number of tokens regardless of byte size: base64 is
 // transport only, decoded server-side before the vision encoder. Counting base64 length here would

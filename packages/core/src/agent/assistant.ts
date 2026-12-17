@@ -19,6 +19,7 @@ import { resolveMaxTokens } from "../llm/types";
 import { toToolInputSchema } from "../tool/input-schema";
 import type { Tool } from "../tool/types";
 import type { AssistantMessage, AssistantMessageTiming, Message } from "../types";
+import { checkpointTokens, InputPreviews, inputBudget } from "./input-budget";
 import type { AgentStream } from "./types";
 import { toSerializableError } from "./util/errors";
 
@@ -82,6 +83,8 @@ export async function streamAssistantMessage(
     signal?: AbortSignal;
     compactionSummary?: Record<string, unknown>;
     turnScope: StreamTurnScope;
+    inputPreviews?: InputPreviews;
+    freshStart?: number;
   },
   runtime: {
     tools: Tool[];
@@ -91,11 +94,16 @@ export async function streamAssistantMessage(
   stream: AgentStream,
   generateItemId: () => string,
 ): Promise<AssistantMessage> {
+  const { model } = request.config;
+  const tools = getModelVisibleTools(model, runtime.tools, messages);
+  const budget = inputBudget(model, runtime.systemPrompt, tools) - checkpointTokens(request.compactionSummary);
   const context: StreamContext = {
     localImageLoader: request.config.localImageLoader,
     systemPrompt: runtime.systemPrompt,
-    messages,
-    tools: getModelVisibleTools(request.config.model, runtime.tools, messages),
+    messages: await (request.inputPreviews ?? new InputPreviews()).fit(messages, model, budget, {
+      freshStart: request.freshStart,
+    }),
+    tools,
     compactionSummary: request.compactionSummary,
   };
 

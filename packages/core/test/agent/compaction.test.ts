@@ -289,7 +289,7 @@ describe("runCompaction", () => {
 
     const result = await runCompaction({
       messages,
-      model: { ...TEST_MODEL, provider: "openai" },
+      model: { ...TEST_MODEL, provider: "openai", contextWindow: 200_000 },
       systemPrompt: [],
       compactionConfig: { reservePercent: 16 },
       llmMsgStreamFn: makeStreamFn("unused summary"),
@@ -304,6 +304,32 @@ describe("runCompaction", () => {
     expect(result.compacted).toBe(true);
     expect(result.tokensBefore).toBeGreaterThanOrEqual(300_000);
     expect(result.tokensAfter).toBeLessThan(result.tokensBefore);
+  });
+
+  it("does not commit a smaller checkpoint that still overflows with the preserved prompt", async () => {
+    const messages = [userMsg("x".repeat(300_000))];
+    const fresh = userMsg("y".repeat(160_000));
+    const stream = new AgentStream();
+    const events: string[] = [];
+    stream.subscribe((event) => events.push(event.type));
+    const result = await runCompaction({
+      messages,
+      preservedMessages: [fresh],
+      model: TEST_MODEL,
+      systemPrompt: [],
+      compactionConfig: { reservePercent: 16 },
+      llmMsgStreamFn: makeStreamFn("unused"),
+      llmCompactionFn: async () => ({
+        status: "ok",
+        compactionSummary: { type: "compaction", encrypted_content: "z".repeat(260_000) },
+      }),
+      stream,
+    });
+
+    expect(result.compacted).toBe(false);
+    expect(result.messages).toEqual([...messages, fresh]);
+    expect(result.compactionSummary).toBeUndefined();
+    expect(events).not.toContain("compaction_end");
   });
 
   it("rejects a standard native candidate below the minimum without calling the adapter", async () => {

@@ -11,6 +11,7 @@ import type { Tool, ToolRunScope } from "../tool/types";
 import type { AssistantMessage, Message, ToolCallBlock } from "../types";
 import { getModelVisibleTools, streamAssistantMessage } from "./assistant";
 import { getCompactionDecision, runCompaction } from "./compaction";
+import { checkpointTokens, type InputPreviews, inputBudget } from "./input-budget";
 import type { AgentLoopHookDispatcher } from "./loop-hooks";
 import { runToolCalls } from "./tool";
 import type { AgentStopReason, AgentStream, CompactionConfig, QueuedSteeringMessage } from "./types";
@@ -39,6 +40,7 @@ export interface LoopRuntime {
   compactionSummary?: Record<string, unknown>;
   loopHooks: AgentLoopHookDispatcher;
   toolOutputStore?: ToolOutputFileStore;
+  inputPreviews: InputPreviews;
   hooks: {
     drainSteeringMessages: () => QueuedSteeringMessage[];
     steeringSignal: () => AbortSignal;
@@ -50,6 +52,7 @@ export interface LoopRuntime {
 }
 
 type LoopRequest = {
+  inputPreviews: InputPreviews;
   config: LoopConfig;
   streamFunction: StreamFunction;
   llmCompactionFn?: NativeCompactFn;
@@ -77,6 +80,8 @@ export async function runAgentLoop(
   const run = createRunScope(signal);
 
   const loopRequest = {
+    inputPreviews: runtime.inputPreviews,
+    freshStart: history.length,
     config,
     streamFunction,
     llmCompactionFn: runtime.llmCompactionFn,
@@ -123,6 +128,7 @@ export async function runAgentLoop(
       if (turnNumber > 1 && !continuingNativeSearch) {
         justCompacted = await compactIfNeeded(conversation, loopRequest, stream);
       }
+      loopRequest.freshStart = turnNumber === 1 ? freshUserIndex : conversation.length;
       stream.emit({ type: "turn_start", turnId });
 
       if (!continuingNativeSearch) {
@@ -177,10 +183,17 @@ export async function runAgentLoop(
               stream,
               turnNumber === 1 ? conversation.length - freshUserIndex : 0,
             );
-          } catch {
-            throw err;
+          } catch (failure) {
+            if (!(failure instanceof ProviderError) || failure.errorType !== ProviderErrorType.ContextOverflow) {
+              throw err;
+            }
           }
-          if (!compacted) throw err;
+          if (compacted) {
+            loopRequest.freshStart = turnNumber === 1 ? conversation.indexOf(userMessage) : conversation.length;
+          } else {
+            if (config.compaction?.enabled === false || signal.aborted) throw err;
+            if (!(await runtime.inputPreviews.recover(conversation, config.model, loopRequest.freshStart))) throw err;
+          }
           retriedAfterContextOverflow = true;
         }
       }
@@ -320,13 +333,28 @@ async function compactIfNeeded(
     return false;
   }
 
-  const decision = getCompactionDecision(
-    decisionMessages,
-    request.config.model.contextWindow,
+  const { model, systemPrompt, tools } = request.config;
+  let decision = getCompactionDecision(
+    request.inputPreviews.project(decisionMessages),
+    model.contextWindow,
     config.reservePercent,
-    request.config.model.provider,
+    model.provider,
   );
   if (!decision.shouldCompact || request.proactiveCompactionFailed) return false;
+
+  // Do not compact a reusable prefix just because the new prompt cannot fit alongside it.
+  if (preservedMessages.length && messages.length) {
+    const budget = inputBudget(model, systemPrompt, getModelVisibleTools(model, tools, messages));
+    const remaining = budget - checkpointTokens(request.compactionSummary);
+    if (decision.estimatedTokens > remaining) {
+      const fitted = await request.inputPreviews.fit(decisionMessages, model, remaining, {
+        freshStart: messages.length,
+        freshOnly: true,
+      });
+      decision = getCompactionDecision(fitted, model.contextWindow, config.reservePercent, model.provider);
+      if (!decision.shouldCompact) return false;
+    }
+  }
 
   request.logger.info("compaction_triggered", {
     message: `[agent:compaction] triggered source=${decision.source} estimatedTokens=${decision.estimatedTokens} thresholdTokens=${decision.thresholdTokens} reserveTokens=${decision.reserveTokens}`,
@@ -426,6 +454,7 @@ async function applyCompaction(
     compactionSummary: request.compactionSummary,
     sessionId: request.sessionId,
     localImageLoader: request.config.localImageLoader,
+    inputPreviews: request.inputPreviews,
     compactionConfig: config,
     llmMsgStreamFn: request.streamFunction,
     llmCompactionFn: request.llmCompactionFn,
