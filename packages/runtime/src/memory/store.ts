@@ -1,6 +1,6 @@
 // @summary Markdown memory directory: one frontmatter file per memory plus the MEMORY.md index
 import { randomUUID } from "node:crypto";
-import { lstat, mkdir, readdir, rename, rm, stat } from "node:fs/promises";
+import { mkdir, readdir, rename, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { stringify as stringifyYaml } from "yaml";
 import { parseYamlFrontmatter } from "../frontmatter/yaml";
@@ -16,7 +16,7 @@ import type { MemoryEntry } from "./types";
  */
 export const MEMORY_INDEX_FILENAME = "MEMORY.md";
 /** `- [title](<id>.md)` index lines; a title escapes "[", "]", and "\" with a backslash. */
-const INDEX_LINK_PATTERN = /^[ \t]*[-*][ \t]*\[((?:\\.|[^\]\\\r\n])*)\]\((?:\.\/)?([^)\s]+)\.md\)(.*)$/gm;
+const INDEX_LINK_PATTERN = /^[ \t]*[-*][ \t]*\[((?:\\.|[^\]\\\r\n])*)\]\((?:\.\/)?([^)\s]+)\.md\)/;
 
 const MEMORY_INDEX_HEADER = "# Memory Index";
 const MEMORY_FILE_EXTENSION = ".md";
@@ -51,19 +51,13 @@ export async function listMemoryFileIds(memoryPath: string): Promise<string[]> {
 }
 
 /** Read one memory file, or undefined when it does not exist. */
-export async function readMemoryFile(
-  memoryPath: string,
-  id: string,
-  options?: { maxBytes: number },
-): Promise<MemoryFile | undefined> {
+export async function readMemoryFile(memoryPath: string, id: string): Promise<MemoryFile | undefined> {
   const path = memoryFilePath(memoryPath, id);
-  // Unprompted reads must not follow a link or load an arbitrarily large note.
-  const inspect = options ? lstat : stat;
-  const info = await inspect(path).catch((error: NodeJS.ErrnoException) => {
+  const info = await stat(path).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return undefined;
     throw error;
   });
-  if (!info?.isFile() || (options && info.size > options.maxBytes)) return undefined;
+  if (!info?.isFile()) return undefined;
   return parseMemoryFile(id, await Bun.file(path).text(), path, info.mtime);
 }
 
@@ -95,18 +89,14 @@ export async function readMemory(memoryPath: string): Promise<MemoryEntry[]> {
   return entries.sort((left, right) => right.modified.localeCompare(left.modified) || left.id.localeCompare(right.id));
 }
 
-export function* memoryIndexEntries(index: string) {
-  for (const match of index.matchAll(INDEX_LINK_PATTERN)) {
-    const title = match[1].replace(/\\(.)/g, "$1").trim();
-    yield { id: match[2], title, description: match[3] };
-  }
-}
-
 /** Entry titles by id, taken from the index link text; the first non-empty link to an id wins. */
 export function readIndexTitles(index: string): Map<string, string> {
   const titles = new Map<string, string>();
-  for (const { id, title } of memoryIndexEntries(index)) {
-    if (title && !titles.has(id)) titles.set(id, title);
+  for (const line of index.split("\n")) {
+    const match = INDEX_LINK_PATTERN.exec(line);
+    if (!match) continue;
+    const title = match[1].replace(/\\(.)/g, "$1").trim();
+    if (title && !titles.has(match[2])) titles.set(match[2], title);
   }
   return titles;
 }
@@ -174,11 +164,10 @@ export function formatIndexLine(entry: Pick<MemoryEntry, "id" | "name" | "descri
 
 /** Replace the index line linking to `id`, or append one. Other lines, including other tools' edits, are kept. */
 export function upsertIndexLine(index: string, id: string, line: string): string {
-  const pattern = indexLinkPattern(id);
   const lines = index.trim() ? index.replace(/\n+$/, "").split("\n") : [MEMORY_INDEX_HEADER, ""];
   let replaced = false;
   const next = lines.flatMap((current) => {
-    if (!pattern.test(current)) return [current];
+    if (INDEX_LINK_PATTERN.exec(current)?.[2] !== id) return [current];
     if (replaced) return [];
     replaced = true;
     return [line];
@@ -189,9 +178,8 @@ export function upsertIndexLine(index: string, id: string, line: string): string
 
 /** Remove every index line linking to `id`. */
 export function removeIndexLines(index: string, id: string): string {
-  const pattern = indexLinkPattern(id);
   const lines = index.split("\n");
-  const next = lines.filter((line) => !pattern.test(line));
+  const next = lines.filter((line) => INDEX_LINK_PATTERN.exec(line)?.[2] !== id);
   return next.length === lines.length ? index : next.join("\n");
 }
 
@@ -249,11 +237,6 @@ function parseMemoryFile(id: string, text: string, path: string, mtime: Date): M
 // biome-ignore lint/plugin/no-tiny-function: read, write, and delete must resolve the same file layout
 function memoryFilePath(memoryPath: string, id: string): string {
   return join(memoryPath, `${id}${MEMORY_FILE_EXTENSION}`);
-}
-
-function indexLinkPattern(id: string): RegExp {
-  const escaped = `${id}${MEMORY_FILE_EXTENSION}`.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`\\]\\((?:\\./)?${escaped}\\)`);
 }
 
 // biome-ignore lint/plugin/no-tiny-function: three frontmatter fields share one coercion rule

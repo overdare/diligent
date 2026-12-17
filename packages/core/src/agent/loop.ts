@@ -30,7 +30,6 @@ interface LoopConfig {
 
 export interface LoopRuntime {
   config: LoopConfig;
-  promptContext?: string;
   streamFunction: StreamFunction;
   llmCompactionFn?: NativeCompactFn;
   stream: AgentStream;
@@ -158,19 +157,8 @@ export async function runAgentLoop(
       let assistantMessage: AssistantMessage | undefined;
       for (let attempt = 0; attempt < 2; attempt++) {
         try {
-          // Keep transient evidence out of hooks, compaction, and the transcript. After compaction
-          // only include it if the original request is still part of the conversation.
-          const position = runtime.promptContext ? conversation.lastIndexOf(userMessage) : -1;
-          let messages = conversation;
-          if (position >= 0 && runtime.promptContext) {
-            messages = conversation.toSpliced(position, 0, {
-              role: "user",
-              content: runtime.promptContext,
-              timestamp: userMessage.timestamp,
-            });
-          }
           assistantMessage = await streamAssistantMessage(
-            messages,
+            conversation,
             loopRequest,
             { tools: config.tools, systemPrompt: config.systemPrompt, providerStream },
             stream,

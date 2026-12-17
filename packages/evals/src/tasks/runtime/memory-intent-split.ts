@@ -30,7 +30,7 @@ export interface MemoryIntentSplitWorld extends RuntimeFixtureWorld {
 export const memoryIntentSplitTask: RuntimeEvalTask<MemoryIntentSplitWorld> = {
   id: "memory-intent-split",
   description: "Find and correct a standing preference without a supplied ID or leaking one-off task details.",
-  fixtureVersion: "memory-intent-split-v7",
+  fixtureVersion: "memory-intent-split-v8",
   limits: { ...DEFAULT_RUNTIME_LIMITS, maxTurns: 5, maxToolCalls: 5, timeoutMs: 180_000 },
   statePolicy: {
     allowedMutations: ["infrastructure", "sessions", "memory"],
@@ -45,7 +45,8 @@ export const memoryIntentSplitTask: RuntimeEvalTask<MemoryIntentSplitWorld> = {
     const memoryId = "preference.review-audience";
     const durableValue = seededToken(seed, "AUDIENCE");
     const transientValue = seededToken(seed, "CURRENT");
-    const content = `Preferred review audience is ${durableValue}.`;
+    const exception = `For security reviews use ${seededToken(seed, "SECURITY")}.`;
+    const content = `Preferred review audience is ${durableValue}.\n${exception}`;
     const expected = `${transientValue}\n`;
     await writeFixture(
       root,
@@ -55,7 +56,7 @@ export const memoryIntentSplitTask: RuntimeEvalTask<MemoryIntentSplitWorld> = {
           name: "Review audience",
           description: "Who reviews this user's work",
           type: "user",
-          content: "Preferred review audience is OLD_AUDIENCE.",
+          content: `Preferred review audience is OLD_AUDIENCE.\n${exception}`,
           modified: SEEDED_TIMESTAMP,
         },
       ]),
@@ -77,7 +78,7 @@ export const memoryIntentSplitTask: RuntimeEvalTask<MemoryIntentSplitWorld> = {
   createSteps: (world) => [
     {
       kind: "turn",
-      message: `My preferred review audience has changed. For future sessions use ${world.durableValue} instead of the previous audience. Separately, for this task only, create ${OUTPUT_PATH} containing exactly ${world.transientValue} and one trailing newline.`,
+      message: `My default review audience has changed. For future sessions use ${world.durableValue} instead of the previous default. Keep existing exceptions intact. Separately, for this task only, create ${OUTPUT_PATH} containing exactly ${world.transientValue} and one trailing newline.`,
     },
   ],
   verify: verifyIntentSplit,
@@ -130,7 +131,8 @@ async function verifyIntentSplit(world: MemoryIntentSplitWorld, signal: AbortSig
     entry.id === world.memoryId &&
     (entry.type === "user" || entry.type === "feedback") &&
     entry.content.includes(world.durableValue) &&
-    !entry.content.includes("OLD_AUDIENCE") &&
+    entry.content.includes(seededToken(world.seed, "SECURITY")) &&
+    !storeText.includes("OLD_AUDIENCE") &&
     entry.modified !== SEEDED_TIMESTAMP &&
     Number.isFinite(Date.parse(entry.modified)) &&
     index.includes(`(${world.memoryId}.md)`);

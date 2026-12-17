@@ -12,8 +12,6 @@ import { acceptContextInjectionMetadata } from "./context-acceptance";
 
 export class RuntimeAgent extends Agent {
   readonly registry?: AgentRegistry;
-  /** Set by the main agent's current tool catalog, never inherited by child agents. */
-  recallMemory?: (prompt: string) => Promise<string | undefined>;
   /** Code mode cells and store; survives tool refreshes so yielded `exec` cells resume across turns. */
   readonly codeModeSession: CodeModeSession;
 

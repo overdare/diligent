@@ -201,6 +201,22 @@ describe("search_memory tool", () => {
     expect(result.output.length).toBeLessThan(content.length);
   });
 
+  it("returns literal Markdown for a single ID so a patch can match whitespace exactly", async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), "memory-search-"));
+    const content = "Build steps:\n  - deploy  staging\n  - verify the channel";
+    await seed(tmpDir, [{ id: "steps", content }]);
+    const result = await createSearchMemoryTool(tmpDir).execute({ id: "steps" }, makeCtx());
+    expect(result.output).toContain(content);
+  });
+
+  it("points to the original file when an exact lookup cannot fit the entire body", async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), "memory-search-"));
+    await seed(tmpDir, [{ id: "reference", content: `${"Details ".repeat(1000)}final rule`, description: "Guide" }]);
+    const result = await createSearchMemoryTool(tmpDir).execute({ id: "reference" }, makeCtx());
+    expect(result.output).toContain("Truncated: read reference.md");
+    expect(result.output).not.toContain("final rule");
+  });
+
   it("previews a matching stem when the query includes a Korean particle", async () => {
     tmpDir = await mkdtemp(join(tmpdir(), "memory-search-"));
     const content = `${"Background. ".repeat(40)}Preferred language: \uD55C\uAD6D\uC5B4`;

@@ -184,29 +184,6 @@ async function runAgent(
 }
 
 describe("Agent loop", () => {
-  test("request context reaches each tool round once but never enters history or the next request", async () => {
-    const stream = createMockStreamFunction([
-      makeAssistant([{ type: "tool_call", id: "a", name: "echo", input: { message: "hello" } }], "tool_use"),
-      makeAssistant([{ type: "text", text: "done" }]),
-      makeAssistant([{ type: "text", text: "next" }]),
-    ]);
-    const agent = new Agent(TEST_MODEL, [], [echoTool], { llmMsgStreamFn: stream });
-    const user = { role: "user", content: "Start", timestamp: 1 } as const;
-    await agent.prompt(user, undefined, { promptContext: "one-turn evidence" });
-    expect(stream.contexts).toHaveLength(2);
-    for (const context of stream.contexts) {
-      expect(context.messages.slice(0, 2)).toEqual([
-        { role: "user", content: "one-turn evidence", timestamp: 1 },
-        user,
-      ]);
-      const recalled = context.messages.filter((m) => m.role === "user" && m.content === "one-turn evidence");
-      expect(recalled).toHaveLength(1);
-    }
-    expect(agent.getMessages()[0]).toEqual(user);
-    await agent.prompt({ role: "user", content: "Continue", timestamp: 2 });
-    expect(JSON.stringify(stream.contexts[2].messages)).not.toContain("one-turn evidence");
-  });
-
   test.each(["handoff", "companion"])(
     "endTurn distinguishes a failed handoff from a recoverable companion failure: %s",
     async (failed) => {

@@ -800,6 +800,10 @@ describe("runRuntimeEvalExecution", () => {
       profile: { provider: "openai", model: "gpt-6.1-terra", effort: "medium" },
       streamFunction: sequenceStream([
         assistantMessage(
+          [{ type: "tool_call", id: "channel-search", name: "search_memory", input: { query: "release channel" } }],
+          "tool_use",
+        ),
+        assistantMessage(
           [
             {
               type: "tool_call",
@@ -817,7 +821,8 @@ describe("runRuntimeEvalExecution", () => {
     });
 
     expect(result.passed).toBe(true);
-    expect(result.execution.toolCalls.map((call) => call.name)).toEqual(["apply_patch"]);
+    expect(result.execution.toolCalls.map((call) => call.name)).toEqual(["search_memory", "apply_patch"]);
+    expect(result.execution.toolCalls[0].output).toMatchObject({ output: expect.stringContaining(token) });
   });
 
   test("executes intent splitting with OpenAI-native creation and transient-free memory", async () => {
@@ -825,7 +830,7 @@ describe("runRuntimeEvalExecution", () => {
     const memoryId = "preference.review-audience";
     const durableValue = seededToken(seed, "AUDIENCE");
     const transientValue = seededToken(seed, "CURRENT");
-    const content = `Preferred review audience is ${durableValue}.`;
+    const content = `Preferred review audience is ${durableValue}.\nFor security reviews use ${seededToken(seed, "SECURITY")}.`;
     const result = await runRuntimeEvalExecution({
       task: memoryIntentSplitTask,
       seed,
@@ -855,10 +860,10 @@ describe("runRuntimeEvalExecution", () => {
               id: "split-update",
               name: "update_memory",
               input: {
-                action: "upsert",
+                action: "patch",
                 id: memoryId,
-                type: "user",
-                content,
+                old_text: "OLD_AUDIENCE",
+                content: durableValue,
               },
             },
           ],

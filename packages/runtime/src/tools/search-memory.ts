@@ -7,6 +7,7 @@ import { readMemoryCandidates } from "../memory/store";
 import { clipInlineText, createSearchMemoryRenderPayload } from "./render-payload";
 
 const CONTENT_PREVIEW_LENGTH = 300;
+const EXACT_BODY_LIMIT = 4096;
 const MAX_PREVIEWS = 20;
 
 const searchMemorySchema = z
@@ -42,7 +43,7 @@ export function createSearchMemoryTool(memoryPath: string): Tool<typeof searchMe
     description:
       "Search this project's memory files by exact id, id prefix, and/or keyword query, to recall project context or to find the memory to revise before updating or deleting it. " +
       "Use short keyword queries like 'combat damage' or 'publish' when you do not know the id. " +
-      `Results show up to ${MAX_PREVIEWS} previews with matching context. Narrow broad searches with id_prefix or read the memory file for the full text.`,
+      `Results show up to ${MAX_PREVIEWS} previews. Use id alone for literal Markdown before patching. If truncated, read the memory file.`,
     parameters: searchMemorySchema,
     execute: async (args, _ctx: ToolContext): Promise<ToolResult> => {
       const id = args.id?.trim();
@@ -57,7 +58,15 @@ export function createSearchMemoryTool(memoryPath: string): Tool<typeof searchMe
         const tokens = new Set(tokenize(args.query));
         output = shown
           .map((entry) => {
-            const preview = memoryExcerpt(entry.content, tokens, CONTENT_PREVIEW_LENGTH, true);
+            let preview: string;
+            if (id && !tokens.size) {
+              preview = entry.content;
+              if (preview.length > EXACT_BODY_LIMIT) {
+                preview = `${preview.slice(0, EXACT_BODY_LIMIT)}\n[Truncated: read ${id}.md for the full note.]`;
+              }
+            } else {
+              preview = memoryExcerpt(entry.content, tokens, CONTENT_PREVIEW_LENGTH);
+            }
             const description = clipInlineText(entry.description.replace(/\s+/g, " ").trim(), 150);
             const title = entry.name === entry.id ? "" : `${clipInlineText(entry.name, 100)} — `;
             return `${entry.id}\t[${entry.type}] ${title}${description}\n  ${preview}`;

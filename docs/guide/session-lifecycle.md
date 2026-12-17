@@ -292,21 +292,6 @@ cadence. The built-in main-Agent memory reminder uses the same mechanism and is 
 `update_memory` after that many agent turns without a successful `update_memory` call. It never fires only
 because the context was compacted, and `memory.enabled: false` turns it off.
 
-For each new user request, the main session looks up related notes in the current project's `MEMORY.md`.
-It matches words in IDs and titles, or multiple words in descriptions, including entries beyond the startup
-prefix. Only the top three candidate files are read. The model gets short excerpts for this request, not a
-new transcript entry. An unrelated request, a child agent or an automatic goal turn does not trigger a model
-call for memory. There is no background worker or shutdown step. `memory.enabled: false` disables automatic
-recall, as does removing `search_memory` from the available tools.
-
-When you correct a standing rule, the agent is instructed to compare the related notes and revise the matching
-ID before it finishes. A one-time exception does not replace a standing preference. This is a model decision,
-not an automatic merge or deletion. Check the tool result to confirm a save.
-
-Ask the agent to search project memory even if a note is absent from the startup index. `search_memory` matches
-ID, title, description and body. Exact ID and title matches rank first. A search shows up to 20 previews with
-the total count when more match. Narrow the results with an ID, ID prefix or more specific keywords.
-
 Built-in reminders use the same runtime hook. The hook counts agent turns, resets the cadence,
 and wraps reminder text in `<system-reminder>`. Each reminder policy supplies its own text,
 what counts as progress, and any immediate trigger. For example, compaction can trigger
@@ -332,6 +317,28 @@ Current hook events:
   an unexpected turn error. Synchronous Stop handlers settle before `turn/completed` or `turn/interrupted` is emitted.
   Runtime isolates and ignores all Stop outputs and errors. They never add model context, accept or reject an answer,
   or trigger another model run.
+
+## Looking up and correcting project memory
+
+The startup prompt includes a bounded `MEMORY.md` index, not the bodies of matching notes. For a request
+that depends on past decisions, the agent can follow a link or use `search_memory` to find a note outside
+the visible index. Self-contained tasks need no lookup. There is no per-request scan or background model.
+
+`search_memory` ranks exact IDs and titles first and shows up to 20 previews. Narrow a large result by ID
+or prefix. An ID-only lookup preserves Markdown whitespace for copying a precise passage. If the result is
+truncated, read the original file before editing.
+
+For example, a note might say "Use English for reviews. Keep the release checklist." To change only the
+language for future reviews, call `update_memory` with:
+
+```json
+{ "action": "patch", "id": "review-style", "old_text": "English", "content": "French" }
+```
+
+A patch requires one exact occurrence in the current note. Missing, ambiguous or unchanged text fails without
+rewriting the file. Supply `description` if the index summary needs a separate correction. Use `upsert` for a
+new note or a complete rewrite and `delete` only to forget the whole note. A one-time exception should not
+change the standing rule. The agent decides when to save; a successful tool result confirms the write.
 
 ## Manual compaction
 

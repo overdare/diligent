@@ -16,6 +16,7 @@ export interface SearchRenderInput {
 
 export interface UpdateMemoryRenderInput {
   action?: string;
+  old_text?: string;
   id?: string;
   type?: string;
   name?: string;
@@ -289,7 +290,7 @@ export function createUpdateMemoryRenderPayload(
   isError: boolean,
 ): ToolRenderPayload | undefined {
   const actionValue = typeof input.action === "string" ? input.action : "upsert";
-  const action = actionValue === "delete" ? "delete" : "upsert";
+  const action = actionValue === "delete" || actionValue === "patch" ? actionValue : "upsert";
   const id = typeof input.id === "string" ? input.id.trim() : "";
   const typeValue = typeof input.type === "string" ? input.type.trim() : "";
   const name = typeof input.name === "string" ? input.name.trim() : "";
@@ -303,6 +304,7 @@ export function createUpdateMemoryRenderPayload(
     ...(typeValue ? [{ key: "type", value: typeValue }] : []),
     ...(name ? [{ key: "name", value: clipInlineText(name, 140) }] : []),
     ...(description ? [{ key: "description", value: clipInlineText(description, 140) }] : []),
+    ...(action === "patch" && input.old_text ? [{ key: "old_text", value: clipInlineText(input.old_text, 140) }] : []),
     ...(contentPreview ? [{ key: "content", value: contentPreview }] : []),
   ];
 
@@ -382,9 +384,9 @@ function buildPatchFileLabel(file: DiffFile): string {
 export function buildMemoryInputSummary(input: UpdateMemoryRenderInput, contentPreview: string): string | undefined {
   const actionValue = typeof input.action === "string" ? input.action : "upsert";
   const id = typeof input.id === "string" ? input.id.trim() : "";
-  if (actionValue === "delete") {
-    if (id) return summarizeRenderText(`delete ${id}`, 120);
-    return "delete";
+  if (actionValue === "delete" || actionValue === "patch") {
+    if (id) return summarizeRenderText(`${actionValue} ${id}`, 120);
+    return actionValue;
   }
 
   const typeValue = typeof input.type === "string" ? input.type.trim() : "";

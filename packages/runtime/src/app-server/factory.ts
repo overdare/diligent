@@ -23,7 +23,6 @@ import { getGlobalConfigPath, saveGlobalModel } from "../config/writer";
 import { createGoalContextHook } from "../goals/tools";
 import { createLocalImageLoader, type DiligentPaths, ensureDiligentDir, toolOutputStore } from "../infrastructure";
 import { loadMemorySection } from "../memory";
-import { recallMemory } from "../memory/recall";
 import { withToolInstructions } from "../prompt/tool-instructions";
 import { type ActiveSkills, loadActiveSkills, renderSkillsSection, type SkillMetadata } from "../skills";
 import {
@@ -299,12 +298,7 @@ async function buildRuntimeAgentTools(
     model.provider,
     toolSearchPolicy,
   );
-  const canRecall = filteredTools.some((tool) => tool.name === "search_memory");
-  let recall: RuntimeAgent["recallMemory"];
-  if (canRecall) {
-    recall = (prompt) => recallMemory(paths.memory, prompt, runtimeConfig.diligent.memory);
-  }
-  return { tools, registry: toolsResult.registry, codeModeSession, availableTools: filteredTools, recall };
+  return { tools, registry: toolsResult.registry, codeModeSession, availableTools: filteredTools };
 }
 
 async function createRuntimeAgent(args: AgentAssemblyOptions): Promise<RuntimeAgent> {
@@ -318,7 +312,7 @@ async function createRuntimeAgent(args: AgentAssemblyOptions): Promise<RuntimeAg
     await getPaths(cwd),
     runtimeConfig.diligent.memory,
   );
-  const { tools, registry, codeModeSession, availableTools, recall } = await buildRuntimeAgentTools(
+  const { tools, registry, codeModeSession, availableTools } = await buildRuntimeAgentTools(
     args,
     systemPrompt,
     activeSkills,
@@ -352,7 +346,7 @@ async function createRuntimeAgent(args: AgentAssemblyOptions): Promise<RuntimeAg
       logger: loopHookLogger,
     }),
   );
-  const agent = new RuntimeAgent(
+  return new RuntimeAgent(
     model,
     applyModeToPrompt(activeMode, withToolInstructions(promptSections, availableTools)),
     tools,
@@ -374,8 +368,6 @@ async function createRuntimeAgent(args: AgentAssemblyOptions): Promise<RuntimeAg
     registry,
     codeModeSession,
   );
-  agent.recallMemory = recall;
-  return agent;
 }
 
 export interface CreateAppServerConfigOptions {
@@ -494,7 +486,7 @@ export function createAppServerConfig(opts: CreateAppServerConfigOptions): Dilig
     refreshAgentTools: async (agent, request) => {
       const activeSkills = await loadSkills(request.cwd);
       const systemPrompt = withSkills(agent.systemPrompt, activeSkills.skills);
-      const { tools, availableTools, recall } = await buildRuntimeAgentTools(
+      const { tools, availableTools } = await buildRuntimeAgentTools(
         {
           ...assemblyOptions,
           request: { ...request, existingAgent: agent },
@@ -503,7 +495,6 @@ export function createAppServerConfig(opts: CreateAppServerConfigOptions): Dilig
         activeSkills,
       );
       agent.tools = tools;
-      agent.recallMemory = recall;
       agent.systemPrompt = withToolInstructions(systemPrompt, availableTools);
     },
     getGoalsConfig: () => runtimeConfig.diligent.goals,

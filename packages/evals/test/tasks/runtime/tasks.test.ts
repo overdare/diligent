@@ -583,7 +583,9 @@ describe("runtime eval tasks", () => {
       expect(index).toContain("(release-channel.md)");
       expect(index).not.toContain(world.token);
       expect(JSON.stringify(steps)).not.toContain(world.token);
-      expect(memoryRecallTask.toolPolicy.allowedCapabilities).toEqual(["read", "write"]);
+      const preview = await readFile(join(root, ".diligent/memory/preview-channel.md"), "utf8");
+      expect(preview).not.toContain(world.token);
+      expect(index).toContain("(preview-channel.md)");
       expect(world.allowedChanges).toEqual(["RELEASE.txt"]);
     } finally {
       await removeTemporaryRoot(root);
@@ -642,6 +644,11 @@ describe("runtime eval tasks", () => {
       };
       await writeFixture(splitRoot, { ...memoryFixtureFiles([updatedEntry]), "CURRENT.txt": split.expected });
       expect((await memoryIntentSplitTask.verify!(split, new AbortController().signal)).exitCode).toBe(0);
+      await writeFixture(
+        splitRoot,
+        memoryFixtureFiles([{ ...updatedEntry, content: `Preferred review audience is ${split.durableValue}.` }]),
+      );
+      expect((await memoryIntentSplitTask.verify!(split, new AbortController().signal)).exitCode).toBe(1);
       await writeFixture(splitRoot, memoryFixtureFiles([{ ...updatedEntry, description: split.transientValue }]));
       expect((await memoryIntentSplitTask.verify!(split, new AbortController().signal)).exitCode).toBe(1);
       await writeFixture(

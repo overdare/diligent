@@ -15,8 +15,7 @@ import { createYoloPermissionEngine } from "../../src/approval";
 import type { RuntimeConfig } from "../../src/config/runtime";
 import { toolOutputStore } from "../../src/infrastructure";
 
-import { deleteMemory, upsertMemory } from "../../src/memory/repository";
-import { SessionManager } from "../../src/session/manager";
+import { upsertMemory } from "../../src/memory/repository";
 import type { BundledToolProvider, BundledToolProviderContext } from "../../src/tools/bundled-provider";
 import { makeAssistant, makeStreamFn } from "../helpers/collab";
 
@@ -773,23 +772,29 @@ describe("createAppServerConfig", () => {
     expect(registry.getKnownAgents()).toEqual(children);
   });
 
-  it("recalls live notes only for the current project's user prompts, without persisting the excerpts", async () => {
-    const root = await mkdtemp(join(tmpdir(), "memory-recall-"));
+  it("uses the thread's project for its index and on-demand search without injecting matching bodies", async () => {
+    const root = await mkdtemp(join(tmpdir(), "memory-project-"));
     tempHomes.push(root);
     const cwd = join(root, "other");
     const inputs: string[] = [];
-    const stream = makeStreamFn(Array.from({ length: 5 }, () => makeAssistant("done")));
+    const stream = makeStreamFn([makeAssistant("done")]);
     const runtimeConfig = makeRuntimeConfig({
+      diligent: { tools: { codeMode: "off" } },
       streamFunction: (model, context, options) => {
-        inputs.push(JSON.stringify(context.messages));
+        inputs.push(JSON.stringify([context.systemPrompt, context.messages]));
         return stream(model, context, options);
       },
     });
     const config = createAppServerConfig({ cwd: root, runtimeConfig });
-    const paths = await config.resolvePaths(cwd);
-    const startup = await config.resolvePaths(root);
-    const note = { id: "pr-style", type: "feedback", description: "PR language" } as const;
-    await upsertMemory(startup.memory, { ...note, content: "Other workspace only" });
+    for (const project of [root, cwd]) {
+      const paths = await config.resolvePaths(project);
+      await upsertMemory(paths.memory, {
+        id: "release",
+        type: "feedback",
+        description: project === root ? "Parent policy" : "Local policy",
+        content: project === root ? "Parent channel" : "Local channel",
+      });
+    }
     const agent = await config.createAgent({
       cwd,
       mode: "default",
@@ -798,60 +803,17 @@ describe("createAppServerConfig", () => {
       approve: async () => "once",
       ask: async () => null,
     });
-    expect(JSON.stringify(agent.systemPrompt)).not.toContain("PR language");
-    const manager = new SessionManager({ cwd, paths, agent });
-    await manager.create();
-    await upsertMemory(paths.memory, { ...note, content: "Use Korean prose" });
-    const message = { role: "user", content: "Open a PR", timestamp: Date.now() } as const;
-    await manager.run(message);
-    await manager.runWithOutcome(message, { internal: { source: "goal" } });
-    await manager.runWithOutcome(message, { observationPrompt: "<AttachedContext>\nPR\n</AttachedContext>\nhello" });
-    await upsertMemory(paths.memory, { ...note, content: "Use English prose" });
-    await manager.run(message);
-    await deleteMemory(paths.memory, note.id);
-    await manager.run(message);
-    expect(inputs).toHaveLength(5);
-    expect(inputs[0]).toContain("Use Korean prose");
-    expect(inputs[1]).not.toContain("Use Korean prose");
-    expect(inputs[2]).not.toContain("Use Korean prose");
-    expect(inputs[3]).toContain("Use English prose");
-    expect(inputs[4]).not.toContain("Use English prose");
-    expect(inputs.join("")).not.toContain("Other workspace only");
-    expect(JSON.stringify(manager.getContext())).not.toContain("prose");
-  });
-
-  it.each(["disabled", "filtered"])("does not recall with %s memory access", async (reason) => {
-    const cwd = await mkdtemp(join(tmpdir(), "memory-gate-"));
-    tempHomes.push(cwd);
-    const inputs: string[] = [];
-    const stream = makeStreamFn([makeAssistant("done")]);
-    const runtimeConfig = makeRuntimeConfig({
-      diligent: { memory: { enabled: reason !== "disabled" } },
-      streamFunction: (model, context, options) => {
-        inputs.push(JSON.stringify(context.messages));
-        return stream(model, context, options);
-      },
-    });
-    const config = createAppServerConfig({
-      cwd,
-      runtimeConfig,
-      transformTools: (tools) => tools.filter((tool) => reason !== "filtered" || tool.name !== "search_memory"),
-    });
-    const paths = await config.resolvePaths(cwd);
-    const agent = await config.createAgent({
-      cwd,
-      mode: "default",
-      effort: "medium",
-      model: runtimeConfig.model,
-      approve: async () => "once",
-      ask: async () => null,
-    });
-    await upsertMemory(paths.memory, { id: "release", type: "feedback", content: "Private rule" });
-    const manager = new SessionManager({ cwd, paths, agent });
-    await manager.create();
-    await manager.run({ role: "user", content: "Prepare release", timestamp: Date.now() });
-    expect(inputs).toHaveLength(1);
-    expect(inputs[0]).not.toContain("Private rule");
+    await agent.prompt({ role: "user", content: "Translate the word release", timestamp: Date.now() });
+    expect(inputs[0]).toContain("Local policy");
+    expect(inputs[0]).not.toContain("Parent policy");
+    expect(inputs[0]).not.toContain("Local channel");
+    const search = agent.tools.find((tool) => tool.name === "search_memory")!;
+    const result = await search.execute(
+      { query: "release" },
+      { toolCallId: "lookup", signal: new AbortController().signal, abort() {} },
+    );
+    expect(result.output).toContain("Local channel");
+    expect(result.output).not.toContain("Parent channel");
   });
 
   it("reads the latest persisted memory whenever it creates an agent", async () => {
