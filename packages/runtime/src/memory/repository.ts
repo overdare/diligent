@@ -73,28 +73,23 @@ export function upsertMemory(memoryPath: string, input: MemoryUpsertInput): Prom
         id = duplicate.id;
         existing = await readMemoryFile(memoryPath, id);
         status = "duplicate";
-      } else {
-        const taken = new Set((await listMemoryFileIds(memoryPath)).map((fileId) => fileId.toLowerCase()));
-        id = allocateMemoryId(
-          input.name?.trim() || input.description?.trim() || summarizeMemoryContent(content),
-          taken,
-        );
-        status = "created";
       }
     }
 
     const previous = existing?.entry;
+    if (existing && !previous) throw new Error(`Cannot overwrite ${id}.md: not a valid memory file.`);
+    const description = input.description?.trim() || previous?.description || summarizeMemoryContent(content);
+    if (!id) {
+      const taken = new Set((await listMemoryFileIds(memoryPath)).map((fileId) => fileId.toLowerCase()));
+      id = allocateMemoryId(input.name?.trim() || description, taken);
+      status = "created";
+    }
     const index = await readIndexSnapshot(memoryPath);
     const sessionId = previous?.sessionId ?? input.sessionId;
-    const name = input.name?.trim() || readIndexTitles(index ?? "").get(id) || previous?.name || id;
-    let description = input.description?.trim();
-    if (!description) {
-      if (previous && normalizeContent(previous.content) === normalizeContent(content)) {
-        description = previous.description;
-      } else {
-        description = summarizeMemoryContent(content);
-      }
-    }
+    const name = (input.name?.trim() || readIndexTitles(index ?? "").get(id) || previous?.name || id).replace(
+      /[\r\n]+/g,
+      " ",
+    );
     const entry: MemoryEntry = {
       id,
       name,
@@ -117,6 +112,8 @@ export function deleteMemory(memoryPath: string, id: string): Promise<boolean> {
   const trimmed = id.trim();
   if (!isMemoryId(trimmed)) return Promise.resolve(false);
   return withMemoryLock(memoryPath, async () => {
+    const existing = await readMemoryFile(memoryPath, trimmed);
+    if (existing && !existing.entry) throw new Error(`Cannot delete ${trimmed}.md: not a valid memory file.`);
     const index = await readIndexSnapshot(memoryPath);
     const nextIndex = removeIndexLines(index ?? "", trimmed);
     const removedFile = await commitMemoryChange(memoryPath, index, nextIndex, () =>
@@ -127,75 +124,72 @@ export function deleteMemory(memoryPath: string, id: string): Promise<boolean> {
 }
 
 /**
- * Find entries by exact id, id prefix, and/or query tokens matched against name, description, and content.
- * Query matches are ordered by matched token count, then exact token matches, then recency.
+ * Prefer a whole ID or title match, then distinct matching tokens and recency.
  */
 export function searchMemory(entries: MemoryEntry[], { id, idPrefix, query }: MemoryQuery): MemoryEntry[] {
-  const queryTokens = tokenize(query);
-  const hasQuery = Boolean(query?.trim());
-  return entries
+  const term = normalizeContent(query ?? "");
+  const queryTokens = tokenize(term);
+  if (term && !queryTokens.size) return [];
+  let candidates = entries;
+  if (id || idPrefix) {
+    candidates = entries.filter((entry) => (!id || entry.id === id) && (!idPrefix || entry.id.startsWith(idPrefix)));
+  }
+  if (!term) {
+    return candidates.toSorted((a, b) => b.modified.localeCompare(a.modified) || a.id.localeCompare(b.id));
+  }
+  return candidates
     .map((entry) => ({
       entry,
-      score: scoreEntry(`${entry.name}\n${entry.description}\n${entry.content}`, queryTokens),
+      exact: normalizeContent(entry.id) === term || normalizeContent(entry.name) === term,
+      score: countMatchingTerms(entry, queryTokens),
     }))
-    .filter(({ entry, score }) => {
-      if (id && entry.id !== id) return false;
-      if (idPrefix && !entry.id.startsWith(idPrefix)) return false;
-      if (hasQuery && score.matchedTokenCount === 0) return false;
-      return true;
-    })
+    .filter(({ score }) => score > 0)
     .sort((left, right) => {
-      if (right.score.matchedTokenCount !== left.score.matchedTokenCount) {
-        return right.score.matchedTokenCount - left.score.matchedTokenCount;
-      }
-      if (right.score.exactTokenCount !== left.score.exactTokenCount) {
-        return right.score.exactTokenCount - left.score.exactTokenCount;
-      }
-      return right.entry.modified.localeCompare(left.entry.modified);
+      if (left.exact !== right.exact) return left.exact ? -1 : 1;
+      if (left.score !== right.score) return right.score - left.score;
+      return right.entry.modified.localeCompare(left.entry.modified) || left.entry.id.localeCompare(right.entry.id);
     })
     .map(({ entry }) => entry);
 }
 
-// biome-ignore lint/plugin/no-tiny-function: dedupe and description reuse must compare identically normalized content
+// biome-ignore lint/plugin/no-tiny-function: exact lookup and duplicate detection must normalize identically
 function normalizeContent(content: string): string {
   return content.normalize("NFC").toLowerCase().replace(/\s+/g, " ").trim();
 }
 
-function tokenize(value: string | undefined): string[] {
-  if (!value) return [];
-  return Array.from(
-    new Set(
-      value
-        .normalize("NFC")
-        .toLowerCase()
-        .split(/[^\p{L}\p{N}\p{M}]+/u)
-        .filter(Boolean),
-    ),
-  );
+const WORD = /[\p{L}\p{N}\p{M}]+/gu;
+
+export function tokenize(value: string | undefined): ReadonlySet<string> {
+  return new Set(value?.normalize("NFC").toLowerCase().match(WORD) ?? []);
 }
 
-function scoreEntry(content: string, queryTokens: string[]): { matchedTokenCount: number; exactTokenCount: number } {
-  if (queryTokens.length === 0) return { matchedTokenCount: 0, exactTokenCount: 0 };
-  const contentTokens = tokenize(content);
-  if (contentTokens.length === 0) return { matchedTokenCount: 0, exactTokenCount: 0 };
-
-  let matchedTokenCount = 0;
-  let exactTokenCount = 0;
-  for (const queryToken of queryTokens) {
-    let matched = false;
-    for (const contentToken of contentTokens) {
-      if (contentToken === queryToken) {
-        matched = true;
-        exactTokenCount += 1;
-        break;
-      }
-      // Single-character content tokens would match any query containing that character.
-      if (contentToken.includes(queryToken) || (contentToken.length >= 2 && queryToken.includes(contentToken))) {
-        matched = true;
-      }
+/** Use the same token boundaries in previews as in search. */
+export function memoryExcerpt(content: string, terms: ReadonlySet<string>, limit: number): string {
+  const text = content.normalize("NFC").replace(/\s+/g, " ").trim();
+  if (text.length <= limit) return text;
+  if (!terms.size) return `${text.slice(0, limit - 1).trimEnd()}…`;
+  let hit: number | undefined;
+  for (const match of text.matchAll(WORD)) {
+    const word = match[0].toLowerCase();
+    if (terms.has(word)) {
+      hit = match.index;
+      break;
     }
-    if (matched) matchedTokenCount += 1;
   }
+  const start = Math.max(0, (hit ?? 0) - 80);
+  const prefix = start ? "…" : "";
+  const end = start + limit - prefix.length;
+  if (end >= text.length) return prefix + text.slice(start);
+  return `${prefix}${text.slice(start, end - 1).trimEnd()}…`;
+}
 
-  return { matchedTokenCount, exactTokenCount };
+function countMatchingTerms(entry: MemoryEntry, terms: ReadonlySet<string>): number {
+  const matched = new Set<string>();
+  for (const field of [entry.id, entry.name, entry.description, entry.content]) {
+    for (const match of field.normalize("NFC").toLowerCase().matchAll(WORD)) {
+      if (terms.has(match[0])) matched.add(match[0]);
+      if (matched.size === terms.size) return matched.size;
+    }
+  }
+  return matched.size;
 }

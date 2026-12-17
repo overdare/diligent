@@ -181,6 +181,7 @@ export async function loadRuntimeConfig(
       cwd,
       paths,
       toolsConfig: config.tools,
+      memoryEnabled: config.memory?.enabled,
       skills: { skills },
       enableCollabTools: false,
       mcpServers: config.mcpServers,

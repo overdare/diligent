@@ -728,8 +728,64 @@ describe("createAppServerConfig", () => {
     await agent.prompt({ role: "user", content: "second", timestamp: Date.now() });
 
     expect(seenByModel).toHaveLength(2);
-    expect(seenByModel[0]).not.toContain("record it with update_memory");
-    expect(seenByModel[1]).toContain("record it with update_memory");
+    expect(seenByModel[0]).not.toContain("update_memory");
+    expect(seenByModel[1]).toMatch(/<system-reminder>.*update_memory.*<\/system-reminder>/);
+  });
+
+  it.each(["plan", "disabled", "filtered"])("does not nudge a model without memory writes: %s", async (reason) => {
+    const cwd = await mkdtemp(join(tmpdir(), "memory-readonly-"));
+    tempHomes.push(cwd);
+    const inputs: string[] = [];
+    const stream = makeStreamFn([makeAssistant("one"), makeAssistant("two")]);
+    const runtimeConfig = makeRuntimeConfig({
+      diligent: { tools: { codeMode: "off" }, memory: { enabled: reason !== "disabled" } },
+      reminders: { planIntervalTurns: 0, memoryIntervalTurns: 1 },
+      streamFunction: (model, context, options) => {
+        inputs.push(JSON.stringify([context.systemPrompt, context.messages]));
+        return stream(model, context, options);
+      },
+    });
+    const config = createAppServerConfig({
+      cwd,
+      runtimeConfig,
+      transformTools: (tools) => tools.filter((tool) => reason !== "filtered" || tool.name !== "update_memory"),
+    });
+    const agent = await config.createAgent({
+      cwd,
+      mode: reason === "plan" ? "plan" : "default",
+      effort: "medium",
+      model: runtimeConfig.model,
+      approve: async () => "once",
+      ask: async () => null,
+    });
+    await agent.prompt({ role: "user", content: "first", timestamp: Date.now() });
+    await agent.prompt({ role: "user", content: "second", timestamp: Date.now() });
+    expect(inputs).toHaveLength(2);
+    expect(inputs[1]).not.toContain("update_memory");
+    if (reason === "disabled") expect(inputs[1]).not.toContain("search_memory");
+    else expect(inputs[1]).toContain("search_memory");
+  });
+
+  it("uses the thread project's memory setting, not the startup project's", async () => {
+    const root = await mkdtemp(join(tmpdir(), "memory-setting-"));
+    tempHomes.push(root);
+    const cwd = join(root, "other");
+    const runtimeConfig = makeRuntimeConfig({ diligent: { tools: { codeMode: "off" } } });
+    const config = createAppServerConfig({ cwd: root, runtimeConfig });
+    const paths = await config.resolvePaths(cwd);
+    await writeFile(join(paths.root, "config.jsonc"), JSON.stringify({ memory: { enabled: false } }));
+    await upsertMemory(paths.memory, { type: "project", content: "Private workspace" });
+    const agent = await config.createAgent({
+      cwd,
+      mode: "default",
+      effort: "medium",
+      model: runtimeConfig.model,
+      approve: async () => "once",
+      ask: async () => null,
+    });
+    expect(agent.systemPrompt.some((section) => section.label === "memory")).toBe(false);
+    expect(agent.tools.map((tool) => tool.name)).not.toContain("search_memory");
+    expect(agent.tools.map((tool) => tool.name)).not.toContain("update_memory");
   });
 
   it("refreshes provider tools through the same mode, plugin and product filters", async () => {
@@ -777,6 +833,8 @@ describe("createAppServerConfig", () => {
     const registry = agent.registry!;
     registry.restoreAgent("existing-child", "Child");
     const children = registry.getKnownAgents();
+    const paths = await config.resolvePaths(cwd);
+    await upsertMemory(paths.memory, { id: "later", type: "project", content: "Saved after startup" });
 
     await config.refreshAgentTools!(agent, { ...request, model: getDefaultModelRef("chatgpt") });
 
@@ -794,6 +852,151 @@ describe("createAppServerConfig", () => {
     expect(agent.systemPrompt.some((section) => section.label === "memory_instruction")).toBe(false);
     expect(agent.registry).toBe(registry);
     expect(registry.getKnownAgents()).toEqual(children);
+  });
+
+  it("uses the thread's project for its index and on-demand search without injecting matching bodies", async () => {
+    const root = await mkdtemp(join(tmpdir(), "memory-project-"));
+    tempHomes.push(root);
+    const cwd = join(root, "other");
+    const inputs: string[] = [];
+    const stream = makeStreamFn([makeAssistant("done")]);
+    const runtimeConfig = makeRuntimeConfig({
+      diligent: { tools: { codeMode: "off" } },
+      streamFunction: (model, context, options) => {
+        inputs.push(JSON.stringify([context.systemPrompt, context.messages]));
+        return stream(model, context, options);
+      },
+    });
+    const config = createAppServerConfig({ cwd: root, runtimeConfig });
+    for (const project of [root, cwd]) {
+      const paths = await config.resolvePaths(project);
+      await upsertMemory(paths.memory, {
+        id: "release",
+        type: "feedback",
+        description: project === root ? "Parent policy" : "Local policy",
+        content: project === root ? "Parent channel" : "Local channel",
+      });
+    }
+    const agent = await config.createAgent({
+      cwd,
+      mode: "default",
+      effort: "medium",
+      model: runtimeConfig.model,
+      approve: async () => "once",
+      ask: async () => null,
+    });
+    await agent.prompt({ role: "user", content: "Translate the word release", timestamp: Date.now() });
+    expect(inputs[0]).toContain("Local policy");
+    expect(inputs[0]).not.toContain("Parent policy");
+    expect(inputs[0]).not.toContain("Local channel");
+    const search = agent.tools.find((tool) => tool.name === "search_memory")!;
+    const result = await search.execute(
+      { query: "release" },
+      { toolCallId: "lookup", signal: new AbortController().signal, abort() {} },
+    );
+    expect(result.output).toContain("Local channel");
+    expect(result.output).not.toContain("Parent channel");
+  });
+
+  it("applies host index defaults below global and project settings, including reload and foreign threads", async () => {
+    const root = await mkdtemp(join(tmpdir(), "memory-host-"));
+    tempHomes.push(root);
+    const home = join(root, "home");
+    const cwd = join(root, "project");
+    const other = join(root, "other");
+    const oldHome = process.env.HOME;
+    process.env.HOME = home;
+    try {
+      const runtimeConfig = makeRuntimeConfig();
+      const config = createAppServerConfig({
+        cwd,
+        runtimeConfig,
+        memoryDefaults: {
+          maxItems: 1,
+          injectionBudget: 256,
+          startup: { priorityIds: ["brief"], priorityPrefixes: ["pref."] },
+        },
+      });
+      const index =
+        "- [Large](large.md) — " +
+        "x".repeat(2000) +
+        "\n- [Other](other.md)\n- [Preference](pref.ui.md)\n- [Brief](brief.md)\n- [Current](current.md)\n";
+      for (const dir of [cwd, other]) {
+        const paths = await config.resolvePaths(dir);
+        await writeFile(join(paths.memory, "MEMORY.md"), index);
+      }
+      const readPrompt = async (dir: string) => {
+        const agent = await config.createAgent({
+          cwd: dir,
+          mode: "default",
+          effort: "medium",
+          model: getDefaultModelRef("anthropic"),
+          approve: async () => "once",
+          ask: async () => null,
+        });
+        return agent.systemPrompt.find((s) => s.label === "memory")?.content ?? "";
+      };
+      const first = await readPrompt(cwd);
+      expect(first).toContain("(brief.md)");
+      expect(first).not.toContain("(pref.ui.md)");
+      const global = await config.resolvePaths(home);
+      await writeFile(
+        join(global.root, "config.jsonc"),
+        JSON.stringify({
+          provider: { auth: { credentialsStore: "ephemeral" } },
+          memory: { maxItems: 2, startup: { priorityIds: ["current"] } },
+        }),
+      );
+      await config.reloadConfig!();
+      const reloaded = await readPrompt(cwd);
+      expect(reloaded).toContain("(current.md)\n- [Preference](pref.ui.md)");
+      expect(reloaded).not.toContain("(brief.md)");
+      const foreign = await config.resolvePaths(other);
+      await writeFile(
+        join(foreign.root, "config.jsonc"),
+        JSON.stringify({
+          memory: { maxItems: 3, startup: { priorityIds: [] } },
+        }),
+      );
+      const overridden = await readPrompt(other);
+      expect(overridden).toContain("(pref.ui.md)\n- [Other](other.md)\n- [Brief](brief.md)");
+      expect(overridden).not.toContain("(large.md)");
+      expect(overridden).not.toContain("(current.md)");
+    } finally {
+      if (oldHome === undefined) delete process.env.HOME;
+      else process.env.HOME = oldHome;
+    }
+  });
+
+  it("starts without a broken index and can still look up a valid note by ID", async () => {
+    const cwd = await mkdtemp(join(tmpdir(), "memory-unavailable-"));
+    tempHomes.push(cwd);
+    const runtimeConfig = makeRuntimeConfig({
+      diligent: { tools: { codeMode: "off" } },
+      systemPrompt: [
+        { label: "base", content: "Base" },
+        { label: "memory", content: "Stale index" },
+      ],
+    });
+    const config = createAppServerConfig({ cwd, runtimeConfig });
+    const { memory } = await config.resolvePaths(cwd);
+    await mkdir(join(memory, "MEMORY.md"));
+    await writeFile(join(memory, "release.md"), "---\nmetadata:\n  type: project\n---\n\nUse stable builds.");
+    const agent = await config.createAgent({
+      cwd,
+      mode: "default",
+      effort: "medium",
+      model: getDefaultModelRef("anthropic"),
+      approve: async () => "once",
+      ask: async () => null,
+    });
+    expect(agent.systemPrompt.some((section) => section.label === "memory")).toBe(false);
+    const search = agent.tools.find((tool) => tool.name === "search_memory")!;
+    const result = await search.execute(
+      { id: "release" },
+      { toolCallId: "lookup", signal: new AbortController().signal, abort() {} },
+    );
+    expect(result.output).toContain("Use stable builds.");
   });
 
   it("reads the latest persisted memory whenever it creates an agent", async () => {

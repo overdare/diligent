@@ -318,6 +318,71 @@ Current hook events:
   Runtime isolates and ignores all Stop outputs and errors. They never add model context, accept or reject an answer,
   or trigger another model run.
 
+## Looking up and correcting project memory
+
+The agent gets a bounded snapshot of `MEMORY.md` at the start of a session, not the bodies of matching
+notes. Saving or deleting a note updates the files immediately. `search_memory` and `memory/list` read
+the current files. The initial index stays fixed so memory writes do not disrupt prompt caching.
+Deleting a note does not erase its description from an existing snapshot or earlier messages.
+Start a new session to load the latest index.
+If `MEMORY.md` is unreadable or a symbolic link, the session starts without the index and logs a warning.
+You can still look up valid notes. Repair the index before saving, deleting, or migrating notes.
+
+To keep important entries visible as the index grows, set startup priorities in `config.jsonc`:
+
+```json
+{
+  "memory": {
+    "maxItems": 20,
+    "injectionBudget": 1000,
+    "startup": {
+      "priorityIds": ["project-brief", "current-plan"],
+      "priorityPrefixes": ["preference.", "handoff."]
+    }
+  }
+}
+```
+
+Exact IDs come first, then matching prefixes, then the rest of the index. IDs are case-sensitive.
+Within each group the original line order wins. The first link for each ID is used. Lines too large to
+fit are skipped, not clipped. This only affects the session snapshot; the file and full search stay intact.
+`maxItems` counts index lines and `injectionBudget` estimates tokens at four characters each.
+Without priorities, sessions use the leading lines as before. Set both arrays to `[]` to clear inherited
+priorities. Project settings override user settings, which override host defaults.
+
+Set `memory.enabled` to `false` to disable the agent's index, memory tools and recording reminders. You can
+still manage saved notes explicitly through `memory/list` and `memory/update`. This setting does not restrict
+ordinary filesystem access. Plan mode allows lookup but does not offer the write tool or prompt for writes.
+
+For a request that depends on past decisions, the agent can follow a link or use `search_memory` to find a
+note outside the visible index. Self-contained tasks need no lookup. There is no background model.
+
+`search_memory` matches whole words and ranks exact IDs and titles first. Use `id_prefix` for partial IDs.
+Each page shows up to 20 previews. Continue with the indicated `offset` and the same filters. Before
+revising a note, read it by ID alone. This preserves Markdown whitespace. If the tool
+reports truncation, read the original file. Do not rewrite a note from a search preview.
+
+Keep one topic per note. For example, a review note might specify English for both the default language
+and public reviews. To change only the default, keep the public exception in the full revised body:
+
+```json
+{
+  "action": "upsert",
+  "id": "review-style",
+  "type": "feedback",
+  "description": "Review language defaults and exceptions",
+  "content": "Default: French.\nPublic reviews: English."
+}
+```
+
+Use the same ID for a correction. `upsert` replaces the whole body, not individual words. Give new notes
+a one-line `description` for the index. Omit it on edits to keep the existing description. If neither is
+available, the first meaningful line of the body supplies the summary.
+
+Unrecognized files and symbolic links are not memory entries
+and cannot be overwritten or deleted with the memory tool. Use `delete` only to forget the whole note.
+A one-time exception should not change the standing rule. Check the tool result to confirm a save.
+
 ## Manual compaction
 
 `thread/compact/start` is explicit user-triggered compaction.

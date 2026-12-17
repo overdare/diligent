@@ -17,12 +17,12 @@ import { createPlanReminder } from "../agent/plan-reminder";
 import { createReminderHook } from "../agent/reminder-hook";
 import { RuntimeAgent } from "../agent/runtime-agent";
 import { openBrowser as defaultOpenBrowser } from "../auth";
-import { loadDiligentConfig } from "../config/loader";
+import { loadDiligentConfig, mergeConfig } from "../config/loader";
 import { loadRuntimeConfig, type RuntimeConfig } from "../config/runtime";
 import { getGlobalConfigPath, saveGlobalModel } from "../config/writer";
 import { createGoalContextHook } from "../goals/tools";
 import { createLocalImageLoader, type DiligentPaths, ensureDiligentDir, toolOutputStore } from "../infrastructure";
-import { loadMemorySection } from "../memory";
+import { loadMemorySection, type MemoryInjectionConfig } from "../memory";
 import { withToolInstructions } from "../prompt/tool-instructions";
 import { type ActiveSkills, loadActiveSkills, renderSkillsSection, type SkillMetadata } from "../skills";
 import {
@@ -74,17 +74,16 @@ function applyModeToPrompt(mode: Mode, systemPrompt: RuntimeConfig["systemPrompt
   return [...systemPrompt, { tag: "collaboration_mode", label: "mode", content: MODE_SYSTEM_PROMPT_SUFFIXES[mode] }];
 }
 
-/**
- * Read the persistent memory store at agent creation time, so every newly started session
- * receives memory saved after the app server itself started.
- */
-async function withLatestMemory(
+/** Keep the prompt prefix stable. Only explicit memory lookups read subsequent changes. */
+async function withSessionMemory(
   systemPrompt: SystemSection[],
   paths: DiligentPaths,
   memoryConfig: RuntimeConfig["diligent"]["memory"],
+  snapshot: CreateAgentArgs["memorySnapshot"] = {},
 ): Promise<SystemSection[]> {
   const withoutMemory = systemPrompt.filter((section) => section.label !== "memory");
-  const content = await loadMemorySection(paths.memory, memoryConfig);
+  if (memoryConfig?.enabled === false) return withoutMemory;
+  const content = (snapshot.content ??= await loadMemorySection(paths.memory, memoryConfig));
   if (!content) return withoutMemory;
 
   const memorySection: SystemSection = {
@@ -124,11 +123,13 @@ async function appendMcpNeedsAuthNote(
   return [...systemPrompt, { tag: "mcp_status", label: "mcp_needs_auth", content: note, cacheControl: "ephemeral" }];
 }
 
+type ProjectContext = ActiveSkills & { memory: RuntimeConfig["diligent"]["memory"]; memoryIntervalTurns: number };
+
 interface AgentAssemblyOptions {
   request: CreateAgentArgs;
   runtimeConfig: RuntimeConfig;
-  getPaths: () => Promise<DiligentPaths>;
-  loadSkills: (cwd: string) => Promise<ActiveSkills>;
+  getPaths: (cwd: string) => Promise<DiligentPaths>;
+  loadProjectContext: (cwd: string) => Promise<ProjectContext>;
   bundledToolProviders?: BundledToolProvider[];
   pluginDiscovery: PluginDiscoveryMode;
   transformTools?: CreateAppServerConfigOptions["transformTools"];
@@ -139,13 +140,13 @@ interface AgentAssemblyOptions {
 async function buildRuntimeAgentTools(
   args: AgentAssemblyOptions,
   parentSystemPrompt: SystemSection[],
-  activeSkills: ActiveSkills,
+  projectContext: ProjectContext,
 ) {
   const {
     request,
     runtimeConfig,
     getPaths,
-    loadSkills,
+    loadProjectContext,
     bundledToolProviders,
     pluginDiscovery,
     transformTools,
@@ -166,7 +167,7 @@ async function buildRuntimeAgentTools(
     getUserId,
     userId,
   } = request;
-  const paths = await getPaths();
+  const paths = await getPaths(cwd);
   const model = resolveModel(modelRef);
   const sessionId = getSessionId?.();
   const generateText: TextGenerationFn = async (input, options = {}) => {
@@ -199,6 +200,7 @@ async function buildRuntimeAgentTools(
   const toolsResult = await buildDefaultTools({
     cwd,
     paths,
+    memoryEnabled: projectContext.memory?.enabled,
     collabDeps: {
       parentSystemPrompt,
       mode: mode ?? "default",
@@ -225,7 +227,7 @@ async function buildRuntimeAgentTools(
       codeMode,
     },
     toolsConfig: runtimeConfig.diligent.tools,
-    skills: { skills: activeSkills.skills, errors: activeSkills.errors, reload: () => loadSkills(cwd) },
+    skills: { skills: projectContext.skills, errors: projectContext.errors, reload: () => loadProjectContext(cwd) },
     enableCollabTools: true,
     existingRegistry: existingAgent?.registry,
     host: createRuntimeToolHost(approve, ask),
@@ -306,16 +308,17 @@ async function createRuntimeAgent(args: AgentAssemblyOptions): Promise<RuntimeAg
   const { cwd, mode, effort, fastMode, model: modelRef } = request;
   const model = resolveModel(modelRef);
   const activeMode = (mode ?? "default") as Mode;
-  const activeSkills = await args.loadSkills(cwd);
-  const systemPrompt = await withLatestMemory(
-    withSkills(runtimeConfig.systemPrompt, activeSkills.skills),
-    await getPaths(),
-    runtimeConfig.diligent.memory,
+  const projectContext = await args.loadProjectContext(cwd);
+  const systemPrompt = await withSessionMemory(
+    withSkills(runtimeConfig.systemPrompt, projectContext.skills),
+    await getPaths(cwd),
+    projectContext.memory,
+    request.memorySnapshot,
   );
   const { tools, registry, codeModeSession, availableTools } = await buildRuntimeAgentTools(
     args,
     systemPrompt,
-    activeSkills,
+    projectContext,
   );
   // Tool assembly syncs MCP auth first; read that same cached status for the prompt note.
   const promptSections = await appendMcpNeedsAuthNote(systemPrompt, runtimeConfig.diligent.mcpServers);
@@ -323,7 +326,7 @@ async function createRuntimeAgent(args: AgentAssemblyOptions): Promise<RuntimeAg
     model.provider as ProviderName,
   );
   const loopHookLogger = logger.child({ scope: "runtime.agent.loop-hooks" });
-  const { planIntervalTurns, memoryIntervalTurns } = runtimeConfig.reminders;
+  const { planIntervalTurns } = runtimeConfig.reminders;
   const loopHooks: AgentLoopHook[] = [];
   if (request.goalHost) loopHooks.push(createGoalContextHook(request.goalHost));
   if (planIntervalTurns > 0) {
@@ -331,10 +334,9 @@ async function createRuntimeAgent(args: AgentAssemblyOptions): Promise<RuntimeAg
       createReminderHook({ intervalTurns: planIntervalTurns, policy: createPlanReminder(loopHookLogger) }),
     );
   }
-  if (memoryIntervalTurns > 0) {
-    loopHooks.push(
-      createReminderHook({ intervalTurns: memoryIntervalTurns, policy: createMemoryNudge(loopHookLogger) }),
-    );
+  const cadence = projectContext.memoryIntervalTurns;
+  if (cadence > 0 && availableTools.some((tool) => tool.name === "update_memory")) {
+    loopHooks.push(createReminderHook({ intervalTurns: cadence, policy: createMemoryNudge(loopHookLogger) }));
   }
   loopHooks.push(
     ...createBundledAgentLoopHooks(bundledToolProviders, {
@@ -373,6 +375,8 @@ async function createRuntimeAgent(args: AgentAssemblyOptions): Promise<RuntimeAg
 export interface CreateAppServerConfigOptions {
   cwd: string;
   runtimeConfig: RuntimeConfig;
+  /** Startup selection defaults only. Project and user settings take precedence. */
+  memoryDefaults?: Omit<MemoryInjectionConfig, "enabled">;
   bundledToolProviders?: BundledToolProvider[];
   /** Whether plugin assembly includes globally discovered packages (default `global`). */
   pluginDiscovery?: PluginDiscoveryMode;
@@ -431,35 +435,40 @@ export function createAppServerConfig(opts: CreateAppServerConfigOptions): Dilig
 
   // Lazily resolve paths from the startup cwd — idempotent, cached after first call
   let pathsPromise: ReturnType<typeof ensureDiligentDir> | undefined;
-  const getPaths = () => {
+  const getPaths = (requestCwd = cwd) => {
+    if (requestCwd !== cwd) return ensureDiligentDir(requestCwd);
     pathsPromise ??= ensureDiligentDir(cwd).catch((error) => {
       pathsPromise = undefined;
       throw error;
     });
     return pathsPromise;
   };
-  const resolveSkillConfig = async (requestCwd: string) => {
-    if (requestCwd === cwd) {
-      return { config: runtimeConfig.diligent.skills, layers: runtimeConfig.configLayers ?? {} };
-    }
-    const loaded = await loadDiligentConfig(requestCwd);
-    return { config: loaded.config.skills, layers: loaded.layers };
+  const resolveProjectConfig = async (requestCwd: string) => {
+    if (requestCwd === cwd) return { config: runtimeConfig.diligent, layers: runtimeConfig.configLayers ?? {} };
+    return loadDiligentConfig(requestCwd);
   };
-  // Skills are rediscovered per request cwd so threads see skills installed after startup and in their own project.
-  const loadSkills = async (requestCwd: string) => {
-    const { config, layers } = await resolveSkillConfig(requestCwd);
+  // Resolve memory settings and rediscover skills in the thread's project, not the startup directory.
+  const loadProjectContext = async (requestCwd: string) => {
+    const { config: project, layers } = await resolveProjectConfig(requestCwd);
+    const config = project.skills;
     const active = await loadActiveSkills({
       cwd: requestCwd,
       config,
       layers,
       disabledSkillNames: runtimeConfig.disabledSkillNames,
     });
-    return { config, layers, ...active };
+    const memoryIntervalTurns =
+      requestCwd === cwd ? runtimeConfig.reminders.memoryIntervalTurns : (project.memory?.nudgeInterval ?? 0);
+    let memory = project.memory ?? opts.memoryDefaults;
+    if (project.memory && opts.memoryDefaults) {
+      memory = mergeConfig({ memory: opts.memoryDefaults }, { memory: project.memory }).memory;
+    }
+    return { config, layers, memory, memoryIntervalTurns, ...active };
   };
   const assemblyOptions = {
     runtimeConfig,
     getPaths,
-    loadSkills,
+    loadProjectContext,
     bundledToolProviders,
     pluginDiscovery,
     transformTools,
@@ -486,20 +495,21 @@ export function createAppServerConfig(opts: CreateAppServerConfigOptions): Dilig
     createAgent: (args: CreateAgentArgs): Promise<RuntimeAgent> =>
       createRuntimeAgent({ ...assemblyOptions, request: args }),
     refreshAgentTools: async (agent, request) => {
-      const activeSkills = await loadSkills(request.cwd);
-      const systemPrompt = withSkills(agent.systemPrompt, activeSkills.skills);
+      const projectContext = await loadProjectContext(request.cwd);
+      const systemPrompt = withSkills(agent.systemPrompt, projectContext.skills);
       const { tools, availableTools } = await buildRuntimeAgentTools(
         {
           ...assemblyOptions,
           request: { ...request, existingAgent: agent },
         },
         systemPrompt,
-        activeSkills,
+        projectContext,
       );
       agent.tools = tools;
       agent.systemPrompt = withToolInstructions(systemPrompt, availableTools);
     },
     getGoalsConfig: () => runtimeConfig.diligent.goals,
+    isMemoryEnabled: async (requestCwd) => (await resolveProjectConfig(requestCwd)).config.memory?.enabled !== false,
     streamFunction: runtimeConfig.streamFunction,
     createNativeCompaction: (provider: ProviderName) =>
       runtimeConfig.providerManager.createNativeCompactionForProvider(provider),
@@ -518,7 +528,7 @@ export function createAppServerConfig(opts: CreateAppServerConfigOptions): Dilig
     },
     skillConfig: {
       resolve: async (requestCwd) => {
-        const { config, layers, discovered } = await loadSkills(requestCwd);
+        const { config, layers, discovered } = await loadProjectContext(requestCwd);
         return {
           cwd: requestCwd,
           config,
@@ -566,7 +576,7 @@ export function createAppServerConfig(opts: CreateAppServerConfigOptions): Dilig
     authStore: runtimeConfig.authStore,
     permissionEngine: runtimeConfig.permissionEngine,
     denialBreakerThreshold: runtimeConfig.diligent.approvals?.denialBreakerThreshold,
-    getSkillNames: async (requestCwd) => (await loadSkills(requestCwd)).skills.map((skill) => skill.name),
+    getSkillNames: async (requestCwd) => (await loadProjectContext(requestCwd)).skills.map((skill) => skill.name),
     hooks: runtimeConfig.diligent.hooks,
     bundledToolProviders,
     mcpServers: runtimeConfig.diligent.mcpServers,
@@ -590,6 +600,7 @@ export function createAppServerConfig(opts: CreateAppServerConfigOptions): Dilig
     runtimeConfig.agentDefinitions = fresh.agentDefinitions;
     runtimeConfig.systemPrompt = fresh.systemPrompt;
     runtimeConfig.diligent = fresh.diligent;
+    runtimeConfig.reminders = fresh.reminders;
     runtimeConfig.sources = fresh.sources;
     runtimeConfig.configLayers = fresh.configLayers;
     runtimeConfig.experiments = fresh.experiments;

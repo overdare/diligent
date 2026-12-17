@@ -26,6 +26,7 @@ export async function handleToolsList(
     bundledToolProviders: ctx.getBundledToolProviders(),
     provider: modelProvider,
     disabledToolNames: ctx.getDisabledToolNames?.(),
+    memoryEnabled: await ctx.isMemoryEnabled?.(cwd),
     mcpServers: ctx.getMcpServers(),
   });
 
@@ -78,6 +79,7 @@ export async function handleToolsSet(
     bundledToolProviders: ctx.getBundledToolProviders(),
     provider: modelProvider,
     disabledToolNames: ctx.getDisabledToolNames?.(),
+    memoryEnabled: await ctx.isMemoryEnabled?.(cwd),
     mcpServers: ctx.getMcpServers(),
   });
 

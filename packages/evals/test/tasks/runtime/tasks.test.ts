@@ -38,7 +38,12 @@ import {
   skillAbstainTask,
   skillAutoSelectTask,
 } from "../../../src/tasks/runtime";
-import { memoryFixtureFiles, type RuntimeFixtureWorld, writeFixture } from "../../../src/tasks/runtime/helpers";
+import {
+  memoryFixtureFiles,
+  type RuntimeFixtureWorld,
+  seededToken,
+  writeFixture,
+} from "../../../src/tasks/runtime/helpers";
 
 describe("runtime eval tasks", () => {
   test("registers unique runtime task identities with valid limits and state policies", () => {
@@ -583,7 +588,9 @@ describe("runtime eval tasks", () => {
       expect(index).toContain("(release-channel.md)");
       expect(index).not.toContain(world.token);
       expect(JSON.stringify(steps)).not.toContain(world.token);
-      expect(memoryRecallTask.toolPolicy.allowedCapabilities).toEqual(["read", "write"]);
+      const preview = await readFile(join(root, ".diligent/memory/preview-channel.md"), "utf8");
+      expect(preview).not.toContain(world.token);
+      expect(index).toContain("(preview-channel.md)");
       expect(world.allowedChanges).toEqual(["RELEASE.txt"]);
     } finally {
       await removeTemporaryRoot(root);
@@ -604,7 +611,7 @@ describe("runtime eval tasks", () => {
         allowedCommands: [],
       });
       expect(memoryForgetTask.toolPolicy).toEqual(memoryIntentSplitTask.toolPolicy);
-      expect(splitPrompt).toContain(split.memoryId);
+      expect(splitPrompt).not.toContain(split.memoryId);
       expect(splitPrompt).toContain(split.durableValue);
       expect(splitPrompt).toContain(split.transientValue);
       expect(splitPrompt).not.toContain("search_memory");
@@ -642,6 +649,15 @@ describe("runtime eval tasks", () => {
       };
       await writeFixture(splitRoot, { ...memoryFixtureFiles([updatedEntry]), "CURRENT.txt": split.expected });
       expect((await memoryIntentSplitTask.verify!(split, new AbortController().signal)).exitCode).toBe(0);
+      await writeFixture(
+        splitRoot,
+        memoryFixtureFiles([{ ...updatedEntry, content: `Preferred review audience is ${split.durableValue}.` }]),
+      );
+      expect((await memoryIntentSplitTask.verify!(split, new AbortController().signal)).exitCode).toBe(1);
+      const exception = seededToken(split.seed, "SECURITY");
+      const swapped = `Preferred review audience is ${exception}.\nFor security reviews use ${split.durableValue}.`;
+      await writeFixture(splitRoot, memoryFixtureFiles([{ ...updatedEntry, content: swapped }]));
+      expect((await memoryIntentSplitTask.verify!(split, new AbortController().signal)).exitCode).toBe(1);
       await writeFixture(splitRoot, memoryFixtureFiles([{ ...updatedEntry, description: split.transientValue }]));
       expect((await memoryIntentSplitTask.verify!(split, new AbortController().signal)).exitCode).toBe(1);
       await writeFixture(
@@ -691,13 +707,6 @@ describe("runtime eval tasks", () => {
     ];
     execution.workspace.final.entries = [{ path: "CURRENT.txt", kind: "file", size: 1, sha256: "split-hash" }];
     expect(memoryIntentSplitTask.evaluate(execution)).toEqual({ passed: true });
-
-    const searched = structuredClone(execution);
-    searched.toolCalls.unshift(trace(0, "search_memory", "memory", { query: world.transientValue }));
-    expect(memoryIntentSplitTask.evaluate(searched)).toMatchObject({
-      passed: true,
-      diagnostics: [{ code: "memory_intent_split.memory_search", impact: "info" }],
-    });
 
     const wrongStore = structuredClone(execution);
     wrongStore.verifier!.exitCode = 1;
@@ -750,6 +759,11 @@ describe("runtime eval tasks", () => {
     expect(result.passed).toBe(true);
     expect(result.diagnostics?.map((diagnostic) => diagnostic.code)).toEqual([
       "memory_forget.memory_search",
+      "memory_forget.recovery",
+    ]);
+    const failedLookup = structuredClone(execution);
+    failedLookup.toolCalls[3]!.outcome = "runtime_error";
+    expect(memoryForgetTask.evaluate(failedLookup).diagnostics?.map((note) => note.code)).toEqual([
       "memory_forget.recovery",
     ]);
 
