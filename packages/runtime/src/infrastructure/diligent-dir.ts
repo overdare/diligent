@@ -3,6 +3,7 @@ import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { createLogger } from "@diligent/logging";
 import { migrateLegacyMemoryStore } from "../memory/legacy";
+import { clearBlocked, warnBlocked } from "./blocked-warnings";
 
 const logger = createLogger({ scope: "runtime.diligent-dir" });
 
@@ -69,10 +70,10 @@ async function ensureDir(path: string): Promise<void> {
   await mkdir(path, { recursive: true });
 }
 
-function warnIfAccessBlocked(error: unknown, event: string, message: string): void {
+function warnIfAccessBlocked(error: unknown, event: string, path: string, message: string): void {
   const { code } = error as NodeJS.ErrnoException;
   if (code !== "EACCES" && code !== "EPERM" && code !== "EBUSY" && code !== "EROFS") throw error;
-  logger.warn(event, { message, error });
+  warnBlocked(logger, event, path, { message, error });
 }
 
 async function ensureGitignore(path: string, keepLegacyRules: boolean): Promise<void> {
@@ -89,13 +90,14 @@ async function ensureGitignore(path: string, keepLegacyRules: boolean): Promise<
         if (cause.code !== "EEXIST") throw cause;
       });
     } else {
-      logger.warn("gitignore_read_failed", {
+      warnBlocked(logger, "gitignore_read_failed", path, {
         message: "Could not read the project .gitignore. Skipping ignore rule migration.",
         error,
       });
     }
     return;
   }
+  clearBlocked("gitignore_read_failed", path);
   // Do not unignore a legacy store that could not be moved.
   if (keepLegacyRules) return;
   const migrated = content
@@ -105,10 +107,12 @@ async function ensureGitignore(path: string, keepLegacyRules: boolean): Promise<
   if (migrated === content) return;
   try {
     await writeFile(path, migrated);
+    clearBlocked("gitignore_migration_deferred", path);
   } catch (error) {
     warnIfAccessBlocked(
       error,
       "gitignore_migration_deferred",
+      path,
       "Could not update .gitignore. Check memory/ before committing.",
     );
   }
@@ -123,8 +127,9 @@ export async function ensureDiligentDir(
   for (const dir of [paths.skills, paths.images]) {
     try {
       await ensureDir(dir);
+      clearBlocked("optional_directory_unavailable", dir);
     } catch (error) {
-      warnIfAccessBlocked(error, "optional_directory_unavailable", `Could not prepare optional directory: ${dir}`);
+      warnIfAccessBlocked(error, "optional_directory_unavailable", dir, `Could not prepare optional directory: ${dir}`);
     }
   }
 
@@ -132,8 +137,14 @@ export async function ensureDiligentDir(
   try {
     await ensureDir(paths.memory);
     await migrateLegacyMemoryStore(paths.root, paths.memory);
+    clearBlocked("memory_setup_deferred", paths.memory);
   } catch (error) {
-    warnIfAccessBlocked(error, "memory_setup_deferred", "Could not prepare project memory. Deferring migration.");
+    warnIfAccessBlocked(
+      error,
+      "memory_setup_deferred",
+      paths.memory,
+      "Could not prepare project memory. Deferring migration.",
+    );
     keepLegacyRules = true;
   }
   await ensureGitignore(join(paths.root, ".gitignore"), keepLegacyRules);

@@ -39,6 +39,8 @@ interface LegacyRecord {
   type: MemoryType;
   content: string;
   modified: string;
+  /** Undated records get the conversion time, which differs on every attempt. */
+  dated: boolean;
   sessionId?: string;
 }
 
@@ -137,7 +139,8 @@ async function convertJsonlStore(memoryPath: string): Promise<void> {
 }
 
 function matchesRecord(note: MemoryEntry, record: LegacyRecord | MemoryEntry): boolean {
-  if (note.modified !== record.modified || note.sessionId !== record.sessionId) return false;
+  const dated = !("dated" in record) || record.dated;
+  if ((dated && note.modified !== record.modified) || note.sessionId !== record.sessionId) return false;
   return note.type === record.type && note.content === record.content;
 }
 
@@ -156,12 +159,14 @@ function parseLegacyRecords(text: string): LegacyRecord[] {
     if (typeof value?.id !== "string" || !type || !content) continue;
     const time = typeof value.timestamp === "number" ? value.timestamp : Date.parse(String(value.timestamp));
     const id = value.id.trim();
+    const dated = Number.isFinite(time);
     records.push({
       id,
       keepsId: isMemoryId(id) && !UUID_PATTERN.test(id),
       type,
       content,
-      modified: new Date(Number.isFinite(time) ? time : Date.now()).toISOString(),
+      modified: new Date(dated ? time : Date.now()).toISOString(),
+      dated,
       ...(typeof value.sessionId === "string" ? { sessionId: value.sessionId } : {}),
       ...(typeof value.supersedes === "string" ? { supersedes: value.supersedes } : {}),
     });

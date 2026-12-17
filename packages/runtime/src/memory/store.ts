@@ -5,6 +5,7 @@ import { dirname, join } from "node:path";
 import { createLogger } from "@diligent/logging";
 import { stringify as stringifyYaml } from "yaml";
 import { parseYamlFrontmatter } from "../frontmatter/yaml";
+import { clearBlocked, warnBlocked } from "../infrastructure/blocked-warnings";
 import { MemoryTypeSchema } from "../protocol/index";
 import type { MemoryEntry } from "./types";
 
@@ -99,14 +100,20 @@ export async function readIndexSnapshot(memoryPath: string): Promise<string | nu
 
 /** Startup may skip an unavailable index. Mutations must never treat it as empty. */
 export async function readStartupMemoryIndex(memoryPath: string): Promise<string | null | undefined> {
-  return readIndexSnapshot(memoryPath).catch((error: NodeJS.ErrnoException) => {
-    if (!error.code) throw error;
-    logger.warn("memory_index_read_failed", {
-      message: "Could not read MEMORY.md. Skipping the project memory index.",
-      error,
-    });
-    return undefined;
-  });
+  return readIndexSnapshot(memoryPath).then(
+    (index) => {
+      clearBlocked("memory_index_read_failed", memoryPath);
+      return index;
+    },
+    (error: NodeJS.ErrnoException) => {
+      if (!error.code) throw error;
+      warnBlocked(logger, "memory_index_read_failed", memoryPath, {
+        message: "Could not read MEMORY.md. Skipping the project memory index.",
+        error,
+      });
+      return undefined;
+    },
+  );
 }
 
 /** Under withMemoryLock, replace the index first so a blocked rename never changes a note. */

@@ -3,6 +3,7 @@ import { afterEach, describe, expect, it } from "bun:test";
 import { chmod, mkdir, rm, stat } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { type LogRecord, resetDefaultLogSinkForTests, setDefaultLogSink } from "@diligent/logging";
 import {
   DEFAULT_STORAGE_NAMESPACE,
   ensureDiligentDir,
@@ -113,6 +114,33 @@ describe("ensureDiligentDir", () => {
 
       await ensureDiligentDir(TEST_ROOT);
       for (const dir of [paths.skills, paths.images, paths.memory]) expect((await stat(dir)).isDirectory()).toBe(true);
+    },
+  );
+
+  it.skipIf(process.platform === "win32" || process.getuid?.() === 0)(
+    "warns once while access stays blocked and again after it recovers",
+    async () => {
+      const records: LogRecord[] = [];
+      setDefaultLogSink((record) => {
+        if (record.event === "gitignore_read_failed") records.push(record);
+      });
+      const ignore = join(resolvePaths(TEST_ROOT).root, ".gitignore");
+      try {
+        await ensureDiligentDir(TEST_ROOT);
+        await chmod(ignore, 0o000);
+        await ensureDiligentDir(TEST_ROOT);
+        await ensureDiligentDir(TEST_ROOT);
+        expect(records).toHaveLength(1);
+
+        await chmod(ignore, 0o644);
+        await ensureDiligentDir(TEST_ROOT);
+        await chmod(ignore, 0o000);
+        await ensureDiligentDir(TEST_ROOT);
+        expect(records).toHaveLength(2);
+      } finally {
+        await chmod(ignore, 0o644);
+        resetDefaultLogSinkForTests();
+      }
     },
   );
 
@@ -298,6 +326,30 @@ describe("ensureDiligentDir legacy knowledge migration", () => {
       "new-runtime",
       "preference.language",
     ]);
+  });
+
+  it("relinks undated notes from an interrupted conversion instead of duplicating them", async () => {
+    const { memory } = resolvePaths(TEST_ROOT);
+    await mkdir(memory, { recursive: true });
+    const source = join(memory, "memory.jsonl");
+    const undated = [
+      { id: "undated-kept", type: "pattern", content: "Kept id note" },
+      { id: "11111111-2222-3333-4444-555555555555", type: "pattern", content: "Generated id note" },
+    ]
+      .map((line) => JSON.stringify(line))
+      .join("\n");
+    await Bun.write(source, undated);
+    await ensureDiligentDir(TEST_ROOT);
+    await Bun.sleep(5);
+    await Bun.write(source, undated);
+    await Bun.write(join(memory, "MEMORY.md"), "# Custom index\n");
+
+    await ensureDiligentDir(TEST_ROOT);
+
+    const index = await Bun.file(join(memory, "MEMORY.md")).text();
+    expect(index).toContain("(undated-kept.md)");
+    expect(index).toContain("(generated-id-note.md)");
+    expect((await readMemory(memory)).map((entry) => entry.id).sort()).toEqual(["generated-id-note", "undated-kept"]);
   });
 
   it("converts a JSONL memory store written before the Markdown format", async () => {
