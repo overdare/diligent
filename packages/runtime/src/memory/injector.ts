@@ -1,19 +1,40 @@
 // @summary Builds the Project Memory system prompt section from the MEMORY.md index within line and token budgets
-import { MEMORY_INDEX_HEADER, readMemoryIndex } from "./store";
+import type { DiligentConfig } from "../config/schema";
+import { INDEX_LINK_PATTERN, MEMORY_INDEX_HEADER, readMemoryIndex } from "./store";
 
 /** Claude Code loads the same number of MEMORY.md lines at session start. */
 const DEFAULT_MAX_INDEX_LINES = 200;
 const DEFAULT_INJECTION_BUDGET = 8192;
 
-export interface MemoryInjectionConfig {
-  enabled?: boolean;
-  injectionBudget?: number;
-  /** Maximum MEMORY.md lines injected. */
-  maxItems?: number;
+export type MemoryInjectionConfig = Pick<
+  NonNullable<DiligentConfig["memory"]>,
+  "enabled" | "injectionBudget" | "maxItems" | "startup"
+>;
+
+/** Stable groups, independent of selector order. Unrecognized Markdown stays in the ordinary group. */
+function prioritizeLines(lines: string[], startup: NonNullable<MemoryInjectionConfig["startup"]>): string[] {
+  const priorityIds = new Set(startup.priorityIds);
+  const seen = new Set<string>();
+  const exact: string[] = [];
+  const prefixed: string[] = [];
+  const ordinary: string[] = [];
+  for (const line of lines) {
+    const id = INDEX_LINK_PATTERN.exec(line)?.[2];
+    if (!id) {
+      ordinary.push(line);
+      continue;
+    }
+    if (seen.has(id)) continue;
+    seen.add(id);
+    if (priorityIds.has(id)) exact.push(line);
+    else if (startup.priorityPrefixes?.some((prefix) => id.startsWith(prefix))) prefixed.push(line);
+    else ordinary.push(line);
+  }
+  return exact.concat(prefixed, ordinary);
 }
 
 /**
- * Build the "Project Memory" section: the memory directory and the leading MEMORY.md lines that fit
+ * Build the "Project Memory" section: the memory directory and the selected MEMORY.md lines that fit
  * `maxLines` and the token budget (chars/4 estimation). Memory files themselves are read on demand.
  */
 export function buildMemorySection(
@@ -21,10 +42,13 @@ export function buildMemorySection(
   memoryPath: string,
   budgetTokens = DEFAULT_INJECTION_BUDGET,
   maxLines = DEFAULT_MAX_INDEX_LINES,
+  startup?: MemoryInjectionConfig["startup"],
 ): string {
   const trimmed = index.trimEnd();
   if (!trimmed || trimmed === MEMORY_INDEX_HEADER) return "";
-  const lines = trimmed.split("\n");
+  const prioritized = startup && (startup.priorityIds?.length || startup.priorityPrefixes?.length);
+  const source = trimmed.split(/\r?\n/);
+  const lines = prioritized ? prioritizeLines(source, startup) : source;
 
   const header = [
     "## Project Memory",
@@ -33,26 +57,30 @@ export function buildMemorySection(
     "",
     "",
   ].join("\n");
-  const budgetChars = budgetTokens * 4 - header.length - 1;
+  const budgetChars = budgetTokens * 4 - header.length;
+  if (lines.length <= maxLines && trimmed.length + 1 <= budgetChars) return `${header}${lines.join("\n")}\n`;
+
   const included: string[] = [];
-  let usedChars = 0;
+  let remaining = budgetChars;
+  let note = continuationNote(lines.length);
   for (const line of lines) {
-    if (included.length >= maxLines || usedChars + line.length + 1 > budgetChars) break;
+    if (included.length >= maxLines) break;
+    const nextNote = continuationNote(lines.length - included.length - 1);
+    if (line.length + 1 + nextNote.length > remaining) {
+      if (prioritized) continue;
+      break;
+    }
     included.push(line);
-    usedChars += line.length + 1;
+    remaining -= line.length + 1;
+    note = nextNote;
   }
-  let note = continuationNote(lines.length - included.length);
-  while (note && included.length > 0 && usedChars + note.length > budgetChars) {
-    usedChars -= (included.pop() as string).length + 1;
-    note = continuationNote(lines.length - included.length);
-  }
-  if (!included.some((line) => line.trim())) return "";
+  if (!included.some((line) => line.trim() && line !== MEMORY_INDEX_HEADER)) return "";
   return `${header}${included.join("\n")}${note}\n`;
 }
 
-// biome-ignore lint/plugin/no-tiny-function: the initial and the recomputed note must use identical text
 function continuationNote(omittedLines: number): string {
-  return omittedLines > 0 ? `\n\n(MEMORY.md continues; ${omittedLines} more lines are not shown.)` : "";
+  if (!omittedLines) return "";
+  return `\n\n(MEMORY.md: ${omittedLines} more ${omittedLines === 1 ? "line is" : "lines are"} not shown.)`;
 }
 
 /** Read MEMORY.md and build the memory section, or "" when memory injection is disabled. */
@@ -61,5 +89,11 @@ export async function loadMemorySection(
   config: MemoryInjectionConfig | undefined,
 ): Promise<string> {
   if (config?.enabled === false) return "";
-  return buildMemorySection(await readMemoryIndex(memoryPath), memoryPath, config?.injectionBudget, config?.maxItems);
+  return buildMemorySection(
+    await readMemoryIndex(memoryPath),
+    memoryPath,
+    config?.injectionBudget,
+    config?.maxItems,
+    config?.startup,
+  );
 }

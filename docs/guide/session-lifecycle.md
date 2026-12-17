@@ -326,6 +326,28 @@ the current files. The initial index stays fixed so memory writes do not disrupt
 Deleting a note does not erase its description from an existing snapshot or earlier messages.
 Start a new session to load the latest index.
 
+To keep important entries visible as the index grows, set startup priorities in `config.jsonc`:
+
+```json
+{
+  "memory": {
+    "maxItems": 20,
+    "injectionBudget": 1000,
+    "startup": {
+      "priorityIds": ["project-brief", "current-plan"],
+      "priorityPrefixes": ["preference.", "handoff."]
+    }
+  }
+}
+```
+
+Exact IDs come first, then matching prefixes, then the rest of the index. IDs are case-sensitive.
+Within each group the original line order wins. The first link for each ID is used. Lines too large to
+fit are skipped, not clipped. This only affects the session snapshot; the file and full search stay intact.
+`maxItems` counts index lines and `injectionBudget` estimates tokens at four characters each.
+Without priorities, sessions use the leading lines as before. Set both arrays to `[]` to clear inherited
+priorities. Project settings override user settings, which override host defaults.
+
 Set `memory.enabled` to `false` to disable the agent's index, memory tools and recording reminders. You can
 still manage saved notes explicitly through `memory/list` and `memory/update`. This setting does not restrict
 ordinary filesystem access. Plan mode allows lookup but does not offer the write tool or prompt for writes.

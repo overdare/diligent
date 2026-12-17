@@ -17,12 +17,12 @@ import { createPlanReminder } from "../agent/plan-reminder";
 import { createReminderHook } from "../agent/reminder-hook";
 import { RuntimeAgent } from "../agent/runtime-agent";
 import { openBrowser as defaultOpenBrowser } from "../auth";
-import { loadDiligentConfig } from "../config/loader";
+import { loadDiligentConfig, mergeConfig } from "../config/loader";
 import { loadRuntimeConfig, type RuntimeConfig } from "../config/runtime";
 import { getGlobalConfigPath, saveGlobalModel } from "../config/writer";
 import { createGoalContextHook } from "../goals/tools";
 import { createLocalImageLoader, type DiligentPaths, ensureDiligentDir, toolOutputStore } from "../infrastructure";
-import { loadMemorySection } from "../memory";
+import { loadMemorySection, type MemoryInjectionConfig } from "../memory";
 import { withToolInstructions } from "../prompt/tool-instructions";
 import { type ActiveSkills, loadActiveSkills, renderSkillsSection, type SkillMetadata } from "../skills";
 import {
@@ -375,6 +375,8 @@ async function createRuntimeAgent(args: AgentAssemblyOptions): Promise<RuntimeAg
 export interface CreateAppServerConfigOptions {
   cwd: string;
   runtimeConfig: RuntimeConfig;
+  /** Startup selection defaults only. Project and user settings take precedence. */
+  memoryDefaults?: Omit<MemoryInjectionConfig, "enabled">;
   bundledToolProviders?: BundledToolProvider[];
   /** Whether plugin assembly includes globally discovered packages (default `global`). */
   pluginDiscovery?: PluginDiscoveryMode;
@@ -454,7 +456,11 @@ export function createAppServerConfig(opts: CreateAppServerConfigOptions): Dilig
     });
     const memoryIntervalTurns =
       requestCwd === cwd ? runtimeConfig.reminders.memoryIntervalTurns : (project.memory?.nudgeInterval ?? 0);
-    return { config, layers, memory: project.memory, memoryIntervalTurns, ...active };
+    let memory = project.memory ?? opts.memoryDefaults;
+    if (project.memory && opts.memoryDefaults) {
+      memory = mergeConfig({ memory: opts.memoryDefaults }, { memory: project.memory }).memory;
+    }
+    return { config, layers, memory, memoryIntervalTurns, ...active };
   };
   const assemblyOptions = {
     runtimeConfig,

@@ -874,6 +874,76 @@ describe("createAppServerConfig", () => {
     expect(result.output).not.toContain("Parent channel");
   });
 
+  it("applies host index defaults below global and project settings, including reload and foreign threads", async () => {
+    const root = await mkdtemp(join(tmpdir(), "memory-host-"));
+    tempHomes.push(root);
+    const home = join(root, "home");
+    const cwd = join(root, "project");
+    const other = join(root, "other");
+    const oldHome = process.env.HOME;
+    process.env.HOME = home;
+    try {
+      const runtimeConfig = makeRuntimeConfig();
+      const config = createAppServerConfig({
+        cwd,
+        runtimeConfig,
+        memoryDefaults: {
+          maxItems: 1,
+          injectionBudget: 256,
+          startup: { priorityIds: ["brief"], priorityPrefixes: ["pref."] },
+        },
+      });
+      const index =
+        "- [Large](large.md) — " +
+        "x".repeat(2000) +
+        "\n- [Other](other.md)\n- [Preference](pref.ui.md)\n- [Brief](brief.md)\n- [Current](current.md)\n";
+      for (const dir of [cwd, other]) {
+        const paths = await config.resolvePaths(dir);
+        await writeFile(join(paths.memory, "MEMORY.md"), index);
+      }
+      const readPrompt = async (dir: string) => {
+        const agent = await config.createAgent({
+          cwd: dir,
+          mode: "default",
+          effort: "medium",
+          model: getDefaultModelRef("anthropic"),
+          approve: async () => "once",
+          ask: async () => null,
+        });
+        return agent.systemPrompt.find((s) => s.label === "memory")?.content ?? "";
+      };
+      const first = await readPrompt(cwd);
+      expect(first).toContain("(brief.md)");
+      expect(first).not.toContain("(pref.ui.md)");
+      const global = await config.resolvePaths(home);
+      await writeFile(
+        join(global.root, "config.jsonc"),
+        JSON.stringify({
+          provider: { auth: { credentialsStore: "ephemeral" } },
+          memory: { maxItems: 2, startup: { priorityIds: ["current"] } },
+        }),
+      );
+      await config.reloadConfig!();
+      const reloaded = await readPrompt(cwd);
+      expect(reloaded).toContain("(current.md)\n- [Preference](pref.ui.md)");
+      expect(reloaded).not.toContain("(brief.md)");
+      const foreign = await config.resolvePaths(other);
+      await writeFile(
+        join(foreign.root, "config.jsonc"),
+        JSON.stringify({
+          memory: { maxItems: 3, startup: { priorityIds: [] } },
+        }),
+      );
+      const overridden = await readPrompt(other);
+      expect(overridden).toContain("(pref.ui.md)\n- [Other](other.md)\n- [Brief](brief.md)");
+      expect(overridden).not.toContain("(large.md)");
+      expect(overridden).not.toContain("(current.md)");
+    } finally {
+      if (oldHome === undefined) delete process.env.HOME;
+      else process.env.HOME = oldHome;
+    }
+  });
+
   it("reads the latest persisted memory whenever it creates an agent", async () => {
     const projectRoot = await mkdtemp(join(tmpdir(), "diligent-factory-memory-"));
     tempHomes.push(projectRoot);
