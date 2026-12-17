@@ -119,7 +119,16 @@ export class TurnOrchestrator {
    * Persists user message and agent response to session.
    */
   async runWithOutcome(userMessage: Message, options?: SessionRunOptions): Promise<SessionRunOutcome> {
-    const turnScope = createStreamTurnScope({ session: this.streamSessionScope });
+    const turnScope = createStreamTurnScope({
+      session: this.streamSessionScope,
+      onWarning: (content) => {
+        this.ctx.emit({
+          type: "context_notice",
+          source: "provider",
+          presentation: { kind: "warning", title: "Provider warning", content },
+        });
+      },
+    });
     try {
       const observe = this.ctx.config.runObserved;
       const prompt =

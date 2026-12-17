@@ -40,8 +40,33 @@ verified account, `0.167.0` and `0.171.0` omitted Astra from the accessible cata
 verified compatible version, not a documented minimum or a guarantee of account
 access. Availability still depends on the provider rollout and subscription.
 
-Native audio input, video inspection, and persistent reasoning are separate API
-features, not additional model IDs or capabilities exposed by this registration.
+#### Native video input
+
+Select GPT-6.3 Astra and paste an absolute video path into your message. Quote paths containing
+spaces. For example: `When does the alert sound in "/tmp/game review.mp4"?`
+A bare path or a request to watch or review a video can trigger confirmation. File operations
+and incidental mentions stay text. To explicitly request a video for any prompt, put
+`video: "/tmp/game review.mp4"` on its own line. No local decoder is required.
+
+Declining the upload skips that file, not the message. Oversized files and files with
+an unrecognized container header also stay text. Available local tools can still use the path.
+
+Choose **Upload once** to send the entire original file, including audio, to the destination
+shown in the confirmation. A time range limits the question, not the upload. Each new submission
+requires confirmation, even with automatic approvals. The path remains in chat history.
+To inspect the file again in a later turn, include the path again.
+
+- **ChatGPT subscription (`chatgpt/gpt-6.3-astra`)**: MP4 or WebM, up to 512 MiB.
+  The account must have [Video Understanding](https://help.openai.com/en/articles/20001708-analyze-uploaded-videos-with-video-understanding)
+  enabled in Codex. Astra uses the hosted `video_view` connector to select time ranges, frame
+  rates, resolution and audio in the same conversation. Media returned by the connector stays
+  out of the saved transcript. The original upload may remain in your account after the turn.
+  Without the connector, the path stays text. The runtime never switches to API billing.
+- **API key (`openai/gpt-6.3-astra`)**: the [hosted video tool](https://developers.openai.com/api/docs/guides/tools-video-understanding)
+  reads a file reference in the user message. The runtime accepts MP4, M4V, MOV, MKV, WebM,
+  AVI and WMV up to 512 MiB. Codec support depends on the server. The runtime requests deletion
+  on turn completion, failure or interruption and requests a one-hour expiry at upload time.
+  An unconfirmed deletion produces a warning with the file ID, without discarding the answer.
 
 ## Auth storage
 
