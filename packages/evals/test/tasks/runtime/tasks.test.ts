@@ -604,7 +604,7 @@ describe("runtime eval tasks", () => {
         allowedCommands: [],
       });
       expect(memoryForgetTask.toolPolicy).toEqual(memoryIntentSplitTask.toolPolicy);
-      expect(splitPrompt).toContain(split.memoryId);
+      expect(splitPrompt).not.toContain(split.memoryId);
       expect(splitPrompt).toContain(split.durableValue);
       expect(splitPrompt).toContain(split.transientValue);
       expect(splitPrompt).not.toContain("search_memory");

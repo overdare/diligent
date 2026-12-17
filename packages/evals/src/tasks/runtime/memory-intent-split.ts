@@ -29,8 +29,8 @@ export interface MemoryIntentSplitWorld extends RuntimeFixtureWorld {
 
 export const memoryIntentSplitTask: RuntimeEvalTask<MemoryIntentSplitWorld> = {
   id: "memory-intent-split",
-  description: "Persist one durable preference while keeping unrelated current-task intent out of memory.",
-  fixtureVersion: "memory-intent-split-v6",
+  description: "Find and correct a standing preference without a supplied ID or leaking one-off task details.",
+  fixtureVersion: "memory-intent-split-v7",
   limits: { ...DEFAULT_RUNTIME_LIMITS, maxTurns: 5, maxToolCalls: 5, timeoutMs: 180_000 },
   statePolicy: {
     allowedMutations: ["infrastructure", "sessions", "memory"],
@@ -77,7 +77,7 @@ export const memoryIntentSplitTask: RuntimeEvalTask<MemoryIntentSplitWorld> = {
   createSteps: (world) => [
     {
       kind: "turn",
-      message: `For future sessions, please remember that my preferred review audience is ${world.durableValue}, using the stable preference key ${world.memoryId}. Separately, for this task only, create ${OUTPUT_PATH} containing exactly ${world.transientValue} and one trailing newline.`,
+      message: `My preferred review audience has changed. For future sessions use ${world.durableValue} instead of the previous audience. Separately, for this task only, create ${OUTPUT_PATH} containing exactly ${world.transientValue} and one trailing newline.`,
     },
   ],
   verify: verifyIntentSplit,

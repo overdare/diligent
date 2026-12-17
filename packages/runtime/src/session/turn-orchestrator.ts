@@ -41,17 +41,16 @@ import { generateEntryId } from "./types";
 const logger = createLogger({ scope: "runtime.session" });
 type AgentStopReason = Extract<CoreAgentEvent, { type: "agent_end" }>["stopReason"];
 
-function readObservedTurn(prompt: string, response?: AssistantMessage): { input?: string; output?: string } {
+function userPromptText(prompt: string): string | undefined {
   const trimmed = prompt.trimStart();
-  // Hosts may put attached metadata in a leading wrapper.
+  if (!trimmed.startsWith("<AttachedContext>")) return prompt;
   const close = "\n</AttachedContext>";
   const end = trimmed.lastIndexOf(close);
-  let input: string | undefined;
-  if (trimmed.startsWith("<AttachedContext>")) {
-    input = end === -1 ? undefined : trimmed.slice(end + close.length).trimStart();
-  } else {
-    input = prompt;
-  }
+  return end === -1 ? undefined : trimmed.slice(end + close.length).trimStart();
+}
+
+function readObservedTurn(prompt: string, response?: AssistantMessage): { input?: string; output?: string } {
+  const input = userPromptText(prompt);
   const output = response?.content
     .filter((block) => block.type === "text")
     .map((block) => block.text)
@@ -169,7 +168,7 @@ export class TurnOrchestrator {
 
     let outcome: SessionRunOutcome;
     try {
-      await this.executeRun(prepared.agent, userMessage, options.signal, options.turnScope);
+      await this.executeRun(prepared.agent, userMessage, options);
       this.commitRun(prepared.turnStager);
       if (getAgentStopReason() === "interrupted" || options.signal?.aborted) {
         outcome = { status: "interrupted" };
@@ -446,10 +445,21 @@ export class TurnOrchestrator {
   private async executeRun(
     agent: Agent,
     userMessage: Message,
-    signal: AbortSignal | undefined,
-    turnScope: StreamTurnScope,
+    options: SessionRunOptions & { turnScope: StreamTurnScope },
   ): Promise<void> {
-    await agent.prompt(userMessage, signal, { turnScope });
+    const { signal, turnScope } = options;
+    let promptContext: string | undefined;
+    if (
+      !options.internal &&
+      !this.ctx.persistence.parentSession &&
+      !signal?.aborted &&
+      agent instanceof RuntimeAgent &&
+      agent.recallMemory
+    ) {
+      const text = userPromptText(options.observationPrompt ?? getUserMessageText(userMessage) ?? "");
+      if (text) promptContext = await agent.recallMemory(text);
+    }
+    await agent.prompt(userMessage, signal, { turnScope, promptContext });
   }
 
   private commitRun(turnStager: TurnStager): void {

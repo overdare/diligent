@@ -173,6 +173,8 @@ export interface AgentOptions {
 }
 
 export interface AgentPromptOptions {
+  /** Request-local evidence shown before the user message, never committed to history or compaction. */
+  promptContext?: string;
   /** Caller-owned per-turn provider resource scope. */
   turnScope?: StreamTurnScope;
 }

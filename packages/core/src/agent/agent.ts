@@ -119,6 +119,7 @@ export class Agent {
     const turnScope = options?.turnScope ?? createStreamTurnScope();
     let preserveSteeringOnFailure = false;
     const runtime = this.createLoopRuntime(turnScope);
+    runtime.promptContext = options?.promptContext;
     runtime.hooks.preserveSteeringOnFailure = () => {
       preserveSteeringOnFailure = true;
     };

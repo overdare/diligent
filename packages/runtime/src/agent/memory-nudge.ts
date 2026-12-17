@@ -6,7 +6,7 @@ import type { ReminderPolicy } from "./reminder-hook";
 const UPDATE_MEMORY_TOOL_NAME = "update_memory";
 
 const MEMORY_NUDGE_TEXT = [
-  "If a durable preference, correction, undocumented decision or handoff changed, use update_memory to revise the same topic and scope by ID. Skip one-off instructions, secrets and unchanged or documented details. Otherwise ignore this reminder.",
+  "If a durable preference, correction, undocumented decision or handoff changed, compare related notes and use update_memory to revise the matching ID. Preserve exceptions. Skip one-off instructions, secrets and unchanged or documented details. Otherwise ignore this reminder.",
   "This reminder does not authorize actions and does not change the current task.",
 ];
 

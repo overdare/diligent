@@ -292,6 +292,17 @@ cadence. The built-in main-Agent memory reminder uses the same mechanism and is 
 `update_memory` after that many agent turns without a successful `update_memory` call. It never fires only
 because the context was compacted, and `memory.enabled: false` turns it off.
 
+For each new user request, the main session looks up related notes in the current project's `MEMORY.md`.
+It matches words in IDs and titles, or multiple words in descriptions, including entries beyond the startup
+prefix. Only the top three candidate files are read. The model gets short excerpts for this request, not a
+new transcript entry. An unrelated request, a child agent or an automatic goal turn does not trigger a model
+call for memory. There is no background worker or shutdown step. `memory.enabled: false` disables automatic
+recall, as does removing `search_memory` from the available tools.
+
+When you correct a standing rule, the agent is instructed to compare the related notes and revise the matching
+ID before it finishes. A one-time exception does not replace a standing preference. This is a model decision,
+not an automatic merge or deletion. Check the tool result to confirm a save.
+
 Ask the agent to search project memory even if a note is absent from the startup index. `search_memory` matches
 ID, title, description and body. Exact ID and title matches rank first. A search shows up to 20 previews with
 the total count when more match. Narrow the results with an ID, ID prefix or more specific keywords.

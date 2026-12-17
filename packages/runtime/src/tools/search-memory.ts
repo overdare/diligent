@@ -2,28 +2,12 @@
 
 import type { Tool, ToolContext, ToolResult } from "@diligent/core/tool-contract";
 import { z } from "zod";
-import { matchesMemoryToken, searchMemory, tokenize } from "../memory/repository";
+import { memoryExcerpt, searchMemory, tokenize } from "../memory/repository";
 import { readMemoryCandidates } from "../memory/store";
 import { clipInlineText, createSearchMemoryRenderPayload } from "./render-payload";
 
 const CONTENT_PREVIEW_LENGTH = 300;
 const MAX_PREVIEWS = 20;
-
-function contentPreview(content: string, tokens: string[]): string {
-  const text = content.normalize("NFC").replace(/\s+/g, " ").trim();
-  if (text.length <= CONTENT_PREVIEW_LENGTH || !tokens.length) return clipInlineText(text, CONTENT_PREVIEW_LENGTH);
-  let hit: number | undefined;
-  for (const match of text.matchAll(/[\p{L}\p{N}\p{M}]+/gu)) {
-    const word = match[0].toLowerCase();
-    if (tokens.includes(word)) {
-      hit = match.index;
-      break;
-    }
-    if (hit === undefined && tokens.some((token) => matchesMemoryToken(word, token))) hit = match.index;
-  }
-  const start = Math.max(0, (hit ?? 0) - 80);
-  return clipInlineText(start ? `…${text.slice(start, start + CONTENT_PREVIEW_LENGTH)}` : text, CONTENT_PREVIEW_LENGTH);
-}
 
 const searchMemorySchema = z
   .object({
@@ -70,10 +54,10 @@ export function createSearchMemoryTool(memoryPath: string): Tool<typeof searchMe
       if (matches.length === 0) {
         output = "No memory entries found";
       } else {
-        const tokens = tokenize(args.query);
+        const tokens = new Set(tokenize(args.query));
         output = shown
           .map((entry) => {
-            const preview = contentPreview(entry.content, tokens);
+            const preview = memoryExcerpt(entry.content, tokens, CONTENT_PREVIEW_LENGTH, true);
             const description = clipInlineText(entry.description.replace(/\s+/g, " ").trim(), 150);
             const title = entry.name === entry.id ? "" : `${clipInlineText(entry.name, 100)} — `;
             return `${entry.id}\t[${entry.type}] ${title}${description}\n  ${preview}`;

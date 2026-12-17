@@ -175,8 +175,37 @@ export function tokenize(value: string | undefined): string[] {
   );
 }
 
+/** Prefer context around a literal term, falling back to a matching stem for manual searches. */
+export function memoryExcerpt(content: string, terms: ReadonlySet<string>, limit: number, partial = false): string {
+  const text = content.normalize("NFC").replace(/\s+/g, " ").trim();
+  if (text.length <= limit) return text;
+  if (!terms.size) return `${text.slice(0, limit - 1).trimEnd()}…`;
+  let hit: number | undefined;
+  for (const match of text.matchAll(/[\p{L}\p{N}\p{M}]+/gu)) {
+    const word = match[0].toLowerCase();
+    if (terms.has(word)) {
+      hit = match.index;
+      break;
+    }
+    if (partial && hit === undefined) {
+      for (const term of terms) {
+        if (matchesMemoryToken(word, term)) {
+          hit = match.index;
+          break;
+        }
+      }
+    }
+  }
+  const start = Math.max(0, (hit ?? 0) - 80);
+  const prefix = start ? "…" : "";
+  const end = start + limit - prefix.length;
+  if (end >= text.length) return prefix + text.slice(start);
+  return `${prefix}${text.slice(start, end - 1).trimEnd()}…`;
+}
+
 /** Match inflected forms in both directions without matching every query containing a one-letter word. */
-export function matchesMemoryToken(word: string, query: string): boolean {
+// biome-ignore lint/plugin/no-tiny-function: rank and snippet selection must agree on partial matches
+function matchesMemoryToken(word: string, query: string): boolean {
   return word.includes(query) || (word.length >= 2 && query.includes(word));
 }
 

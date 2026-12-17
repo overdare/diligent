@@ -1,6 +1,6 @@
 // @summary Markdown memory directory: one frontmatter file per memory plus the MEMORY.md index
 import { randomUUID } from "node:crypto";
-import { mkdir, readdir, rename, rm, stat } from "node:fs/promises";
+import { lstat, mkdir, readdir, rename, rm, stat } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { stringify as stringifyYaml } from "yaml";
 import { parseYamlFrontmatter } from "../frontmatter/yaml";
@@ -16,7 +16,7 @@ import type { MemoryEntry } from "./types";
  */
 export const MEMORY_INDEX_FILENAME = "MEMORY.md";
 /** `- [title](<id>.md)` index lines; a title escapes "[", "]", and "\" with a backslash. */
-const INDEX_LINK_PATTERN = /^\s*[-*]\s*\[((?:\\.|[^\]\\])*)\]\((?:\.\/)?([^)\s]+)\.md\)/gm;
+const INDEX_LINK_PATTERN = /^[ \t]*[-*][ \t]*\[((?:\\.|[^\]\\\r\n])*)\]\((?:\.\/)?([^)\s]+)\.md\)(.*)$/gm;
 
 const MEMORY_INDEX_HEADER = "# Memory Index";
 const MEMORY_FILE_EXTENSION = ".md";
@@ -51,13 +51,19 @@ export async function listMemoryFileIds(memoryPath: string): Promise<string[]> {
 }
 
 /** Read one memory file, or undefined when it does not exist. */
-export async function readMemoryFile(memoryPath: string, id: string): Promise<MemoryFile | undefined> {
+export async function readMemoryFile(
+  memoryPath: string,
+  id: string,
+  options?: { maxBytes: number },
+): Promise<MemoryFile | undefined> {
   const path = memoryFilePath(memoryPath, id);
-  const info = await stat(path).catch((error: NodeJS.ErrnoException) => {
+  // Unprompted reads must not follow a link or load an arbitrarily large note.
+  const inspect = options ? lstat : stat;
+  const info = await inspect(path).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return undefined;
     throw error;
   });
-  if (!info?.isFile()) return undefined;
+  if (!info?.isFile() || (options && info.size > options.maxBytes)) return undefined;
   return parseMemoryFile(id, await Bun.file(path).text(), path, info.mtime);
 }
 
@@ -89,12 +95,18 @@ export async function readMemory(memoryPath: string): Promise<MemoryEntry[]> {
   return entries.sort((left, right) => right.modified.localeCompare(left.modified) || left.id.localeCompare(right.id));
 }
 
+export function* memoryIndexEntries(index: string) {
+  for (const match of index.matchAll(INDEX_LINK_PATTERN)) {
+    const title = match[1].replace(/\\(.)/g, "$1").trim();
+    yield { id: match[2], title, description: match[3] };
+  }
+}
+
 /** Entry titles by id, taken from the index link text; the first non-empty link to an id wins. */
 export function readIndexTitles(index: string): Map<string, string> {
   const titles = new Map<string, string>();
-  for (const match of index.matchAll(INDEX_LINK_PATTERN)) {
-    const title = match[1].replace(/\\(.)/g, "$1").trim();
-    if (title && !titles.has(match[2])) titles.set(match[2], title);
+  for (const { id, title } of memoryIndexEntries(index)) {
+    if (title && !titles.has(id)) titles.set(id, title);
   }
   return titles;
 }
