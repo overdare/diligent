@@ -429,7 +429,6 @@ async function applyCompaction(
   if (!config) return false;
   const result = await runCompaction({
     messages,
-    inputPreviews: request.inputPreviews,
     preservedMessages: options?.preservedMessages,
     tools: getModelVisibleTools(request.config.model, request.config.tools, messages),
     model: request.config.model,
@@ -437,6 +436,7 @@ async function applyCompaction(
     compactionSummary: request.compactionSummary,
     sessionId: request.sessionId,
     localImageLoader: request.config.localImageLoader,
+    inputPreviews: request.inputPreviews,
     compactionConfig: config,
     llmMsgStreamFn: request.streamFunction,
     llmCompactionFn: request.llmCompactionFn,
