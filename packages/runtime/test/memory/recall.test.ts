@@ -14,16 +14,22 @@ afterEach(async () => {
   await rm(dir, { recursive: true, force: true });
 });
 
-test("matches a short acronym and Korean particles but rejects incidental substrings and generic requests", async () => {
+test("matches complete tokens without excluding words that are also project terms", async () => {
   await upsertMemory(dir, { id: "pr-style", type: "feedback", content: "Keep the review summary short" });
   await upsertMemory(dir, { id: "project", type: "project", content: "Project background" });
-  await upsertMemory(dir, { id: "style", name: "\uBC30\uD3EC", type: "feedback", content: "Confirm the target" });
-  const result = await recallMemory(dir, "\uC774\uBC88\uC5D0\uB3C4 PR \uC62C\uB824\uC918");
+  const result = await recallMemory(dir, "Open a PR");
   expect(result).toContain("Keep the review summary short");
   expect(result).not.toContain("Project background");
-  expect(await recallMemory(dir, "\uBC30\uD3EC\uB97C \uD574\uC918")).toContain("Confirm the target");
-  expect(await recallMemory(dir, "Please do it for the project")).toBeUndefined();
+  expect(await recallMemory(dir, "Project")).toContain("Project background");
   expect(await recallMemory(dir, "!!!")).toBeUndefined();
+});
+
+test("does not strip a word ending to recall a different topic", async () => {
+  await upsertMemory(dir, { id: "city", name: "\uACE0\uC591", type: "reference", content: "City guide" });
+  await upsertMemory(dir, { id: "animal", name: "\uACE0\uC591\uC774", type: "reference", content: "Cat care" });
+  const result = await recallMemory(dir, "\uACE0\uC591\uC774");
+  expect(result).toContain("Cat care");
+  expect(result).not.toContain("City guide");
 });
 
 test("ranks the strongest match first, bounds excerpts and skips repeated links and duplicate bodies", async () => {
