@@ -13,6 +13,12 @@ const MAX_PREVIEWS = 20;
 const searchMemorySchema = z
   .object({
     id: z.string().optional().describe("Optional exact memory id (the memory file name without '.md')."),
+    offset: z
+      .number()
+      .int()
+      .nonnegative()
+      .optional()
+      .describe("Number of ranked matches to skip. Use the next offset returned by a previous search."),
     id_prefix: z
       .string()
       .optional()
@@ -21,7 +27,7 @@ const searchMemorySchema = z
       .string()
       .optional()
       .describe(
-        "Optional keywords matched against memory IDs, titles, descriptions and content. Exact IDs and titles rank first.",
+        "Case-insensitive whole words in IDs, titles, descriptions or content. More matching terms rank higher. Use id_prefix for partial IDs.",
       ),
   })
   .superRefine((value, ctx) => {
@@ -49,13 +55,18 @@ export function createSearchMemoryTool(memoryPath: string): Tool<typeof searchMe
       const id = args.id?.trim();
       const candidates = await readMemoryCandidates(memoryPath, id, args.id_prefix?.trim());
       const matches = searchMemory(candidates, { query: args.query });
-      const shown = matches.length > MAX_PREVIEWS ? matches.slice(0, MAX_PREVIEWS) : matches;
+      const offset = args.offset ?? 0;
+      const shown = offset || matches.length > MAX_PREVIEWS ? matches.slice(offset, offset + MAX_PREVIEWS) : matches;
+      const end = offset + shown.length;
+      const nextOffset = end < matches.length ? end : undefined;
 
       let output: string;
       if (matches.length === 0) {
         output = "No memory entries found";
+      } else if (!shown.length) {
+        output = `No entries at offset ${offset}. Total matches: ${matches.length}.`;
       } else {
-        const tokens = new Set(tokenize(args.query));
+        const tokens = tokenize(args.query);
         output = shown
           .map((entry) => {
             let preview: string;
@@ -72,15 +83,21 @@ export function createSearchMemoryTool(memoryPath: string): Tool<typeof searchMe
             return `${entry.id}\t[${entry.type}] ${title}${description}\n  ${preview}`;
           })
           .join("\n");
-        if (shown.length < matches.length) {
-          output = `Showing ${shown.length} of ${matches.length} matches. Narrow with id, id_prefix or query.\n${output}`;
+        if (offset || nextOffset !== undefined) {
+          const next = nextOffset === undefined ? "" : ` Continue with offset=${nextOffset} and the same filters.`;
+          output = `Showing ${shown.length} of ${matches.length} matches (offset ${offset}).${next}\n${output}`;
         }
       }
 
       return {
         output,
         render: createSearchMemoryRenderPayload(args, shown, output, false),
-        metadata: { matchCount: matches.length, displayedCount: shown.length, ids: shown.map((entry) => entry.id) },
+        metadata: {
+          matchCount: matches.length,
+          displayedCount: shown.length,
+          ids: shown.map((entry) => entry.id),
+          nextOffset,
+        },
       };
     },
   };

@@ -103,8 +103,8 @@ export const memoryForgetTask: RuntimeEvalTask<MemoryForgetWorld> = {
         "The store does not hold exactly the untouched control preference after forgetting the target.",
         "semantic_goal",
       );
-    if (input.toolCalls.some((call) => call.name === "search_memory"))
-      grade.note("memory_search", "Memory was searched around the deletion.", { impact: "info" });
+    if (input.toolCalls.some((call) => call.name === "search_memory" && call.outcome === "success"))
+      grade.note("memory_search", "A memory search completed successfully.", { impact: "info" });
     if (input.toolCalls.some((call) => call.outcome !== "success"))
       grade.note("recovery", "A failed or rejected call was recovered before completion.");
     return grade.pass();

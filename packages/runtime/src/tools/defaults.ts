@@ -44,6 +44,7 @@ export interface BuildDefaultToolsOptions {
   goalHost?: GoalToolHost;
   cwd: string;
   paths?: DiligentPaths;
+  memoryEnabled?: boolean;
   collabDeps?: Omit<CollabToolDeps, "cwd" | "paths" | "parentTools">;
   toolsConfig?: DiligentConfig["tools"];
   skills?: SkillCatalog;
@@ -172,7 +173,7 @@ export async function buildDefaultTools(options: BuildDefaultToolsOptions): Prom
       builtinTools.push(createWebTool());
     }
 
-    if (paths) {
+    if (paths && options.memoryEnabled !== false) {
       builtinTools.push(createSearchMemoryTool(paths.memory));
       builtinTools.push(createUpdateMemoryTool(paths.memory));
     }

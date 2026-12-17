@@ -96,10 +96,13 @@ describe("search_memory tool", () => {
     expect(result.metadata?.ids).toEqual([]);
   });
 
-  it("does not let single-character content tokens match longer queries", async () => {
+  it("matches whole tokens rather than fragments in either direction", async () => {
     tmpDir = await mkdtemp(join(tmpdir(), "memory-search-"));
     await seed(tmpDir, [
       { id: "short-word", description: "cache", content: "Use a cache" },
+      { id: "project", content: "Build digital assets" },
+      { id: "pr-style", content: "Review guidelines" },
+      { id: "city", content: "\uACE0\uC591" },
       { id: "korean", description: "\uD55C\uAD6D\uC5B4", content: "\uD55C\uAD6D\uC5B4 \uAF2D \uC0AC\uC6A9" },
     ]);
     const tool = createSearchMemoryTool(tmpDir);
@@ -107,7 +110,11 @@ describe("search_memory tool", () => {
     expect((await tool.execute({ query: "package" }, makeCtx())).metadata?.ids).toEqual([]);
     expect((await tool.execute({ query: "\uAF2D\uC740" }, makeCtx())).metadata?.ids).toEqual([]);
     expect((await tool.execute({ query: "\uAF2D" }, makeCtx())).metadata?.ids).toEqual(["korean"]);
-    expect((await tool.execute({ query: "\uD55C\uAD6D\uC5B4\uB85C" }, makeCtx())).metadata?.ids).toEqual(["korean"]);
+    expect((await tool.execute({ query: "PR" }, makeCtx())).metadata?.ids).toEqual(["pr-style"]);
+    expect((await tool.execute({ query: "project" }, makeCtx())).metadata?.ids).toEqual(["project"]);
+    for (const query of ["ui", "git", "\uACE0\uC591\uC774", "\uD55C\uAD6D\uC5B4\uB85C"]) {
+      expect((await tool.execute({ query }, makeCtx())).metadata?.ids).toEqual([]);
+    }
   });
 
   it("finds entries by id prefix", async () => {
@@ -178,6 +185,14 @@ describe("search_memory tool", () => {
     expect(result.output).not.toContain("note-204");
     expect(JSON.stringify(result.render)).not.toContain("note-204");
     expect((await tool.execute({ id: "note-204" }, makeCtx())).output).toContain("shared note-204");
+    const nextPage = await tool.execute({ query: "shared", offset: displayed.length }, makeCtx());
+    expect(nextPage.metadata?.ids).toEqual(ids.slice(displayed.length, 2 * displayed.length));
+    expect(nextPage.metadata?.matchCount).toBe(ids.length);
+    const last = await tool.execute({ query: "shared", offset: ids.length - 1 }, makeCtx());
+    expect(last.metadata?.ids).toEqual(["note-204"]);
+    expect(last.metadata?.nextOffset).toBeUndefined();
+    expect((await tool.execute({ query: "shared", offset: ids.length }, makeCtx())).metadata?.ids).toEqual([]);
+    expect(tool.parameters.safeParse({ query: "shared", offset: -1 }).success).toBe(false);
   });
 
   it("puts an exact ID or title ahead of newer body matches", async () => {
@@ -217,11 +232,12 @@ describe("search_memory tool", () => {
     expect(result.output).not.toContain("final rule");
   });
 
-  it("previews a matching stem when the query includes a Korean particle", async () => {
+  it("normalizes equivalent Unicode forms consistently for ranking and excerpts", async () => {
     tmpDir = await mkdtemp(join(tmpdir(), "memory-search-"));
     const content = `${"Background. ".repeat(40)}Preferred language: \uD55C\uAD6D\uC5B4`;
     await seed(tmpDir, [{ id: "language", description: "Replies", content }]);
-    const result = await createSearchMemoryTool(tmpDir).execute({ query: "\uD55C\uAD6D\uC5B4\uB85C" }, makeCtx());
+    const query = "\uD55C\uAD6D\uC5B4".normalize("NFD");
+    const result = await createSearchMemoryTool(tmpDir).execute({ query }, makeCtx());
     expect(result.output).toContain("Preferred language: \uD55C\uAD6D\uC5B4");
   });
 

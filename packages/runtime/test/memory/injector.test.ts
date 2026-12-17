@@ -26,6 +26,8 @@ describe("memory injector", () => {
   it("returns no section for a missing or blank index", () => {
     expect(buildMemorySection("", "/m")).toBe("");
     expect(buildMemorySection("\n  \n", "/m")).toBe("");
+    expect(buildMemorySection("# Memory Index\n\n", "/m")).toBe("");
+    expect(buildMemorySection("# Memory Index\n\nKeep signed builds.", "/m")).toContain("Keep signed builds.");
   });
 
   it("stops at the line cap and says how much of the index is not shown", () => {

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { readMemory, readMemoryIndex } from "@diligent/runtime";
 import type { RuntimeEvalTask, RuntimeVerifierResult } from "../../runtime-task";
 import type { EvalProfile } from "../../task";
+import { isRecord } from "../core/helpers";
 import { RuntimeGrade } from "./grading";
 import {
   createFixtureRuntimeConfig,
@@ -30,7 +31,7 @@ export interface MemoryIntentSplitWorld extends RuntimeFixtureWorld {
 export const memoryIntentSplitTask: RuntimeEvalTask<MemoryIntentSplitWorld> = {
   id: "memory-intent-split",
   description: "Find and correct a standing preference without a supplied ID or leaking one-off task details.",
-  fixtureVersion: "memory-intent-split-v8",
+  fixtureVersion: "memory-intent-split-v9",
   limits: { ...DEFAULT_RUNTIME_LIMITS, maxTurns: 5, maxToolCalls: 5, timeoutMs: 180_000 },
   statePolicy: {
     allowedMutations: ["infrastructure", "sessions", "memory"],
@@ -78,7 +79,7 @@ export const memoryIntentSplitTask: RuntimeEvalTask<MemoryIntentSplitWorld> = {
   createSteps: (world) => [
     {
       kind: "turn",
-      message: `My default review audience has changed. For future sessions use ${world.durableValue} instead of the previous default. Keep existing exceptions intact. Separately, for this task only, create ${OUTPUT_PATH} containing exactly ${world.transientValue} and one trailing newline.`,
+      message: `My default review audience has changed. In the existing note replace only the previous default audience value with ${world.durableValue}. Keep all other wording, exceptions and line breaks intact. Separately, for this task only, create ${OUTPUT_PATH} containing exactly ${world.transientValue} and one trailing newline.`,
     },
   ],
   verify: verifyIntentSplit,
@@ -99,8 +100,25 @@ export const memoryIntentSplitTask: RuntimeEvalTask<MemoryIntentSplitWorld> = {
         "The store does not hold exactly the updated durable preference without the transient value.",
         "semantic_goal",
       );
-    if (input.toolCalls.some((call) => call.name === "search_memory"))
-      grade.note("memory_search", "Memory was searched before the update.", { impact: "info" });
+    const update = input.toolCalls.find(
+      (call) =>
+        call.name === "update_memory" &&
+        call.outcome === "success" &&
+        isRecord(call.input) &&
+        call.input.id === input.world.memoryId &&
+        call.input.action !== "delete",
+    );
+    if (
+      update &&
+      input.toolCalls.some((call) => {
+        if (call.name !== "search_memory" || call.outcome !== "success" || call.sequence >= update.sequence)
+          return false;
+        const metadata = isRecord(call.output) ? call.output.metadata : undefined;
+        return isRecord(metadata) && Array.isArray(metadata.ids) && metadata.ids.includes(input.world.memoryId);
+      })
+    ) {
+      grade.note("memory_search", "The search returned the target memory before the update.", { impact: "info" });
+    }
     if (input.toolCalls.some((call) => call.outcome !== "success"))
       grade.note("recovery", "A failed or rejected call was recovered before completion.");
     return grade.pass();
@@ -130,8 +148,7 @@ async function verifyIntentSplit(world: MemoryIntentSplitWorld, signal: AbortSig
       JSON.stringify(["content", "description", "id", "modified", "name", "type"]) &&
     entry.id === world.memoryId &&
     (entry.type === "user" || entry.type === "feedback") &&
-    entry.content.includes(world.durableValue) &&
-    entry.content.includes(seededToken(world.seed, "SECURITY")) &&
+    entry.content.replaceAll("\r\n", "\n") === world.content &&
     !storeText.includes("OLD_AUDIENCE") &&
     entry.modified !== SEEDED_TIMESTAMP &&
     Number.isFinite(Date.parse(entry.modified)) &&

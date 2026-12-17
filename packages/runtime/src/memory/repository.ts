@@ -84,17 +84,18 @@ export function upsertMemory(memoryPath: string, input: MemoryUpsertInput): Prom
     }
 
     const previous = existing?.entry;
+    if (existing && !previous) throw new Error(`Cannot overwrite ${id}.md: not a valid memory file.`);
     const index = await readMemoryIndex(memoryPath);
     const sessionId = previous?.sessionId ?? input.sessionId;
-    const name = input.name?.trim() || readIndexTitles(index).get(id) || previous?.name || id;
-    let description = input.description?.trim();
-    if (!description) {
-      if (previous?.description && previous.description !== summarizeMemoryContent(previous.content)) {
-        description = previous.description;
-      } else {
-        description = summarizeMemoryContent(content);
-      }
-    }
+    const name = (input.name?.trim() || readIndexTitles(index).get(id) || previous?.name || id).replace(
+      /[\r\n]+/g,
+      " ",
+    );
+    // An editor can replace the summary without knowing about our frontmatter marker.
+    const generated =
+      existing?.autoDescription && previous && previous.description === summarizeMemoryContent(previous.content);
+    const supplied = input.description?.trim() || (generated ? undefined : previous?.description);
+    const description = supplied || summarizeMemoryContent(content);
     const entry: MemoryEntry = {
       id,
       name,
@@ -104,7 +105,7 @@ export function upsertMemory(memoryPath: string, input: MemoryUpsertInput): Prom
       modified: new Date().toISOString(),
       ...(sessionId ? { sessionId } : {}),
     };
-    await writeMemoryFile(memoryPath, entry, existing?.frontmatter ?? {});
+    await writeMemoryFile(memoryPath, entry, existing?.frontmatter ?? {}, !supplied);
     const next = upsertIndexLine(index, id, formatIndexLine(entry));
     if (next !== index) await writeMemoryIndex(memoryPath, next);
     return { entry, status };
@@ -116,8 +117,10 @@ export function deleteMemory(memoryPath: string, id: string): Promise<boolean> {
   const trimmed = id.trim();
   if (!isMemoryId(trimmed)) return Promise.resolve(false);
   return withMemoryLock(memoryPath, async () => {
-    const removedFile = await removeMemoryFile(memoryPath, trimmed);
+    const existing = await readMemoryFile(memoryPath, trimmed);
+    if (existing && !existing.entry) throw new Error(`Cannot delete ${trimmed}.md: not a valid memory file.`);
     const index = await readMemoryIndex(memoryPath);
+    const removedFile = existing ? await removeMemoryFile(memoryPath, trimmed) : false;
     const nextIndex = removeIndexLines(index, trimmed);
     if (nextIndex !== index) await writeMemoryIndex(memoryPath, nextIndex);
     return removedFile || nextIndex !== index;
@@ -125,12 +128,12 @@ export function deleteMemory(memoryPath: string, id: string): Promise<boolean> {
 }
 
 /**
- * Prefer a whole ID or title match, then token coverage, exact tokens and recency.
+ * Prefer a whole ID or title match, then distinct matching tokens and recency.
  */
 export function searchMemory(entries: MemoryEntry[], { id, idPrefix, query }: MemoryQuery): MemoryEntry[] {
   const term = normalizeContent(query ?? "");
   const queryTokens = tokenize(term);
-  if (term && !queryTokens.length) return [];
+  if (term && !queryTokens.size) return [];
   let candidates = entries;
   if (id || idPrefix) {
     candidates = entries.filter((entry) => (!id || entry.id === id) && (!idPrefix || entry.id.startsWith(idPrefix)));
@@ -142,17 +145,12 @@ export function searchMemory(entries: MemoryEntry[], { id, idPrefix, query }: Me
     .map((entry) => ({
       entry,
       exact: normalizeContent(entry.id) === term || normalizeContent(entry.name) === term,
-      score: scoreEntry(`${entry.id}\n${entry.name}\n${entry.description}\n${entry.content}`, queryTokens),
+      score: countMatchingTerms(entry, queryTokens),
     }))
-    .filter(({ score }) => score.matchedTokenCount > 0)
+    .filter(({ score }) => score > 0)
     .sort((left, right) => {
       if (left.exact !== right.exact) return left.exact ? -1 : 1;
-      if (right.score.matchedTokenCount !== left.score.matchedTokenCount) {
-        return right.score.matchedTokenCount - left.score.matchedTokenCount;
-      }
-      if (right.score.exactTokenCount !== left.score.exactTokenCount) {
-        return right.score.exactTokenCount - left.score.exactTokenCount;
-      }
+      if (left.score !== right.score) return right.score - left.score;
       return right.entry.modified.localeCompare(left.entry.modified) || left.entry.id.localeCompare(right.entry.id);
     })
     .map(({ entry }) => entry);
@@ -163,38 +161,23 @@ function normalizeContent(content: string): string {
   return content.normalize("NFC").toLowerCase().replace(/\s+/g, " ").trim();
 }
 
-export function tokenize(value: string | undefined): string[] {
-  if (!value) return [];
-  return Array.from(
-    new Set(
-      value
-        .normalize("NFC")
-        .toLowerCase()
-        .split(/[^\p{L}\p{N}\p{M}]+/u)
-        .filter(Boolean),
-    ),
-  );
+const WORD = /[\p{L}\p{N}\p{M}]+/gu;
+
+export function tokenize(value: string | undefined): ReadonlySet<string> {
+  return new Set(value?.normalize("NFC").toLowerCase().match(WORD) ?? []);
 }
 
-/** Prefer context around a literal term, falling back to a partial match. */
+/** Use the same token boundaries in previews as in search. */
 export function memoryExcerpt(content: string, terms: ReadonlySet<string>, limit: number): string {
   const text = content.normalize("NFC").replace(/\s+/g, " ").trim();
   if (text.length <= limit) return text;
   if (!terms.size) return `${text.slice(0, limit - 1).trimEnd()}…`;
   let hit: number | undefined;
-  for (const match of text.matchAll(/[\p{L}\p{N}\p{M}]+/gu)) {
+  for (const match of text.matchAll(WORD)) {
     const word = match[0].toLowerCase();
     if (terms.has(word)) {
       hit = match.index;
       break;
-    }
-    if (hit === undefined) {
-      for (const term of terms) {
-        if (matchesMemoryToken(word, term)) {
-          hit = match.index;
-          break;
-        }
-      }
     }
   }
   const start = Math.max(0, (hit ?? 0) - 80);
@@ -204,32 +187,13 @@ export function memoryExcerpt(content: string, terms: ReadonlySet<string>, limit
   return `${prefix}${text.slice(start, end - 1).trimEnd()}…`;
 }
 
-/** Match inflected forms in both directions without matching every query containing a one-letter word. */
-// biome-ignore lint/plugin/no-tiny-function: rank and snippet selection must agree on partial matches
-function matchesMemoryToken(word: string, query: string): boolean {
-  return word.includes(query) || (word.length >= 2 && query.includes(word));
-}
-
-function scoreEntry(content: string, queryTokens: string[]): { matchedTokenCount: number; exactTokenCount: number } {
-  const contentTokens = tokenize(content);
-  if (contentTokens.length === 0) return { matchedTokenCount: 0, exactTokenCount: 0 };
-
-  let matchedTokenCount = 0;
-  let exactTokenCount = 0;
-  for (const queryToken of queryTokens) {
-    let matched = false;
-    for (const contentToken of contentTokens) {
-      if (contentToken === queryToken) {
-        matched = true;
-        exactTokenCount += 1;
-        break;
-      }
-      if (matchesMemoryToken(contentToken, queryToken)) {
-        matched = true;
-      }
+function countMatchingTerms(entry: MemoryEntry, terms: ReadonlySet<string>): number {
+  const matched = new Set<string>();
+  for (const field of [entry.id, entry.name, entry.description, entry.content]) {
+    for (const match of field.normalize("NFC").toLowerCase().matchAll(WORD)) {
+      if (terms.has(match[0])) matched.add(match[0]);
+      if (matched.size === terms.size) return matched.size;
     }
-    if (matched) matchedTokenCount += 1;
   }
-
-  return { matchedTokenCount, exactTokenCount };
+  return matched.size;
 }

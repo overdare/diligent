@@ -124,11 +124,13 @@ async function appendMcpNeedsAuthNote(
   return [...systemPrompt, { tag: "mcp_status", label: "mcp_needs_auth", content: note, cacheControl: "ephemeral" }];
 }
 
+type ProjectContext = ActiveSkills & { memory: RuntimeConfig["diligent"]["memory"]; memoryIntervalTurns: number };
+
 interface AgentAssemblyOptions {
   request: CreateAgentArgs;
   runtimeConfig: RuntimeConfig;
   getPaths: (cwd: string) => Promise<DiligentPaths>;
-  loadSkills: (cwd: string) => Promise<ActiveSkills>;
+  loadSkills: (cwd: string) => Promise<ProjectContext>;
   bundledToolProviders?: BundledToolProvider[];
   pluginDiscovery: PluginDiscoveryMode;
   transformTools?: CreateAppServerConfigOptions["transformTools"];
@@ -139,7 +141,7 @@ interface AgentAssemblyOptions {
 async function buildRuntimeAgentTools(
   args: AgentAssemblyOptions,
   parentSystemPrompt: SystemSection[],
-  activeSkills: ActiveSkills,
+  activeSkills: ProjectContext,
 ) {
   const {
     request,
@@ -199,6 +201,7 @@ async function buildRuntimeAgentTools(
   const toolsResult = await buildDefaultTools({
     cwd,
     paths,
+    memoryEnabled: activeSkills.memory?.enabled,
     collabDeps: {
       parentSystemPrompt,
       mode: mode ?? "default",
@@ -310,7 +313,7 @@ async function createRuntimeAgent(args: AgentAssemblyOptions): Promise<RuntimeAg
   const systemPrompt = await withLatestMemory(
     withSkills(runtimeConfig.systemPrompt, activeSkills.skills),
     await getPaths(cwd),
-    runtimeConfig.diligent.memory,
+    activeSkills.memory,
   );
   const { tools, registry, codeModeSession, availableTools } = await buildRuntimeAgentTools(
     args,
@@ -323,7 +326,7 @@ async function createRuntimeAgent(args: AgentAssemblyOptions): Promise<RuntimeAg
     model.provider as ProviderName,
   );
   const loopHookLogger = logger.child({ scope: "runtime.agent.loop-hooks" });
-  const { planIntervalTurns, memoryIntervalTurns } = runtimeConfig.reminders;
+  const { planIntervalTurns } = runtimeConfig.reminders;
   const loopHooks: AgentLoopHook[] = [];
   if (request.goalHost) loopHooks.push(createGoalContextHook(request.goalHost));
   if (planIntervalTurns > 0) {
@@ -331,10 +334,9 @@ async function createRuntimeAgent(args: AgentAssemblyOptions): Promise<RuntimeAg
       createReminderHook({ intervalTurns: planIntervalTurns, policy: createPlanReminder(loopHookLogger) }),
     );
   }
-  if (memoryIntervalTurns > 0) {
-    loopHooks.push(
-      createReminderHook({ intervalTurns: memoryIntervalTurns, policy: createMemoryNudge(loopHookLogger) }),
-    );
+  const cadence = activeSkills.memoryIntervalTurns;
+  if (cadence > 0 && availableTools.some((tool) => tool.name === "update_memory")) {
+    loopHooks.push(createReminderHook({ intervalTurns: cadence, policy: createMemoryNudge(loopHookLogger) }));
   }
   loopHooks.push(
     ...createBundledAgentLoopHooks(bundledToolProviders, {
@@ -436,23 +438,23 @@ export function createAppServerConfig(opts: CreateAppServerConfigOptions): Dilig
     pathsPromise ??= ensureDiligentDir(cwd);
     return pathsPromise;
   };
-  const resolveSkillConfig = async (requestCwd: string) => {
-    if (requestCwd === cwd) {
-      return { config: runtimeConfig.diligent.skills, layers: runtimeConfig.configLayers ?? {} };
-    }
-    const loaded = await loadDiligentConfig(requestCwd);
-    return { config: loaded.config.skills, layers: loaded.layers };
+  const resolveProjectConfig = async (requestCwd: string) => {
+    if (requestCwd === cwd) return { config: runtimeConfig.diligent, layers: runtimeConfig.configLayers ?? {} };
+    return loadDiligentConfig(requestCwd);
   };
   // Skills are rediscovered per request cwd so threads see skills installed after startup and in their own project.
   const loadSkills = async (requestCwd: string) => {
-    const { config, layers } = await resolveSkillConfig(requestCwd);
+    const { config: project, layers } = await resolveProjectConfig(requestCwd);
+    const config = project.skills;
     const active = await loadActiveSkills({
       cwd: requestCwd,
       config,
       layers,
       disabledSkillNames: runtimeConfig.disabledSkillNames,
     });
-    return { config, layers, ...active };
+    const memoryIntervalTurns =
+      requestCwd === cwd ? runtimeConfig.reminders.memoryIntervalTurns : (project.memory?.nudgeInterval ?? 0);
+    return { config, layers, memory: project.memory, memoryIntervalTurns, ...active };
   };
   const assemblyOptions = {
     runtimeConfig,
@@ -485,7 +487,11 @@ export function createAppServerConfig(opts: CreateAppServerConfigOptions): Dilig
       createRuntimeAgent({ ...assemblyOptions, request: args }),
     refreshAgentTools: async (agent, request) => {
       const activeSkills = await loadSkills(request.cwd);
-      const systemPrompt = withSkills(agent.systemPrompt, activeSkills.skills);
+      const systemPrompt = await withLatestMemory(
+        withSkills(agent.systemPrompt, activeSkills.skills),
+        await getPaths(request.cwd),
+        activeSkills.memory,
+      );
       const { tools, availableTools } = await buildRuntimeAgentTools(
         {
           ...assemblyOptions,
@@ -498,6 +504,7 @@ export function createAppServerConfig(opts: CreateAppServerConfigOptions): Dilig
       agent.systemPrompt = withToolInstructions(systemPrompt, availableTools);
     },
     getGoalsConfig: () => runtimeConfig.diligent.goals,
+    isMemoryEnabled: async (requestCwd) => (await resolveProjectConfig(requestCwd)).config.memory?.enabled !== false,
     streamFunction: runtimeConfig.streamFunction,
     createNativeCompaction: (provider: ProviderName) =>
       runtimeConfig.providerManager.createNativeCompactionForProvider(provider),
@@ -588,6 +595,7 @@ export function createAppServerConfig(opts: CreateAppServerConfigOptions): Dilig
     runtimeConfig.agentDefinitions = fresh.agentDefinitions;
     runtimeConfig.systemPrompt = fresh.systemPrompt;
     runtimeConfig.diligent = fresh.diligent;
+    runtimeConfig.reminders = fresh.reminders;
     runtimeConfig.sources = fresh.sources;
     runtimeConfig.configLayers = fresh.configLayers;
     runtimeConfig.experiments = fresh.experiments;

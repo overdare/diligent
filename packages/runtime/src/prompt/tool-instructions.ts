@@ -23,7 +23,7 @@ export function withToolInstructions(sections: SystemSection[], tools: readonly 
     }
     instructions.push(
       "Use update_memory before finishing only when a future session would act differently: explicit standing preferences, repeated corrections, non-obvious constraints, verified fixes for recurring failures, or a blocker needed to resume. Record the trigger and what worked, not a transcript. A one-time exception does not change the standing rule.",
-      "Respect requests to remember or forget. Never persist secrets, raw conversations, one-off instructions or transient plans. Link to existing sources instead of copying them.",
+      "Respect requests to remember or forget. Never persist secrets, raw conversations, one-off instructions or transient plans. Do not maintain a second copy of project docs; keep only a pointer if needed to resume.",
     );
   }
   if (instructions.length > 0) {

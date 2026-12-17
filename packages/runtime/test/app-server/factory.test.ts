@@ -708,6 +708,62 @@ describe("createAppServerConfig", () => {
     expect(seenByModel[1]).toMatch(/<system-reminder>.*update_memory.*<\/system-reminder>/);
   });
 
+  it.each(["plan", "disabled", "filtered"])("does not nudge a model without memory writes: %s", async (reason) => {
+    const cwd = await mkdtemp(join(tmpdir(), "memory-readonly-"));
+    tempHomes.push(cwd);
+    const inputs: string[] = [];
+    const stream = makeStreamFn([makeAssistant("one"), makeAssistant("two")]);
+    const runtimeConfig = makeRuntimeConfig({
+      diligent: { tools: { codeMode: "off" }, memory: { enabled: reason !== "disabled" } },
+      reminders: { planIntervalTurns: 0, memoryIntervalTurns: 1 },
+      streamFunction: (model, context, options) => {
+        inputs.push(JSON.stringify([context.systemPrompt, context.messages]));
+        return stream(model, context, options);
+      },
+    });
+    const config = createAppServerConfig({
+      cwd,
+      runtimeConfig,
+      transformTools: (tools) => tools.filter((tool) => reason !== "filtered" || tool.name !== "update_memory"),
+    });
+    const agent = await config.createAgent({
+      cwd,
+      mode: reason === "plan" ? "plan" : "default",
+      effort: "medium",
+      model: runtimeConfig.model,
+      approve: async () => "once",
+      ask: async () => null,
+    });
+    await agent.prompt({ role: "user", content: "first", timestamp: Date.now() });
+    await agent.prompt({ role: "user", content: "second", timestamp: Date.now() });
+    expect(inputs).toHaveLength(2);
+    expect(inputs[1]).not.toContain("update_memory");
+    if (reason === "disabled") expect(inputs[1]).not.toContain("search_memory");
+    else expect(inputs[1]).toContain("search_memory");
+  });
+
+  it("uses the thread project's memory setting, not the startup project's", async () => {
+    const root = await mkdtemp(join(tmpdir(), "memory-setting-"));
+    tempHomes.push(root);
+    const cwd = join(root, "other");
+    const runtimeConfig = makeRuntimeConfig({ diligent: { tools: { codeMode: "off" } } });
+    const config = createAppServerConfig({ cwd: root, runtimeConfig });
+    const paths = await config.resolvePaths(cwd);
+    await writeFile(join(paths.root, "config.jsonc"), JSON.stringify({ memory: { enabled: false } }));
+    await upsertMemory(paths.memory, { type: "project", content: "Private workspace" });
+    const agent = await config.createAgent({
+      cwd,
+      mode: "default",
+      effort: "medium",
+      model: runtimeConfig.model,
+      approve: async () => "once",
+      ask: async () => null,
+    });
+    expect(agent.systemPrompt.some((section) => section.label === "memory")).toBe(false);
+    expect(agent.tools.map((tool) => tool.name)).not.toContain("search_memory");
+    expect(agent.tools.map((tool) => tool.name)).not.toContain("update_memory");
+  });
+
   it("refreshes provider tools through the same mode, plugin and product filters", async () => {
     const cwd = await mkdtemp(join(tmpdir(), "diligent-tool-refresh-"));
     tempHomes.push(cwd);

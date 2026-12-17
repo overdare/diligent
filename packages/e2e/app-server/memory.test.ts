@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ensureDiligentDir } from "@diligent/runtime";
 import { readMemory } from "@diligent/runtime/memory";
+import { createSimpleStream } from "./helpers/fake-stream";
 import { createProtocolClient, type ProtocolTestClient } from "./helpers/protocol-client";
 import { createTestServer } from "./helpers/server-factory";
 
@@ -19,6 +20,66 @@ afterEach(async () => {
 });
 
 describe("memory", () => {
+  test("a retained thread sees index edits and deletions on the next request", async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), "diligent-e2e-memory-"));
+    const prompts: string[] = [];
+    const stream = createSimpleStream("ok");
+    const server = createTestServer({
+      cwd: tmpDir,
+      runtimeToolsConfig: { codeMode: "off" },
+      streamFunction: (model, context, options) => {
+        prompts.push(context.systemPrompt.find((section) => section.label === "memory")?.content ?? "");
+        return stream(model, context, options);
+      },
+    });
+    client = createProtocolClient(server);
+    const threadId = await client.initAndStartThread(tmpDir);
+    const note = { threadId, id: "language", type: "feedback", action: "upsert" } as const;
+    await client.request("memory/update", { ...note, content: "Write in English" });
+    await client.sendTurnAndWait(threadId, "first");
+    await client.request("memory/update", { ...note, content: "Write in French" });
+    await client.sendTurnAndWait(threadId, "second");
+    await client.request("memory/update", { threadId, id: note.id, action: "delete" });
+    await client.sendTurnAndWait(threadId, "third");
+    expect(prompts[0]).toContain("Write in English");
+    expect(prompts[1]).toContain("Write in French");
+    expect(prompts[1]).not.toContain("Write in English");
+    expect(prompts[2]).toBe("");
+  });
+
+  test("disabling agent memory hides the tools and notes but does not prevent user-managed deletion", async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), "diligent-e2e-memory-"));
+    const inputs: string[] = [];
+    const stream = createSimpleStream("ok");
+    const server = createTestServer({
+      cwd: tmpDir,
+      runtimeToolsConfig: { codeMode: "off" },
+      runtimeConfigOverrides: { diligent: { memory: { enabled: false }, tools: { codeMode: "off" } } },
+      streamFunction: (model, context, options) => {
+        inputs.push(JSON.stringify([context.systemPrompt, context.tools, context.messages]));
+        return stream(model, context, options);
+      },
+    });
+    client = createProtocolClient(server);
+    const threadId = await client.initAndStartThread(tmpDir);
+    await client.request("memory/update", {
+      threadId,
+      id: "hidden",
+      action: "upsert",
+      type: "feedback",
+      content: "Private preference",
+    });
+    const catalog = (await client.request("tools/list", { threadId })) as { tools: Array<{ name: string }> };
+    expect(catalog.tools.map((tool) => tool.name)).not.toContain("search_memory");
+    expect(catalog.tools.map((tool) => tool.name)).not.toContain("update_memory");
+    await client.sendTurnAndWait(threadId, "hello");
+    expect(inputs).toHaveLength(1);
+    expect(inputs[0]).not.toMatch(/Private preference|search_memory|update_memory/);
+    expect(await client.request("memory/update", { threadId, id: "hidden", action: "delete" })).toMatchObject({
+      deleted: true,
+    });
+  });
+
   test("memory entries can be added, updated, listed, deleted, and persisted through JSON-RPC", async () => {
     tmpDir = await mkdtemp(join(tmpdir(), "diligent-e2e-memory-"));
     const server = createTestServer({ cwd: tmpDir });

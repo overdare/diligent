@@ -98,6 +98,7 @@ export interface ThreadListScan {
 export interface ThreadHandlersContext {
   ensureGoal?: (runtime: ThreadRuntime) => Promise<GoalController>;
   getGoalsConfig?: () => DiligentConfig["goals"];
+  isMemoryEnabled?: (cwd: string) => Promise<boolean>;
   activeThreadId: string | null;
   threads: Map<string, ThreadRuntime>;
   pendingResumes: Map<string, Promise<ThreadResumeResponse>>;

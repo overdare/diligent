@@ -90,7 +90,7 @@ async function convertJsonlStore(memoryPath: string): Promise<void> {
         modified: record.modified,
         ...(record.sessionId ? { sessionId: record.sessionId } : {}),
       };
-      await writeMemoryFile(memoryPath, entry, {});
+      await writeMemoryFile(memoryPath, entry, {}, true);
       index = upsertIndexLine(index, id, formatIndexLine(entry));
     }
     if (records.length > 0) await writeMemoryIndex(memoryPath, index);

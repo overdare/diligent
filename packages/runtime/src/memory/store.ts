@@ -1,6 +1,6 @@
 // @summary Markdown memory directory: one frontmatter file per memory plus the MEMORY.md index
 import { randomUUID } from "node:crypto";
-import { mkdir, readdir, rename, rm, stat } from "node:fs/promises";
+import { lstat, mkdir, readdir, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { stringify as stringifyYaml } from "yaml";
 import { parseYamlFrontmatter } from "../frontmatter/yaml";
@@ -18,13 +18,16 @@ export const MEMORY_INDEX_FILENAME = "MEMORY.md";
 /** `- [title](<id>.md)` index lines; a title escapes "[", "]", and "\" with a backslash. */
 const INDEX_LINK_PATTERN = /^[ \t]*[-*][ \t]*\[((?:\\.|[^\]\\\r\n])*)\]\((?:\.\/)?([^)\s]+)\.md\)/;
 
-const MEMORY_INDEX_HEADER = "# Memory Index";
+export const MEMORY_INDEX_HEADER = "# Memory Index";
+const MAX_CONCURRENT_READS = 16;
 const MEMORY_FILE_EXTENSION = ".md";
 const MEMORY_ID_PATTERN = /^[\p{L}\p{N}][\p{L}\p{N}._-]{0,127}$/u;
 const MAX_GENERATED_ID_LENGTH = 48;
 const MAX_DESCRIPTION_LENGTH = 150;
 
 export interface MemoryFile {
+  /** Unmarked descriptions, including those written by other tools, are user-owned. */
+  autoDescription?: boolean;
   /** Parsed entry; absent when the file has no valid frontmatter type. */
   entry?: MemoryEntry;
   /** Raw frontmatter, kept so fields written by other tools survive a rewrite. */
@@ -53,11 +56,12 @@ export async function listMemoryFileIds(memoryPath: string): Promise<string[]> {
 /** Read one memory file, or undefined when it does not exist. */
 export async function readMemoryFile(memoryPath: string, id: string): Promise<MemoryFile | undefined> {
   const path = memoryFilePath(memoryPath, id);
-  const info = await stat(path).catch((error: NodeJS.ErrnoException) => {
+  const info = await lstat(path).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return undefined;
     throw error;
   });
-  if (!info?.isFile()) return undefined;
+  if (!info) return undefined;
+  if (!info.isFile()) return { frontmatter: {} };
   return parseMemoryFile(id, await Bun.file(path).text(), path, info.mtime);
 }
 
@@ -73,14 +77,20 @@ export async function readMemoryCandidates(memoryPath: string, id?: string, pref
   }
   if (!candidates.length) return [];
   const titles = readIndexTitles(await readMemoryIndex(memoryPath));
-  const entries = await Promise.all(
-    candidates.map(async (key) => {
-      const entry = (await readMemoryFile(memoryPath, key))?.entry;
-      if (entry) entry.name = titles.get(key) ?? entry.name;
-      return entry;
-    }),
-  );
-  return entries.filter((entry): entry is MemoryEntry => entry !== undefined);
+  const entries: MemoryEntry[] = [];
+  const pending: Promise<MemoryFile | undefined>[] = [];
+  for (let i = 0; i < candidates.length; i++) {
+    pending.push(readMemoryFile(memoryPath, candidates[i]!));
+    if (pending.length < MAX_CONCURRENT_READS && i + 1 < candidates.length) continue;
+    for (const file of await Promise.all(pending)) {
+      if (!file?.entry) continue;
+      const entry = file.entry;
+      entry.name = titles.get(entry.id) ?? entry.name;
+      entries.push(entry);
+    }
+    pending.length = 0;
+  }
+  return entries;
 }
 
 /** Read every valid memory entry, most recently modified first. Files without valid frontmatter are skipped. */
@@ -103,12 +113,26 @@ export function readIndexTitles(index: string): Map<string, string> {
 
 /** Read the MEMORY.md index text, or "" when it does not exist. */
 export async function readMemoryIndex(memoryPath: string): Promise<string> {
-  const file = Bun.file(join(memoryPath, MEMORY_INDEX_FILENAME));
-  return (await file.exists()) ? file.text() : "";
+  const path = join(memoryPath, MEMORY_INDEX_FILENAME);
+  const info = await lstat(path).catch((error: NodeJS.ErrnoException) => {
+    if (error.code === "ENOENT") return undefined;
+    throw error;
+  });
+  if (!info) return "";
+  if (!info.isFile()) throw new Error(`${MEMORY_INDEX_FILENAME} must be a regular file`);
+  return Bun.file(path).text();
+}
+
+// Invalidate retained prompts after a tool or RPC write without scanning the directory on every request.
+const indexVersions = new Map<string, number>();
+
+export function memoryIndexVersion(memoryPath: string): number {
+  return indexVersions.get(memoryPath) ?? 0;
 }
 
 export async function writeMemoryIndex(memoryPath: string, index: string): Promise<void> {
   await writeAtomic(join(memoryPath, MEMORY_INDEX_FILENAME), index);
+  indexVersions.set(memoryPath, memoryIndexVersion(memoryPath) + 1);
 }
 
 /** Write a memory file, keeping unrelated frontmatter fields from `previous`. */
@@ -116,17 +140,21 @@ export async function writeMemoryFile(
   memoryPath: string,
   entry: MemoryEntry,
   previous: Record<string, unknown>,
+  autoDescription = false,
 ): Promise<void> {
   const rest = { ...previous };
   delete rest.name;
   delete rest.description;
   delete rest.metadata;
+  const metadata = isRecord(previous.metadata) ? { ...previous.metadata } : {};
+  if (autoDescription) metadata.autoDescription = true;
+  else delete metadata.autoDescription;
   const frontmatter = {
     name: entry.id,
     description: entry.description,
     ...rest,
     metadata: {
-      ...(isRecord(previous.metadata) ? previous.metadata : {}),
+      ...metadata,
       type: entry.type,
       modified: entry.modified,
       ...(entry.sessionId ? { originSessionId: entry.sessionId } : {}),
@@ -222,6 +250,7 @@ function parseMemoryFile(id: string, text: string, path: string, mtime: Date): M
   const sessionId = asString(metadata.originSessionId);
   return {
     frontmatter,
+    autoDescription: metadata.autoDescription === true,
     entry: {
       id,
       name: asString(frontmatter.name) ?? id,

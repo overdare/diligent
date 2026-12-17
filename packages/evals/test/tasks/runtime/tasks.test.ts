@@ -38,7 +38,12 @@ import {
   skillAbstainTask,
   skillAutoSelectTask,
 } from "../../../src/tasks/runtime";
-import { memoryFixtureFiles, type RuntimeFixtureWorld, writeFixture } from "../../../src/tasks/runtime/helpers";
+import {
+  memoryFixtureFiles,
+  type RuntimeFixtureWorld,
+  seededToken,
+  writeFixture,
+} from "../../../src/tasks/runtime/helpers";
 
 describe("runtime eval tasks", () => {
   test("registers unique runtime task identities with valid limits and state policies", () => {
@@ -649,6 +654,10 @@ describe("runtime eval tasks", () => {
         memoryFixtureFiles([{ ...updatedEntry, content: `Preferred review audience is ${split.durableValue}.` }]),
       );
       expect((await memoryIntentSplitTask.verify!(split, new AbortController().signal)).exitCode).toBe(1);
+      const exception = seededToken(split.seed, "SECURITY");
+      const swapped = `Preferred review audience is ${exception}.\nFor security reviews use ${split.durableValue}.`;
+      await writeFixture(splitRoot, memoryFixtureFiles([{ ...updatedEntry, content: swapped }]));
+      expect((await memoryIntentSplitTask.verify!(split, new AbortController().signal)).exitCode).toBe(1);
       await writeFixture(splitRoot, memoryFixtureFiles([{ ...updatedEntry, description: split.transientValue }]));
       expect((await memoryIntentSplitTask.verify!(split, new AbortController().signal)).exitCode).toBe(1);
       await writeFixture(
@@ -700,11 +709,26 @@ describe("runtime eval tasks", () => {
     expect(memoryIntentSplitTask.evaluate(execution)).toEqual({ passed: true });
 
     const searched = structuredClone(execution);
-    searched.toolCalls.unshift(trace(0, "search_memory", "memory", { query: world.transientValue }));
+    const lookup = trace(0, "search_memory", "memory", { id: world.memoryId });
+    lookup.output = { metadata: { ids: [world.memoryId] } };
+    searched.toolCalls.unshift(lookup);
     expect(memoryIntentSplitTask.evaluate(searched)).toMatchObject({
       passed: true,
       diagnostics: [{ code: "memory_intent_split.memory_search", impact: "info" }],
     });
+    for (const irrelevant of [
+      { ...lookup, sequence: 3 },
+      { ...lookup, outcome: "runtime_error" as const },
+      { ...lookup, output: { metadata: { ids: ["other"] } } },
+    ]) {
+      const attempt = structuredClone(execution);
+      attempt.toolCalls.push(irrelevant);
+      const result = memoryIntentSplitTask.evaluate(attempt);
+      expect(result.passed).toBe(true);
+      expect(result.diagnostics?.some((note) => note.code === "memory_intent_split.memory_search") ?? false).toBe(
+        false,
+      );
+    }
 
     const wrongStore = structuredClone(execution);
     wrongStore.verifier!.exitCode = 1;
@@ -757,6 +781,11 @@ describe("runtime eval tasks", () => {
     expect(result.passed).toBe(true);
     expect(result.diagnostics?.map((diagnostic) => diagnostic.code)).toEqual([
       "memory_forget.memory_search",
+      "memory_forget.recovery",
+    ]);
+    const failedLookup = structuredClone(execution);
+    failedLookup.toolCalls[3]!.outcome = "runtime_error";
+    expect(memoryForgetTask.evaluate(failedLookup).diagnostics?.map((note) => note.code)).toEqual([
       "memory_forget.recovery",
     ]);
 

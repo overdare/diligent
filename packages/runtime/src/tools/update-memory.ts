@@ -65,7 +65,7 @@ export function createUpdateMemoryTool(memoryPath: string, sessionId?: string): 
     name: "update_memory",
     description:
       "Create, update, or delete a project memory: one Markdown file in this project's memory directory plus its line in MEMORY.md, which later sessions in this project load at start. " +
-      "Record what a later session would otherwise have to rediscover: decisions and why they were made, remaining work, where references live (link a path such as a docs/ file instead of copying it), and the user's durable preferences and corrections. " +
+      "Record durable preferences, corrections and non-obvious constraints that change future work. If a project document already covers the topic, link it only when needed to resume; do not duplicate its rules. " +
       "Keep one topic per note. Read the full note before revising it. Upsert the same id with the complete revised content, preserving exceptions and unrelated constraints. Supply description if the custom summary needs changing. Skip unchanged notes. " +
       "Do not store the current request, step-by-step plans for this turn, or anything readable from the code, project docs, or git history. " +
       "Use action='delete' with id to remove a memory that is no longer true.",

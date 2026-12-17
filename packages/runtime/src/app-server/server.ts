@@ -32,6 +32,7 @@ import {
   runPluginHooks,
 } from "../hooks/runner";
 import type { DiligentPaths } from "../infrastructure";
+import { memoryIndexVersion } from "../memory/store";
 import {
   AgentEventSchema,
   DILIGENT_CLIENT_NOTIFICATION_METHODS,
@@ -123,6 +124,7 @@ export interface CreateAgentArgs {
 }
 
 export interface DiligentAppServerConfig {
+  isMemoryEnabled?: (cwd: string) => Promise<boolean>;
   getGoalsConfig?: () => DiligentConfig["goals"];
   serverName?: string;
   serverVersion?: string;
@@ -858,6 +860,7 @@ export class DiligentAppServer {
     const paths = await this.config.resolvePaths(cwd);
     // Track the resolved selection independently from config/set's immediate model update.
     let lastResolvedModel: ModelRef | undefined;
+    let lastMemoryVersion = memoryIndexVersion(paths.memory);
     runtime.manager = new SessionManager({
       cwd,
       paths,
@@ -893,6 +896,7 @@ export class DiligentAppServer {
           runObserved: this.config.runObserved,
           observeModelAttempt: this.config.observeModelAttempt,
         };
+        const memoryVersion = memoryIndexVersion(paths.memory);
         let agent = runtime.agent;
         if (!agent) {
           agent = await this.config.createAgent(request);
@@ -902,7 +906,11 @@ export class DiligentAppServer {
           }
         } else {
           // Defer catalog/registry updates until the active turn has finished using them.
-          if (!sameModelRef(lastResolvedModel, selectedModel) || agent.fastMode !== request.fastMode) {
+          if (
+            memoryVersion !== lastMemoryVersion ||
+            !sameModelRef(lastResolvedModel, selectedModel) ||
+            agent.fastMode !== request.fastMode
+          ) {
             await this.config.refreshAgentTools?.(agent, request);
           }
           if (!sameModelRef(lastResolvedModel, selectedModel) && !sameModelRef(agent.model, selectedModel)) {
@@ -916,6 +924,7 @@ export class DiligentAppServer {
         }
         agent.setFastMode(request.fastMode ?? false);
         lastResolvedModel = selectedModel;
+        lastMemoryVersion = memoryVersion;
         return agent;
       },
       compaction: this.config.compaction,
@@ -1233,6 +1242,7 @@ export class DiligentAppServer {
       consumeTurn: (runtime: ThreadRuntime, runPromise: Promise<void>, turnId: string) =>
         this.consumeTurn(runtime, runPromise, turnId),
       resolveToolsContext: (threadId?: string) => this.resolveToolsContext(threadId),
+      isMemoryEnabled: this.config.isMemoryEnabled,
       resolveSkillSettingsCwd: (threadId?: string) => this.resolveSkillSettingsCwd(threadId),
       resolveSubagentSettingsCwd: (threadId?: string) => this.resolveSubagentSettingsCwd(threadId),
       getBundledToolProviders: () => this.config.bundledToolProviders ?? [],

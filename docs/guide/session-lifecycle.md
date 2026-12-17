@@ -320,12 +320,20 @@ Current hook events:
 
 ## Looking up and correcting project memory
 
-The startup prompt includes a bounded `MEMORY.md` index, not the bodies of matching notes. For a request
-that depends on past decisions, the agent can follow a link or use `search_memory` to find a note outside
-the visible index. Self-contained tasks need no lookup. There is no per-request scan or background model.
+The agent gets a bounded `MEMORY.md` index, not the bodies of matching notes. The app server refreshes
+the index on the next turn after a memory tool or management request changes it in this process. Deleting a
+note does not erase earlier messages. Start a new session to pick up external edits to the index.
 
-`search_memory` ranks exact IDs and titles first and shows up to 20 previews. Narrow a large result by ID
-or prefix. Before revising a note, read it by ID alone. This preserves Markdown whitespace. If the tool
+Set `memory.enabled` to `false` to disable the agent's index, memory tools and recording reminders. You can
+still manage saved notes explicitly through `memory/list` and `memory/update`. This setting does not restrict
+ordinary filesystem access. Plan mode allows lookup but does not offer the write tool or prompt for writes.
+
+For a request that depends on past decisions, the agent can follow a link or use `search_memory` to find a
+note outside the visible index. Self-contained tasks need no lookup. There is no background model.
+
+`search_memory` matches whole words and ranks exact IDs and titles first. Use `id_prefix` for partial IDs.
+Each page shows up to 20 previews. Continue with the indicated `offset` and the same filters. Before
+revising a note, read it by ID alone. This preserves Markdown whitespace. If the tool
 reports truncation, read the original file. Do not rewrite a note from a search preview.
 
 Keep one topic per note. For example, a review note might specify English for both the default language
@@ -340,9 +348,11 @@ and public reviews. To change only the default, keep the public exception in the
 }
 ```
 
-Use the same ID for a correction. `upsert` replaces the whole body, not individual words. Provide a new
-`description` if the custom summary needs to change. Use `delete` only to forget the whole note. A one-time
-exception should not change the standing rule. Check the tool result to confirm a save.
+Use the same ID for a correction. `upsert` replaces the whole body, not individual words. Only descriptions
+marked as automatically generated follow the first meaningful line. For older or custom descriptions,
+supply `description` when the summary changes. Unrecognized files and symbolic links are not memory entries
+and cannot be overwritten or deleted with the memory tool. Use `delete` only to forget the whole note.
+A one-time exception should not change the standing rule. Check the tool result to confirm a save.
 
 ## Manual compaction
 

@@ -1,5 +1,5 @@
 // @summary Builds the Project Memory system prompt section from the MEMORY.md index within line and token budgets
-import { readMemoryIndex } from "./store";
+import { MEMORY_INDEX_HEADER, readMemoryIndex } from "./store";
 
 /** Claude Code loads the same number of MEMORY.md lines at session start. */
 const DEFAULT_MAX_INDEX_LINES = 200;
@@ -22,8 +22,9 @@ export function buildMemorySection(
   budgetTokens = DEFAULT_INJECTION_BUDGET,
   maxLines = DEFAULT_MAX_INDEX_LINES,
 ): string {
-  const lines = index.replace(/\s+$/, "").split("\n");
-  if (!lines.some((line) => line.trim())) return "";
+  const trimmed = index.trimEnd();
+  if (!trimmed || trimmed === MEMORY_INDEX_HEADER) return "";
+  const lines = trimmed.split("\n");
 
   const header = [
     "## Project Memory",
