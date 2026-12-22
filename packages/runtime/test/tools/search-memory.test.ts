@@ -96,25 +96,45 @@ describe("search_memory tool", () => {
     expect(result.metadata?.ids).toEqual([]);
   });
 
-  it("matches whole tokens rather than fragments in either direction", async () => {
+  it("finds a term inside inflected and compound words", async () => {
     tmpDir = await mkdtemp(join(tmpdir(), "memory-search-"));
     await seed(tmpDir, [
-      { id: "short-word", description: "cache", content: "Use a cache" },
-      { id: "project", content: "Build digital assets" },
-      { id: "pr-style", content: "Review guidelines" },
-      { id: "city", content: "\uACE0\uC591" },
-      { id: "korean", description: "\uD55C\uAD6D\uC5B4", content: "\uD55C\uAD6D\uC5B4 \uAF2D \uC0AC\uC6A9" },
+      // Korean: "In the shop, a refund returns currency. The boss fight has 3 stages."
+      {
+        id: "shop",
+        content:
+          "\uC0C1\uC810\uC5D0\uC11C \uD658\uBD88\uC740 \uC7AC\uD654\uB97C \uB3CC\uB824\uC900\uB2E4. \uBCF4\uC2A4\uC804\uC740 3\uB2E8\uACC4\uB2E4.",
+      },
+      { id: "combat", content: "Enemies drop coins" },
     ]);
     const tool = createSearchMemoryTool(tmpDir);
 
-    expect((await tool.execute({ query: "package" }, makeCtx())).metadata?.ids).toEqual([]);
-    expect((await tool.execute({ query: "\uAF2D\uC740" }, makeCtx())).metadata?.ids).toEqual([]);
-    expect((await tool.execute({ query: "\uAF2D" }, makeCtx())).metadata?.ids).toEqual(["korean"]);
-    expect((await tool.execute({ query: "PR" }, makeCtx())).metadata?.ids).toEqual(["pr-style"]);
-    expect((await tool.execute({ query: "project" }, makeCtx())).metadata?.ids).toEqual(["project"]);
-    for (const query of ["ui", "git", "\uACE0\uC591\uC774", "\uD55C\uAD6D\uC5B4\uB85C"]) {
-      expect((await tool.execute({ query }, makeCtx())).metadata?.ids).toEqual([]);
+    for (const query of ["\uC0C1\uC810", "\uD658\uBD88", "\uC7AC\uD654", "\uBCF4\uC2A4", "\uBCF4\uC2A4\uC804"]) {
+      expect((await tool.execute({ query }, makeCtx())).metadata?.ids).toEqual(["shop"]);
     }
+    expect((await tool.execute({ query: "COIN" }, makeCtx())).metadata?.ids).toEqual(["combat"]);
+  });
+
+  it("ranks whole words above partial ones and does not match a longer query to a shorter word", async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), "memory-search-"));
+    await seed(tmpDir, [
+      { id: "short-word", description: "cache", content: "Use a cache" },
+      { id: "pr-style", content: "Review guidelines" },
+    ]);
+    // Saved last, so recency alone would put it first.
+    await seed(tmpDir, [{ id: "project", content: "Build digital assets" }]);
+    const tool = createSearchMemoryTool(tmpDir);
+
+    expect((await tool.execute({ query: "PR" }, makeCtx())).metadata?.ids).toEqual(["pr-style", "project"]);
+    expect((await tool.execute({ query: "project" }, makeCtx())).metadata?.ids).toEqual(["project"]);
+    expect((await tool.execute({ query: "package" }, makeCtx())).metadata?.ids).toEqual([]);
+  });
+
+  it("centers a preview on a partial hit when no whole word matches", async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), "memory-search-"));
+    await seed(tmpDir, [{ id: "loot", description: "Rules", content: `${"Intro. ".repeat(90)}Bosses drop 3 coins.` }]);
+    const result = await createSearchMemoryTool(tmpDir).execute({ query: "coin" }, makeCtx());
+    expect(result.output).toContain("Bosses drop 3 coins.");
   });
 
   it("finds entries by id prefix", async () => {

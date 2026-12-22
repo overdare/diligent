@@ -27,7 +27,7 @@ const searchMemorySchema = z
       .string()
       .optional()
       .describe(
-        "Case-insensitive whole words in IDs, titles, descriptions or content. More matching terms rank higher. Use id_prefix for partial IDs.",
+        "Case-insensitive terms in IDs, titles, descriptions or content. A term also matches inside a longer word, but whole words rank higher.",
       ),
   })
   .superRefine((value, ctx) => {

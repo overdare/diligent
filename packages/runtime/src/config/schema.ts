@@ -175,13 +175,6 @@ export const DiligentConfigSchema = z
         // Token budget and line cap for the MEMORY.md index injected into the system prompt.
         injectionBudget: z.number().int().positive().optional(),
         maxItems: z.number().int().positive().optional(),
-        // Prefer matching index links at startup without changing which notes are searchable.
-        startup: z
-          .object({
-            priorityIds: z.array(z.string().trim().min(1)).optional(),
-            priorityPrefixes: z.array(z.string().trim().min(1)).optional(),
-          })
-          .optional(),
       })
       .optional(),
 

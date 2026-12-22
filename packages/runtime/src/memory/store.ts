@@ -18,7 +18,7 @@ import type { MemoryEntry } from "./types";
  */
 export const MEMORY_INDEX_FILENAME = "MEMORY.md";
 /** `- [title](<id>.md)` index lines; a title escapes "[", "]", and "\" with a backslash. */
-export const INDEX_LINK_PATTERN = /^[ \t]*[-*][ \t]*\[((?:\\.|[^\]\\\r\n])*)\]\((?:\.\/)?([^)\s]+)\.md\)/;
+const INDEX_LINK_PATTERN = /^[ \t]*[-*][ \t]*\[((?:\\.|[^\]\\\r\n])*)\]\((?:\.\/)?([^)\s]+)\.md\)/;
 
 export const MEMORY_INDEX_HEADER = "# Memory Index";
 const MAX_CONCURRENT_READS = 16;

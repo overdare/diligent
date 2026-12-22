@@ -124,7 +124,8 @@ export function deleteMemory(memoryPath: string, id: string): Promise<boolean> {
 }
 
 /**
- * Prefer a whole ID or title match, then distinct matching tokens and recency.
+ * A query term also matches inside a longer word, so inflected and compound words are found without
+ * language rules. Whole ID or title matches rank first, then whole words, then partial words, then recency.
  */
 export function searchMemory(entries: MemoryEntry[], { id, idPrefix, query }: MemoryQuery): MemoryEntry[] {
   const term = normalizeContent(query ?? "");
@@ -141,12 +142,13 @@ export function searchMemory(entries: MemoryEntry[], { id, idPrefix, query }: Me
     .map((entry) => ({
       entry,
       exact: normalizeContent(entry.id) === term || normalizeContent(entry.name) === term,
-      score: countMatchingTerms(entry, queryTokens),
+      ...countMatchingTerms(entry, queryTokens),
     }))
-    .filter(({ score }) => score > 0)
+    .filter(({ whole, partial }) => whole + partial > 0)
     .sort((left, right) => {
       if (left.exact !== right.exact) return left.exact ? -1 : 1;
-      if (left.score !== right.score) return right.score - left.score;
+      if (left.whole !== right.whole) return right.whole - left.whole;
+      if (left.partial !== right.partial) return right.partial - left.partial;
       return right.entry.modified.localeCompare(left.entry.modified) || left.entry.id.localeCompare(right.entry.id);
     })
     .map(({ entry }) => entry);
@@ -163,7 +165,7 @@ export function tokenize(value: string | undefined): ReadonlySet<string> {
   return new Set(value?.normalize("NFC").toLowerCase().match(WORD) ?? []);
 }
 
-/** Use the same token boundaries in previews as in search. */
+/** Center previews on a whole-word hit, or else the first partial one, matching how search ranks. */
 export function memoryExcerpt(content: string, terms: ReadonlySet<string>, limit: number): string {
   const text = content.normalize("NFC").replace(/\s+/g, " ").trim();
   if (text.length <= limit) return text;
@@ -175,6 +177,7 @@ export function memoryExcerpt(content: string, terms: ReadonlySet<string>, limit
       hit = match.index;
       break;
     }
+    if (hit === undefined && includesTerm(word, terms)) hit = match.index;
   }
   const start = Math.max(0, (hit ?? 0) - 80);
   const prefix = start ? "…" : "";
@@ -183,13 +186,21 @@ export function memoryExcerpt(content: string, terms: ReadonlySet<string>, limit
   return `${prefix}${text.slice(start, end - 1).trimEnd()}…`;
 }
 
-function countMatchingTerms(entry: MemoryEntry, terms: ReadonlySet<string>): number {
-  const matched = new Set<string>();
-  for (const field of [entry.id, entry.name, entry.description, entry.content]) {
-    for (const match of field.normalize("NFC").toLowerCase().matchAll(WORD)) {
-      if (terms.has(match[0])) matched.add(match[0]);
-      if (matched.size === terms.size) return matched.size;
-    }
+function includesTerm(word: string, terms: ReadonlySet<string>): boolean {
+  for (const term of terms) if (word.includes(term)) return true;
+  return false;
+}
+
+/** Each term counts once, as a whole word when it has one. */
+function countMatchingTerms(entry: MemoryEntry, terms: ReadonlySet<string>): { whole: number; partial: number } {
+  // Joined with a separator so that a term never matches across two fields.
+  const text = [entry.id, entry.name, entry.description, entry.content].join("\n").normalize("NFC").toLowerCase();
+  const words = new Set(text.match(WORD));
+  let whole = 0;
+  let partial = 0;
+  for (const term of terms) {
+    if (words.has(term)) whole++;
+    else if (text.includes(term)) partial++;
   }
-  return matched.size;
+  return { whole, partial };
 }

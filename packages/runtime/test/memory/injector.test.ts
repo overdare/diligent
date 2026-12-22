@@ -50,42 +50,6 @@ describe("memory injector", () => {
     expect(section).not.toContain("- [Item 99](item-99.md)");
   });
 
-  it("selects exact IDs, then prefix matches, then remaining lines in index order without repeating IDs", async () => {
-    tmpDir = await mkdtemp(join(tmpdir(), "memory-inject-"));
-    const index = [
-      "Keep signed builds.",
-      "- [Ordinary](ordinary.md)",
-      "- [Old](pref.old.md)",
-      "- [Focus](focus.md)",
-      "- [Latest](./pref.latest.md)",
-      "- [Duplicate](pref.old.md)",
-      "- [Other](other.md)",
-    ].join("\n");
-    await writeFile(join(tmpDir, "MEMORY.md"), index);
-    const startup = { priorityIds: ["missing", "pref.latest", "focus"], priorityPrefixes: ["pref.", "pref.old"] };
-    const section = await loadMemorySection(tmpDir, { startup, maxItems: 4 });
-    expect(section).toContain(
-      "- [Focus](focus.md)\n- [Latest](./pref.latest.md)\n- [Old](pref.old.md)\nKeep signed builds.",
-    );
-    expect(section).not.toContain("Ordinary");
-    expect(section).toContain("2 more lines");
-    const all = await loadMemorySection(tmpDir, { startup });
-    expect(all).not.toContain("Duplicate");
-    expect(all).toContain("- [Ordinary](ordinary.md)\n- [Other](other.md)");
-    expect(await Bun.file(join(tmpDir, "MEMORY.md")).text()).toBe(index);
-    expect(await loadMemorySection(tmpDir, { startup: { priorityIds: [], priorityPrefixes: [] } })).toContain(index);
-  });
-
-  it("does not let an oversized priority line hide smaller entries or exceed the budget", () => {
-    const index = `- [Large](large.md) — ${"x".repeat(900)}\n- [Small](small.md) — relevant`;
-    const section = buildMemorySection(index, "/m", 128, 2, { priorityIds: ["large"] });
-    expect(section.length).toBeLessThanOrEqual(128 * 4);
-    expect(section).toContain("- [Small](small.md) — relevant");
-    expect(section).not.toContain("Large");
-    expect(section).toContain("1 more line is not shown");
-    expect(buildMemorySection(index, "/m", 1, 1, { priorityIds: ["small"] })).toBe("");
-  });
-
   it("warns and skips a non-file index without treating missing or disabled memory as an error", async () => {
     tmpDir = await mkdtemp(join(tmpdir(), "memory-inject-"));
     const logs: LogRecord[] = [];
