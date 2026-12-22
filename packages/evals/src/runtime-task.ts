@@ -56,7 +56,7 @@ export interface RuntimeTurnProtocolAction {
 }
 
 export type RuntimeEvalStep =
-  | { kind: "turn"; message: string; mode?: Mode; actions?: readonly RuntimeTurnProtocolAction[] }
+  | { kind: "turn"; message: string; mode?: Mode; newThread?: boolean; actions?: readonly RuntimeTurnProtocolAction[] }
   | { kind: "compact" }
   | { kind: "restart_and_resume" };
 

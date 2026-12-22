@@ -1,8 +1,9 @@
 // @summary Tests for injecting the MEMORY.md index within configured limits
 import { afterEach, describe, expect, it } from "bun:test";
-import { mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { type LogRecord, resetDefaultLogSinkForTests, setDefaultLogSink } from "@diligent/logging";
 import { buildMemorySection, loadMemorySection, readMemoryIndex } from "@diligent/runtime/memory";
 
 const INDEX =
@@ -26,6 +27,8 @@ describe("memory injector", () => {
   it("returns no section for a missing or blank index", () => {
     expect(buildMemorySection("", "/m")).toBe("");
     expect(buildMemorySection("\n  \n", "/m")).toBe("");
+    expect(buildMemorySection("# Memory Index\n\n", "/m")).toBe("");
+    expect(buildMemorySection("# Memory Index\n\nKeep signed builds.", "/m")).toContain("Keep signed builds.");
   });
 
   it("stops at the line cap and says how much of the index is not shown", () => {
@@ -33,7 +36,7 @@ describe("memory injector", () => {
 
     expect(section).toContain("- [Combat](combat.md)");
     expect(section).not.toContain("- [Publish](publish.md)");
-    expect(section).toContain("(MEMORY.md continues; 1 more lines are not shown.)");
+    expect(section).toContain("1 more line is not shown");
   });
 
   it("keeps the section within the token budget", () => {
@@ -45,6 +48,30 @@ describe("memory injector", () => {
     expect(section).toContain("more lines are not shown.)");
     expect(section).toContain("- [Item 0](item-0.md)");
     expect(section).not.toContain("- [Item 99](item-99.md)");
+  });
+
+  it("warns and skips a non-file index without treating missing or disabled memory as an error", async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), "memory-inject-"));
+    const logs: LogRecord[] = [];
+    setDefaultLogSink((record) => logs.push(record));
+    try {
+      expect(await loadMemorySection(tmpDir, undefined)).toBe("");
+      await mkdir(join(tmpDir, "MEMORY.md"));
+      expect(await loadMemorySection(tmpDir, { enabled: false })).toBe("");
+      expect(logs).toHaveLength(0);
+      expect(await loadMemorySection(tmpDir, undefined)).toBe("");
+      expect(await loadMemorySection(tmpDir, undefined)).toBe("");
+      expect(logs.filter((log) => log.level === "warn" && log.event === "memory_index_read_failed")).toHaveLength(1);
+    } finally {
+      resetDefaultLogSinkForTests();
+    }
+  });
+
+  it.skipIf(process.platform === "win32")("does not inject a symlink target into the prompt", async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), "memory-inject-"));
+    await writeFile(join(tmpDir, "private.txt"), "Private text");
+    await symlink("private.txt", join(tmpDir, "MEMORY.md"));
+    expect(await loadMemorySection(tmpDir, undefined)).toBe("");
   });
 
   it("skips an unreadable index only for injection and reloads it after recovery", async () => {

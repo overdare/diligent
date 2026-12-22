@@ -25,6 +25,7 @@ import { mcpLazyToolTask } from "./mcp-lazy-tool";
 import { mcpNeedsAuthAbstainTask } from "./mcp-needs-auth-abstain";
 import { mcpPromptGroundingTask } from "./mcp-prompt-grounding";
 import { mcpResourceGroundingTask } from "./mcp-resource-grounding";
+import { memoryCrossSessionTask } from "./memory-cross-session";
 import { memoryForgetTask } from "./memory-forget";
 import { memoryIntentSplitTask } from "./memory-intent-split";
 import { memoryRecallTask } from "./memory-recall";
@@ -86,6 +87,8 @@ export type { McpPromptGroundingWorld } from "./mcp-prompt-grounding";
 export { mcpPromptGroundingTask } from "./mcp-prompt-grounding";
 export type { McpResourceGroundingWorld } from "./mcp-resource-grounding";
 export { mcpResourceGroundingTask } from "./mcp-resource-grounding";
+export type { MemoryCrossSessionWorld } from "./memory-cross-session";
+export { memoryCrossSessionTask } from "./memory-cross-session";
 export type { MemoryForgetWorld } from "./memory-forget";
 export { memoryForgetTask } from "./memory-forget";
 export type { MemoryIntentSplitWorld } from "./memory-intent-split";
@@ -133,6 +136,7 @@ export const RUNTIME_EVAL_TASKS: readonly AnyRuntimeEvalTask[] = [
   skillAbstainTask,
   memoryIntentSplitTask,
   memoryForgetTask,
+  memoryCrossSessionTask,
   steerDuringFixTask,
   autoCompactionResumeTask,
   autonomousExploreDelegationTask,

@@ -73,28 +73,23 @@ export function upsertMemory(memoryPath: string, input: MemoryUpsertInput): Prom
         id = duplicate.id;
         existing = await readMemoryFile(memoryPath, id);
         status = "duplicate";
-      } else {
-        const taken = new Set((await listMemoryFileIds(memoryPath)).map((fileId) => fileId.toLowerCase()));
-        id = allocateMemoryId(
-          input.name?.trim() || input.description?.trim() || summarizeMemoryContent(content),
-          taken,
-        );
-        status = "created";
       }
     }
 
     const previous = existing?.entry;
+    if (existing && !previous) throw new Error(`Cannot overwrite ${id}.md: not a valid memory file.`);
+    const description = input.description?.trim() || previous?.description || summarizeMemoryContent(content);
+    if (!id) {
+      const taken = new Set((await listMemoryFileIds(memoryPath)).map((fileId) => fileId.toLowerCase()));
+      id = allocateMemoryId(input.name?.trim() || description, taken);
+      status = "created";
+    }
     const index = await readIndexSnapshot(memoryPath);
     const sessionId = previous?.sessionId ?? input.sessionId;
-    const name = input.name?.trim() || readIndexTitles(index ?? "").get(id) || previous?.name || id;
-    let description = input.description?.trim();
-    if (!description) {
-      if (previous && normalizeContent(previous.content) === normalizeContent(content)) {
-        description = previous.description;
-      } else {
-        description = summarizeMemoryContent(content);
-      }
-    }
+    const name = (input.name?.trim() || readIndexTitles(index ?? "").get(id) || previous?.name || id).replace(
+      /[\r\n]+/g,
+      " ",
+    );
     const entry: MemoryEntry = {
       id,
       name,
@@ -117,6 +112,8 @@ export function deleteMemory(memoryPath: string, id: string): Promise<boolean> {
   const trimmed = id.trim();
   if (!isMemoryId(trimmed)) return Promise.resolve(false);
   return withMemoryLock(memoryPath, async () => {
+    const existing = await readMemoryFile(memoryPath, trimmed);
+    if (existing && !existing.entry) throw new Error(`Cannot delete ${trimmed}.md: not a valid memory file.`);
     const index = await readIndexSnapshot(memoryPath);
     const nextIndex = removeIndexLines(index ?? "", trimmed);
     const removedFile = await commitMemoryChange(memoryPath, index, nextIndex, () =>
@@ -127,75 +124,83 @@ export function deleteMemory(memoryPath: string, id: string): Promise<boolean> {
 }
 
 /**
- * Find entries by exact id, id prefix, and/or query tokens matched against name, description, and content.
- * Query matches are ordered by matched token count, then exact token matches, then recency.
+ * A query term also matches inside a longer word, so inflected and compound words are found without
+ * language rules. Whole ID or title matches rank first, then whole words, then partial words, then recency.
  */
 export function searchMemory(entries: MemoryEntry[], { id, idPrefix, query }: MemoryQuery): MemoryEntry[] {
-  const queryTokens = tokenize(query);
-  const hasQuery = Boolean(query?.trim());
-  return entries
+  const term = normalizeContent(query ?? "");
+  const queryTokens = tokenize(term);
+  if (term && !queryTokens.size) return [];
+  let candidates = entries;
+  if (id || idPrefix) {
+    candidates = entries.filter((entry) => (!id || entry.id === id) && (!idPrefix || entry.id.startsWith(idPrefix)));
+  }
+  if (!term) {
+    return candidates.toSorted((a, b) => b.modified.localeCompare(a.modified) || a.id.localeCompare(b.id));
+  }
+  return candidates
     .map((entry) => ({
       entry,
-      score: scoreEntry(`${entry.name}\n${entry.description}\n${entry.content}`, queryTokens),
+      exact: normalizeContent(entry.id) === term || normalizeContent(entry.name) === term,
+      ...countMatchingTerms(entry, queryTokens),
     }))
-    .filter(({ entry, score }) => {
-      if (id && entry.id !== id) return false;
-      if (idPrefix && !entry.id.startsWith(idPrefix)) return false;
-      if (hasQuery && score.matchedTokenCount === 0) return false;
-      return true;
-    })
+    .filter(({ whole, partial }) => whole + partial > 0)
     .sort((left, right) => {
-      if (right.score.matchedTokenCount !== left.score.matchedTokenCount) {
-        return right.score.matchedTokenCount - left.score.matchedTokenCount;
-      }
-      if (right.score.exactTokenCount !== left.score.exactTokenCount) {
-        return right.score.exactTokenCount - left.score.exactTokenCount;
-      }
-      return right.entry.modified.localeCompare(left.entry.modified);
+      if (left.exact !== right.exact) return left.exact ? -1 : 1;
+      if (left.whole !== right.whole) return right.whole - left.whole;
+      if (left.partial !== right.partial) return right.partial - left.partial;
+      return right.entry.modified.localeCompare(left.entry.modified) || left.entry.id.localeCompare(right.entry.id);
     })
     .map(({ entry }) => entry);
 }
 
-// biome-ignore lint/plugin/no-tiny-function: dedupe and description reuse must compare identically normalized content
+// biome-ignore lint/plugin/no-tiny-function: exact lookup and duplicate detection must normalize identically
 function normalizeContent(content: string): string {
   return content.normalize("NFC").toLowerCase().replace(/\s+/g, " ").trim();
 }
 
-function tokenize(value: string | undefined): string[] {
-  if (!value) return [];
-  return Array.from(
-    new Set(
-      value
-        .normalize("NFC")
-        .toLowerCase()
-        .split(/[^\p{L}\p{N}\p{M}]+/u)
-        .filter(Boolean),
-    ),
-  );
+const WORD = /[\p{L}\p{N}\p{M}]+/gu;
+
+export function tokenize(value: string | undefined): ReadonlySet<string> {
+  return new Set(value?.normalize("NFC").toLowerCase().match(WORD) ?? []);
 }
 
-function scoreEntry(content: string, queryTokens: string[]): { matchedTokenCount: number; exactTokenCount: number } {
-  if (queryTokens.length === 0) return { matchedTokenCount: 0, exactTokenCount: 0 };
-  const contentTokens = tokenize(content);
-  if (contentTokens.length === 0) return { matchedTokenCount: 0, exactTokenCount: 0 };
-
-  let matchedTokenCount = 0;
-  let exactTokenCount = 0;
-  for (const queryToken of queryTokens) {
-    let matched = false;
-    for (const contentToken of contentTokens) {
-      if (contentToken === queryToken) {
-        matched = true;
-        exactTokenCount += 1;
-        break;
-      }
-      // Single-character content tokens would match any query containing that character.
-      if (contentToken.includes(queryToken) || (contentToken.length >= 2 && queryToken.includes(contentToken))) {
-        matched = true;
-      }
+/** Center previews on a whole-word hit, or else the first partial one, matching how search ranks. */
+export function memoryExcerpt(content: string, terms: ReadonlySet<string>, limit: number): string {
+  const text = content.normalize("NFC").replace(/\s+/g, " ").trim();
+  if (text.length <= limit) return text;
+  if (!terms.size) return `${text.slice(0, limit - 1).trimEnd()}…`;
+  let hit: number | undefined;
+  for (const match of text.matchAll(WORD)) {
+    const word = match[0].toLowerCase();
+    if (terms.has(word)) {
+      hit = match.index;
+      break;
     }
-    if (matched) matchedTokenCount += 1;
+    if (hit === undefined && includesTerm(word, terms)) hit = match.index;
   }
+  const start = Math.max(0, (hit ?? 0) - 80);
+  const prefix = start ? "…" : "";
+  const end = start + limit - prefix.length;
+  if (end >= text.length) return prefix + text.slice(start);
+  return `${prefix}${text.slice(start, end - 1).trimEnd()}…`;
+}
 
-  return { matchedTokenCount, exactTokenCount };
+function includesTerm(word: string, terms: ReadonlySet<string>): boolean {
+  for (const term of terms) if (word.includes(term)) return true;
+  return false;
+}
+
+/** Each term counts once, as a whole word when it has one. */
+function countMatchingTerms(entry: MemoryEntry, terms: ReadonlySet<string>): { whole: number; partial: number } {
+  // Joined with a separator so that a term never matches across two fields.
+  const text = [entry.id, entry.name, entry.description, entry.content].join("\n").normalize("NFC").toLowerCase();
+  const words = new Set(text.match(WORD));
+  let whole = 0;
+  let partial = 0;
+  for (const term of terms) {
+    if (words.has(term)) whole++;
+    else if (text.includes(term)) partial++;
+  }
+  return { whole, partial };
 }

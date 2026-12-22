@@ -1,6 +1,6 @@
 // @summary Markdown memory directory: one frontmatter file per memory plus the MEMORY.md index
 import { randomUUID } from "node:crypto";
-import { mkdir, readdir, readFile, rename, rm, stat } from "node:fs/promises";
+import { lstat, mkdir, readdir, readFile, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { createLogger } from "@diligent/logging";
 import { stringify as stringifyYaml } from "yaml";
@@ -18,9 +18,10 @@ import type { MemoryEntry } from "./types";
  */
 export const MEMORY_INDEX_FILENAME = "MEMORY.md";
 /** `- [title](<id>.md)` index lines; a title escapes "[", "]", and "\" with a backslash. */
-const INDEX_LINK_PATTERN = /^\s*[-*]\s*\[((?:\\.|[^\]\\])*)\]\((?:\.\/)?([^)\s]+)\.md\)/gm;
+const INDEX_LINK_PATTERN = /^[ \t]*[-*][ \t]*\[((?:\\.|[^\]\\\r\n])*)\]\((?:\.\/)?([^)\s]+)\.md\)/;
 
-const MEMORY_INDEX_HEADER = "# Memory Index";
+export const MEMORY_INDEX_HEADER = "# Memory Index";
+const MAX_CONCURRENT_READS = 16;
 const MEMORY_FILE_EXTENSION = ".md";
 const MEMORY_ID_PATTERN = /^[\p{L}\p{N}][\p{L}\p{N}._-]{0,127}$/u;
 const MAX_GENERATED_ID_LENGTH = 48;
@@ -56,29 +57,55 @@ export async function listMemoryFileIds(memoryPath: string): Promise<string[]> {
 /** Read one memory file, or undefined when it does not exist. */
 export async function readMemoryFile(memoryPath: string, id: string): Promise<MemoryFile | undefined> {
   const path = memoryFilePath(memoryPath, id);
-  const info = await stat(path).catch((error: NodeJS.ErrnoException) => {
+  const info = await lstat(path).catch((error: NodeJS.ErrnoException) => {
     if (error.code === "ENOENT") return undefined;
     throw error;
   });
-  if (!info?.isFile()) return undefined;
+  if (!info) return undefined;
+  if (!info.isFile()) return { frontmatter: {} };
   return parseMemoryFile(id, await Bun.file(path).text(), path, info.mtime);
+}
+
+/** Filter file names before reading bodies. The directory spelling is authoritative even on case-insensitive volumes. */
+export async function readMemoryCandidates(memoryPath: string, id?: string, prefix?: string): Promise<MemoryEntry[]> {
+  if (id && (!isMemoryId(id) || (prefix && !id.startsWith(prefix)))) return [];
+  let candidates = await listMemoryFileIds(memoryPath);
+  if (id) {
+    if (!candidates.includes(id)) return [];
+    candidates = [id];
+  } else if (prefix) {
+    candidates = candidates.filter((key) => key.startsWith(prefix));
+  }
+  if (!candidates.length) return [];
+  const titles = readIndexTitles((await readStartupMemoryIndex(memoryPath)) ?? "");
+  const entries: MemoryEntry[] = [];
+  const pending: Promise<MemoryFile | undefined>[] = [];
+  for (let i = 0; i < candidates.length; i++) {
+    pending.push(readMemoryFile(memoryPath, candidates[i]!));
+    if (pending.length < MAX_CONCURRENT_READS && i + 1 < candidates.length) continue;
+    for (const file of await Promise.all(pending)) {
+      if (!file?.entry) continue;
+      const entry = file.entry;
+      entry.name = titles.get(entry.id) ?? entry.name;
+      entries.push(entry);
+    }
+    pending.length = 0;
+  }
+  return entries;
 }
 
 /** Read every valid memory entry, most recently modified first. Files without valid frontmatter are skipped. */
 export async function readMemory(memoryPath: string): Promise<MemoryEntry[]> {
-  const [files, titles] = await Promise.all([
-    listMemoryFileIds(memoryPath).then((ids) => Promise.all(ids.map((id) => readMemoryFile(memoryPath, id)))),
-    readMemoryIndex(memoryPath).then(readIndexTitles),
-  ]);
-  return files
-    .flatMap((file) => (file?.entry ? [{ ...file.entry, name: titles.get(file.entry.id) ?? file.entry.name }] : []))
-    .sort((left, right) => right.modified.localeCompare(left.modified) || left.id.localeCompare(right.id));
+  const entries = await readMemoryCandidates(memoryPath);
+  return entries.sort((left, right) => right.modified.localeCompare(left.modified) || left.id.localeCompare(right.id));
 }
 
 /** Entry titles by id, taken from the index link text; the first non-empty link to an id wins. */
 export function readIndexTitles(index: string): Map<string, string> {
   const titles = new Map<string, string>();
-  for (const match of index.matchAll(INDEX_LINK_PATTERN)) {
+  for (const line of index.split("\n")) {
+    const match = INDEX_LINK_PATTERN.exec(line);
+    if (!match) continue;
     const title = match[1].replace(/\\(.)/g, "$1").trim();
     if (title && !titles.has(match[2])) titles.set(match[2], title);
   }
@@ -92,10 +119,17 @@ export async function readMemoryIndex(memoryPath: string): Promise<string> {
 
 /** A missing index is different from an empty file when rolling back a change. */
 export async function readIndexSnapshot(memoryPath: string): Promise<string | null> {
-  return readFile(join(memoryPath, MEMORY_INDEX_FILENAME), "utf8").catch((error: NodeJS.ErrnoException) => {
-    if (error.code === "ENOENT") return null;
+  const path = join(memoryPath, MEMORY_INDEX_FILENAME);
+  try {
+    const info = await lstat(path);
+    if (!info.isFile()) {
+      throw Object.assign(new Error(`${MEMORY_INDEX_FILENAME} must be a regular file`), { code: "EINVAL" });
+    }
+    return await readFile(path, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return null;
     throw error;
-  });
+  }
 }
 
 /** Startup may skip an unavailable index. Mutations must never treat it as empty. */
@@ -152,12 +186,13 @@ export async function writeMemoryFile(
   delete rest.name;
   delete rest.description;
   delete rest.metadata;
+  const metadata = isRecord(previous.metadata) ? previous.metadata : {};
   const frontmatter = {
     name: entry.id,
     description: entry.description,
     ...rest,
     metadata: {
-      ...(isRecord(previous.metadata) ? previous.metadata : {}),
+      ...metadata,
       type: entry.type,
       modified: entry.modified,
       ...(entry.sessionId ? { originSessionId: entry.sessionId } : {}),
@@ -195,11 +230,10 @@ export function formatIndexLine(entry: Pick<MemoryEntry, "id" | "name" | "descri
 
 /** Replace the index line linking to `id`, or append one. Other lines, including other tools' edits, are kept. */
 export function upsertIndexLine(index: string, id: string, line: string): string {
-  const pattern = indexLinkPattern(id);
   const lines = index.trim() ? index.replace(/\n+$/, "").split("\n") : [MEMORY_INDEX_HEADER, ""];
   let replaced = false;
   const next = lines.flatMap((current) => {
-    if (!pattern.test(current)) return [current];
+    if (INDEX_LINK_PATTERN.exec(current)?.[2] !== id) return [current];
     if (replaced) return [];
     replaced = true;
     return [line];
@@ -210,9 +244,8 @@ export function upsertIndexLine(index: string, id: string, line: string): string
 
 /** Remove every index line linking to `id`. */
 export function removeIndexLines(index: string, id: string): string {
-  const pattern = indexLinkPattern(id);
   const lines = index.split("\n");
-  const next = lines.filter((line) => !pattern.test(line));
+  const next = lines.filter((line) => INDEX_LINK_PATTERN.exec(line)?.[2] !== id);
   return next.length === lines.length ? index : next.join("\n");
 }
 
@@ -270,11 +303,6 @@ function parseMemoryFile(id: string, text: string, path: string, mtime: Date): M
 // biome-ignore lint/plugin/no-tiny-function: read, write, and delete must resolve the same file layout
 function memoryFilePath(memoryPath: string, id: string): string {
   return join(memoryPath, `${id}${MEMORY_FILE_EXTENSION}`);
-}
-
-function indexLinkPattern(id: string): RegExp {
-  const escaped = `${id}${MEMORY_FILE_EXTENSION}`.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  return new RegExp(`\\]\\((?:\\./)?${escaped}\\)`);
 }
 
 // biome-ignore lint/plugin/no-tiny-function: three frontmatter fields share one coercion rule

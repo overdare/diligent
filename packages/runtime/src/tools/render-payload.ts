@@ -25,6 +25,8 @@ export interface UpdateMemoryRenderInput {
 
 export interface SearchMemoryRenderInput {
   id?: string;
+  id_prefix?: string;
+  offset?: number;
   query?: string;
 }
 
@@ -336,6 +338,8 @@ export function createSearchMemoryRenderPayload(
   const queryPreview = query ? clipInlineText(query.replace(/\s+/g, " "), 140) : "";
   const queryItems = [
     ...(id ? [{ key: "id", value: id }] : []),
+    ...(input.id_prefix ? [{ key: "id_prefix", value: input.id_prefix }] : []),
+    ...(input.offset ? [{ key: "offset", value: String(input.offset) }] : []),
     ...(queryPreview ? [{ key: "query", value: queryPreview }] : []),
   ];
   const blocks: ToolRenderPayload["blocks"] = [];
@@ -402,6 +406,7 @@ export function buildSearchMemoryInputSummary(input: SearchMemoryRenderInput): s
   if (id && queryPreview) return summarizeRenderText(`id:${id} query:${queryPreview}`, 120);
   if (id) return summarizeRenderText(`id:${id}`, 120);
   if (queryPreview) return summarizeRenderText(`query:${queryPreview}`, 120);
+  if (typeof input.id_prefix === "string") return summarizeRenderText(`prefix:${input.id_prefix}`, 120);
   return "search memory";
 }
 

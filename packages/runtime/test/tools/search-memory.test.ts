@@ -1,6 +1,6 @@
 // @summary Tests for search_memory tool lookup by id and content
 import { afterEach, describe, expect, it } from "bun:test";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ToolContext } from "@diligent/core/tool-contract";
@@ -96,18 +96,45 @@ describe("search_memory tool", () => {
     expect(result.metadata?.ids).toEqual([]);
   });
 
-  it("does not let single-character content tokens match longer queries", async () => {
+  it("finds a term inside inflected and compound words", async () => {
     tmpDir = await mkdtemp(join(tmpdir(), "memory-search-"));
     await seed(tmpDir, [
-      { id: "short-word", description: "cache", content: "Use a cache" },
-      { id: "korean", description: "\uD55C\uAD6D\uC5B4", content: "\uD55C\uAD6D\uC5B4 \uAF2D \uC0AC\uC6A9" },
+      // Korean: "In the shop, a refund returns currency. The boss fight has 3 stages."
+      {
+        id: "shop",
+        content:
+          "\uC0C1\uC810\uC5D0\uC11C \uD658\uBD88\uC740 \uC7AC\uD654\uB97C \uB3CC\uB824\uC900\uB2E4. \uBCF4\uC2A4\uC804\uC740 3\uB2E8\uACC4\uB2E4.",
+      },
+      { id: "combat", content: "Enemies drop coins" },
     ]);
     const tool = createSearchMemoryTool(tmpDir);
 
+    for (const query of ["\uC0C1\uC810", "\uD658\uBD88", "\uC7AC\uD654", "\uBCF4\uC2A4", "\uBCF4\uC2A4\uC804"]) {
+      expect((await tool.execute({ query }, makeCtx())).metadata?.ids).toEqual(["shop"]);
+    }
+    expect((await tool.execute({ query: "COIN" }, makeCtx())).metadata?.ids).toEqual(["combat"]);
+  });
+
+  it("ranks whole words above partial ones and does not match a longer query to a shorter word", async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), "memory-search-"));
+    await seed(tmpDir, [
+      { id: "short-word", description: "cache", content: "Use a cache" },
+      { id: "pr-style", content: "Review guidelines" },
+    ]);
+    // Saved last, so recency alone would put it first.
+    await seed(tmpDir, [{ id: "project", content: "Build digital assets" }]);
+    const tool = createSearchMemoryTool(tmpDir);
+
+    expect((await tool.execute({ query: "PR" }, makeCtx())).metadata?.ids).toEqual(["pr-style", "project"]);
+    expect((await tool.execute({ query: "project" }, makeCtx())).metadata?.ids).toEqual(["project"]);
     expect((await tool.execute({ query: "package" }, makeCtx())).metadata?.ids).toEqual([]);
-    expect((await tool.execute({ query: "\uAF2D\uC740" }, makeCtx())).metadata?.ids).toEqual([]);
-    expect((await tool.execute({ query: "\uAF2D" }, makeCtx())).metadata?.ids).toEqual(["korean"]);
-    expect((await tool.execute({ query: "\uD55C\uAD6D\uC5B4\uB85C" }, makeCtx())).metadata?.ids).toEqual(["korean"]);
+  });
+
+  it("centers a preview on a partial hit when no whole word matches", async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), "memory-search-"));
+    await seed(tmpDir, [{ id: "loot", description: "Rules", content: `${"Intro. ".repeat(90)}Bosses drop 3 coins.` }]);
+    const result = await createSearchMemoryTool(tmpDir).execute({ query: "coin" }, makeCtx());
+    expect(result.output).toContain("Bosses drop 3 coins.");
   });
 
   it("finds entries by id prefix", async () => {
@@ -136,6 +163,102 @@ describe("search_memory tool", () => {
     const result = await createSearchMemoryTool(tmpDir).execute({ query: "thread fork" }, makeCtx());
 
     expect(result.metadata?.ids).toEqual(["both", "one"]);
+  });
+
+  it("filters file names before opening unrelated bodies and still matches index titles", async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), "memory-search-"));
+    await upsertMemory(tmpDir, { id: "rule.api", type: "feedback", name: "Approval", content: "Ask first" });
+    // Following this loop would fail even an unrelated exact lookup.
+    if (process.platform !== "win32") await symlink("loop.md", join(tmpDir, "loop.md"));
+    const tool = createSearchMemoryTool(tmpDir);
+    for (const filter of [{ id: "rule.api" }, { id_prefix: "rule." }]) {
+      const result = await tool.execute({ ...filter, query: "approval" }, makeCtx());
+      expect(result.metadata?.ids).toEqual(["rule.api"]);
+    }
+    for (const filter of [
+      { id: "../outside" },
+      { id: "rule.api", id_prefix: "other" },
+      { id: "rule.api", query: "none" },
+    ]) {
+      expect((await tool.execute(filter, makeCtx())).metadata?.ids).toEqual([]);
+    }
+  });
+
+  it("bounds broad results but can still recall omitted memories by ID", async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), "memory-search-"));
+    const ids = Array.from({ length: 205 }, (_, i) => `note-${String(i).padStart(3, "0")}`);
+    await Promise.all(
+      ids.map((id) =>
+        writeFile(
+          join(tmpDir, `${id}.md`),
+          `---\ntype: project\nmodified: "2026-01-01T00:00:00Z"\ndescription: ${"x".repeat(1000)}\n---\nshared ${id}`,
+        ),
+      ),
+    );
+    const tool = createSearchMemoryTool(tmpDir);
+    const result = await tool.execute({ query: "shared" }, makeCtx());
+    const displayed = result.metadata?.ids as string[];
+    expect(result.metadata?.matchCount).toBe(ids.length);
+    expect(displayed.length).toBeLessThan(ids.length);
+    expect(displayed).toEqual(ids.slice(0, displayed.length));
+    expect(result.output).toContain(`Showing ${displayed.length} of 205`);
+    expect(result.output).not.toContain("note-204");
+    expect(JSON.stringify(result.render)).not.toContain("note-204");
+    expect((await tool.execute({ id: "note-204" }, makeCtx())).output).toContain("shared note-204");
+    const nextPage = await tool.execute({ query: "shared", offset: displayed.length }, makeCtx());
+    expect(nextPage.metadata?.ids).toEqual(ids.slice(displayed.length, 2 * displayed.length));
+    expect(nextPage.metadata?.matchCount).toBe(ids.length);
+    const last = await tool.execute({ query: "shared", offset: ids.length - 1 }, makeCtx());
+    expect(last.metadata?.ids).toEqual(["note-204"]);
+    expect(last.metadata?.nextOffset).toBeUndefined();
+    expect((await tool.execute({ query: "shared", offset: ids.length }, makeCtx())).metadata?.ids).toEqual([]);
+    expect(tool.parameters.safeParse({ query: "shared", offset: -1 }).success).toBe(false);
+  });
+
+  it("puts an exact ID or title ahead of newer body matches", async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), "memory-search-"));
+    await upsertMemory(tmpDir, { id: "deploy-policy", name: "Release gates", type: "project", content: "Ask first" });
+    await seed(tmpDir, [{ id: "archive", content: "Earlier deploy policy and release gates" }]);
+    const tool = createSearchMemoryTool(tmpDir);
+    for (const query of ["DEPLOY-policy", "release GATES"]) {
+      const result = await tool.execute({ query }, makeCtx());
+      expect(result.metadata?.ids).toEqual(["deploy-policy", "archive"]);
+      expect(result.output).toContain("Release gates");
+    }
+  });
+
+  it("shows a late keyword hit in context instead of an unrelated introduction", async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), "memory-search-"));
+    const content = `${"Introduction. ".repeat(50)}For staging, require Release Approval before publishing.`;
+    await seed(tmpDir, [{ id: "rules", description: "Deployment", content }]);
+    const result = await createSearchMemoryTool(tmpDir).execute({ query: "release approval" }, makeCtx());
+    expect(result.output).toContain("For staging, require Release Approval before publishing.");
+    expect(result.output.length).toBeLessThan(content.length);
+  });
+
+  it("preserves Markdown structure when reading a note by ID before a rewrite", async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), "memory-search-"));
+    const content = "Build steps:\n  - deploy  staging\n  - verify the channel";
+    await seed(tmpDir, [{ id: "steps", content }]);
+    const result = await createSearchMemoryTool(tmpDir).execute({ id: "steps" }, makeCtx());
+    expect(result.output).toContain(content);
+  });
+
+  it("points to the original file when an exact lookup cannot fit the entire body", async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), "memory-search-"));
+    await seed(tmpDir, [{ id: "reference", content: `${"Details ".repeat(1000)}final rule`, description: "Guide" }]);
+    const result = await createSearchMemoryTool(tmpDir).execute({ id: "reference" }, makeCtx());
+    expect(result.output).toContain("Truncated: read reference.md");
+    expect(result.output).not.toContain("final rule");
+  });
+
+  it("normalizes equivalent Unicode forms consistently for ranking and excerpts", async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), "memory-search-"));
+    const content = `${"Background. ".repeat(40)}Preferred language: \uD55C\uAD6D\uC5B4`;
+    await seed(tmpDir, [{ id: "language", description: "Replies", content }]);
+    const query = "\uD55C\uAD6D\uC5B4".normalize("NFD");
+    const result = await createSearchMemoryTool(tmpDir).execute({ query }, makeCtx());
+    expect(result.output).toContain("Preferred language: \uD55C\uAD6D\uC5B4");
   });
 
   it("returns no matches cleanly", async () => {

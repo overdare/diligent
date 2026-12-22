@@ -22,7 +22,7 @@ const updateMemorySchema = z
       .string()
       .optional()
       .describe(
-        "Memory id: the memory file name without '.md', such as 'combat-damage-model'. Required for delete. For upsert, pass the id of the memory being revised; omit it to create one with a generated id.",
+        "Memory file name without '.md'. Required for delete. Pass the existing id to revise a note; omit it to create a new one.",
       ),
     type: MemoryTypeSchema.optional().describe(
       "Required for upsert. 'project': decisions with their reasons, constraints, and remaining work. 'reference': where external or long-form material lives. 'feedback': how the user wants work done, including corrections. 'user': facts about the user.",
@@ -31,24 +31,19 @@ const updateMemorySchema = z
     description: z
       .string()
       .optional()
-      .describe("One-line summary for the MEMORY.md index that tells a future session when to read this memory."),
+      .describe("Write a one-line MEMORY.md summary for a new note. On edits, omit it to keep the existing summary."),
     content: z
       .string()
       .optional()
-      .describe("Required for upsert. Full Markdown text of the memory; it replaces the previous text."),
+      .describe("Required for upsert. The complete revised Markdown body, including any exceptions that still apply."),
   })
   .superRefine((value, ctx) => {
     if (value.action === "delete") {
-      if (!value.id || value.id.trim().length === 0) {
-        ctx.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: ["id"],
-          message: "id is required when action is delete",
-        });
+      if (!value.id?.trim()) {
+        ctx.addIssue({ code: "custom", path: ["id"], message: "id is required when action is delete" });
       }
       return;
     }
-
     if (!value.type) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
@@ -70,8 +65,8 @@ export function createUpdateMemoryTool(memoryPath: string, sessionId?: string): 
     name: "update_memory",
     description:
       "Create, update, or delete a project memory: one Markdown file in this project's memory directory plus its line in MEMORY.md, which later sessions in this project load at start. " +
-      "Record what a later session would otherwise have to rediscover: decisions and why they were made, remaining work, where references live (link a path such as a docs/ file instead of copying it), and the user's durable preferences and corrections. " +
-      "When a decision or the remaining work changes, update the existing memory by its id instead of adding another. " +
+      "Record durable preferences, corrections and non-obvious constraints that change future work. If a project document already covers the topic, link it only when needed to resume; do not duplicate its rules. " +
+      "Keep one topic per note. Read the full note before revising it. Upsert the same id with the complete revised content, preserving exceptions and unrelated constraints. Include description if the summary needs to change. Skip unchanged notes. " +
       "Do not store the current request, step-by-step plans for this turn, or anything readable from the code, project docs, or git history. " +
       "Use action='delete' with id to remove a memory that is no longer true.",
     parameters: updateMemorySchema,

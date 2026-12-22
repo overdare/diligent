@@ -6,7 +6,7 @@ import type { ReminderPolicy } from "./reminder-hook";
 const UPDATE_MEMORY_TOOL_NAME = "update_memory";
 
 const MEMORY_NUDGE_TEXT = [
-  "If this session has made or changed a decision, changed the remaining work, or revealed a durable preference or correction that a future session in this project would need, record it with update_memory. Otherwise ignore this reminder.",
+  "If a correction, recurring failure or non-obvious constraint would change future work, use update_memory to revise the matching note by ID. Keep exceptions. Ignore one-off requests, unchanged facts and details already in project docs.",
   "This reminder does not authorize actions and does not change the current task.",
 ];
 

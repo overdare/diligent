@@ -110,6 +110,8 @@ export interface CreateAgentArgs {
   getSessionId?: () => string | undefined;
   /** The thread's current agent, if one already exists. Passed so createAgent can reuse the registry. */
   existingAgent?: RuntimeAgent;
+  /** Retain the initial index, including an empty one, across agent rebuilds in this thread. */
+  memorySnapshot?: { content?: string };
   /** Owns yielded Bash processes across agent rebuilds within the thread. */
   shellProcesses?: ShellProcessRegistry;
   /** Called when a child agent's turn completes or is interrupted. Propagated to the collab registry. */
@@ -123,6 +125,7 @@ export interface CreateAgentArgs {
 }
 
 export interface DiligentAppServerConfig {
+  isMemoryEnabled?: (cwd: string) => Promise<boolean>;
   getGoalsConfig?: () => DiligentConfig["goals"];
   serverName?: string;
   serverVersion?: string;
@@ -860,6 +863,7 @@ export class DiligentAppServer {
     const paths = await this.config.resolvePaths(cwd);
     // Track the resolved selection independently from config/set's immediate model update.
     let lastResolvedModel: ModelRef | undefined;
+    const memorySnapshot = {};
     runtime.manager = new SessionManager({
       cwd,
       paths,
@@ -887,6 +891,7 @@ export class DiligentAppServer {
           ask: (request, options) => this.requestUserInput(runtime.id, request, options),
           getSessionId: () => runtime.manager.sessionId,
           existingAgent: runtime.agent,
+          memorySnapshot,
           shellProcesses: runtime.shellProcesses,
           onChildStop: (info) => this.runStopHooksFor(info),
           onChildEntryAppended: (info) => this.runEntryAppendedHooks(info),
@@ -1280,6 +1285,7 @@ export class DiligentAppServer {
       consumeTurn: (runtime: ThreadRuntime, runPromise: Promise<void>, turnId: string) =>
         this.consumeTurn(runtime, runPromise, turnId),
       resolveToolsContext: (threadId?: string) => this.resolveToolsContext(threadId),
+      isMemoryEnabled: this.config.isMemoryEnabled,
       resolveSkillSettingsCwd: (threadId?: string) => this.resolveSkillSettingsCwd(threadId),
       resolveSubagentSettingsCwd: (threadId?: string) => this.resolveSubagentSettingsCwd(threadId),
       getBundledToolProviders: () => this.config.bundledToolProviders ?? [],

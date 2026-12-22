@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { ensureDiligentDir } from "@diligent/runtime";
 import { readMemory } from "@diligent/runtime/memory";
+import { createSimpleStream, createToolUseStream } from "./helpers/fake-stream";
 import { createProtocolClient, type ProtocolTestClient } from "./helpers/protocol-client";
 import { createTestServer } from "./helpers/server-factory";
 
@@ -30,6 +31,119 @@ async function blockReplacement(path: string, blocked: boolean): Promise<void> {
 }
 
 describe("memory", () => {
+  test("memory edits and deletions change live searches but not the active prompt prefix", async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), "diligent-e2e-memory-"));
+    const prefixes: string[] = [];
+    const lastMessages: string[] = [];
+    let stream = createSimpleStream("ok");
+    const server = createTestServer({
+      cwd: tmpDir,
+      runtimeToolsConfig: { codeMode: "off" },
+      streamFunction: (model, context, options) => {
+        prefixes.push(JSON.stringify([context.systemPrompt, context.tools]));
+        lastMessages.push(JSON.stringify(context.messages.at(-1)));
+        return stream(model, context, options);
+      },
+    });
+    client = createProtocolClient(server);
+    const threadId = await client.initAndStartThread(tmpDir);
+    const note = { threadId, id: "language", type: "feedback", action: "upsert" } as const;
+    await client.request("memory/update", { ...note, content: "Write in English" });
+    await client.sendTurnAndWait(threadId, "first");
+    const initial = prefixes[0];
+    expect(initial).toContain("Write in English");
+
+    await client.request("memory/update", { ...note, description: "Review language", content: "Write in French" });
+    const lookup = (id: string) => createToolUseStream([{ id, name: "search_memory", input: { id: note.id } }], "ok");
+    stream = lookup("after-edit");
+    await client.sendTurnAndWait(threadId, "check the current language");
+    expect(lastMessages.at(-1)).toContain("Write in French");
+
+    await client.request("memory/update", { threadId, id: note.id, action: "delete" });
+    stream = lookup("after-delete");
+    await client.sendTurnAndWait(threadId, "check again");
+    expect(lastMessages.at(-1)).toContain("No memory entries found");
+    expect(prefixes).toEqual([initial, initial, initial, initial, initial]);
+
+    await client.request("mode/set", { threadId, mode: "plan" });
+    await client.sendTurnAndWait(threadId, "plan");
+    expect(prefixes.at(-1)).toContain("Write in English");
+
+    const next = (await client.request("thread/start", { cwd: tmpDir, mode: "default" })) as { threadId: string };
+    await client.sendTurnAndWait(next.threadId, "fresh session");
+    expect(prefixes.at(-1)).not.toContain("Write in English");
+    expect(prefixes.at(-1)).not.toContain("Review language");
+  });
+
+  test("a tool save leaves an empty startup index empty until a new thread", async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), "diligent-e2e-memory-"));
+    const prompts: string[] = [];
+    const stream = createToolUseStream(
+      [
+        {
+          id: "save",
+          name: "update_memory",
+          input: { action: "upsert", id: "reviews", type: "feedback", content: "Use short reviews" },
+        },
+      ],
+      "ok",
+    );
+    const server = createTestServer({
+      cwd: tmpDir,
+      runtimeToolsConfig: { codeMode: "off" },
+      streamFunction: (model, context, options) => {
+        prompts.push(JSON.stringify(context.systemPrompt));
+        return stream(model, context, options);
+      },
+    });
+    client = createProtocolClient(server);
+    const threadId = await client.initAndStartThread(tmpDir);
+    await client.sendTurnAndWait(threadId, "remember my preference");
+    await client.sendTurnAndWait(threadId, "continue");
+    expect(prompts[0]).not.toContain("Use short reviews");
+    expect(prompts).toEqual([prompts[0], prompts[0], prompts[0]]);
+    await client.request("mode/set", { threadId, mode: "plan" });
+    await client.sendTurnAndWait(threadId, "plan");
+    expect(prompts.at(-1)).not.toContain("Use short reviews");
+
+    const next = (await client.request("thread/start", { cwd: tmpDir, mode: "default" })) as { threadId: string };
+    await client.sendTurnAndWait(next.threadId, "fresh session");
+    expect(prompts.at(-1)).toContain("Use short reviews");
+  });
+
+  test("disabling agent memory hides the tools and notes but does not prevent user-managed deletion", async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), "diligent-e2e-memory-"));
+    const inputs: string[] = [];
+    const stream = createSimpleStream("ok");
+    const server = createTestServer({
+      cwd: tmpDir,
+      runtimeToolsConfig: { codeMode: "off" },
+      runtimeConfigOverrides: { diligent: { memory: { enabled: false }, tools: { codeMode: "off" } } },
+      streamFunction: (model, context, options) => {
+        inputs.push(JSON.stringify([context.systemPrompt, context.tools, context.messages]));
+        return stream(model, context, options);
+      },
+    });
+    client = createProtocolClient(server);
+    const threadId = await client.initAndStartThread(tmpDir);
+    await client.request("memory/update", {
+      threadId,
+      id: "hidden",
+      action: "upsert",
+      type: "feedback",
+      content: "Private preference",
+    });
+    const catalog = (await client.request("tools/list", { threadId })) as { tools: Array<{ name: string }> };
+    expect(catalog.tools.map((tool) => tool.name)).not.toContain("search_memory");
+    expect(catalog.tools.map((tool) => tool.name)).not.toContain("update_memory");
+    await client.sendTurnAndWait(threadId, "hello");
+    expect(inputs).toHaveLength(1);
+    expect(inputs[0]).not.toMatch(/Private preference|search_memory|update_memory/);
+    expect(await client.request("memory/update", { threadId, id: "hidden", action: "delete" })).toMatchObject({
+      deleted: true,
+    });
+  });
+
   test.skipIf(process.platform !== "win32" && process.getuid?.() === 0)(
     "starts a thread with read-only legacy ignore rules and migrates them when writable",
     async () => {
@@ -64,7 +178,14 @@ describe("memory", () => {
       client = createProtocolClient(server);
       const threadId = await client.initAndStartThread(tmpDir);
       const save = (id: string, content: string) =>
-        client.request("memory/update", { threadId, action: "upsert", id, type: "project", content });
+        client.request("memory/update", {
+          threadId,
+          action: "upsert",
+          id,
+          type: "project",
+          description: content,
+          content,
+        });
       await save("kept", "Original");
       const index = join(memory, "MEMORY.md");
       const note = join(memory, "kept.md");

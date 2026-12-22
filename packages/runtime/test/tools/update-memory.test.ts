@@ -1,6 +1,6 @@
 // @summary Tests for update_memory tool upsert and delete operations
 import { afterEach, describe, expect, it } from "bun:test";
-import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { ToolContext } from "@diligent/core/tool-contract";
@@ -67,6 +67,58 @@ describe("update_memory tool", () => {
     expect(updateResult.output).toContain("Memory updated");
     expect(updateResult.render?.outputSummary).toBe("1 memory entry updated");
     expect(await readMemory(tmpDir)).toMatchObject([{ id: "current-plan", content: "Add floating damage numbers" }]);
+  });
+
+  it("revises a full note by ID even when the default and exception share the same words", async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), "memory-"));
+    const original = createUpdateMemoryTool(tmpDir, "original");
+    const note = { action: "upsert", type: "feedback", name: "Review style" } as const;
+    await original.execute(
+      { ...note, id: "review", content: "Default: English.\nPublic reviews: English." },
+      makeCtx(),
+    );
+    await original.execute({ ...note, id: "other", content: "Other reviews: English." }, makeCtx());
+    const index = join(tmpDir, "MEMORY.md");
+    const reference = "Manual reference: [review](review.md)\n";
+    await writeFile(index, reference + (await readFile(index, "utf8")));
+
+    const tool = createUpdateMemoryTool(tmpDir, "later");
+    const result = await tool.execute(
+      {
+        action: "upsert",
+        id: "review",
+        type: "feedback",
+        description: "Default: French.",
+        content: "Default: French.\nPublic reviews: English.",
+      },
+      makeCtx(),
+    );
+    expect(result.metadata).toMatchObject({ action: "upsert", memoryId: "review", updated: true });
+    const entries = await readMemory(tmpDir);
+    expect(entries).toHaveLength(2);
+    expect(entries.find((entry) => entry.id === "review")).toMatchObject({
+      name: "Review style",
+      type: "feedback",
+      sessionId: "original",
+      content: "Default: French.\nPublic reviews: English.",
+      description: "Default: French.",
+    });
+    expect(entries.find((entry) => entry.id === "other")?.content).toBe("Other reviews: English.");
+    const updated = await readFile(index, "utf8");
+    expect(updated).toContain(reference);
+    expect(updated).toContain("- [Review style](review.md) — Default: French.");
+    expect(updated).not.toContain("Default: English.");
+  });
+
+  it("preserves a custom index description until the caller provides a replacement", async () => {
+    tmpDir = await mkdtemp(join(tmpdir(), "memory-"));
+    const tool = createUpdateMemoryTool(tmpDir);
+    const note = { action: "upsert", id: "language", type: "feedback" } as const;
+    await tool.execute({ ...note, content: "Use English", description: "Review language" }, makeCtx());
+    await tool.execute({ ...note, content: "Use French" }, makeCtx());
+    expect((await readMemory(tmpDir))[0].description).toBe("Review language");
+    await tool.execute({ ...note, content: "Use French", description: "Internal reviews" }, makeCtx());
+    expect((await readMemory(tmpDir))[0].description).toBe("Internal reviews");
   });
 
   it("deletes an existing memory", async () => {
