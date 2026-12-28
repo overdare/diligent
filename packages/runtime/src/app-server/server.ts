@@ -2,6 +2,7 @@
 
 import { userInfo } from "node:os";
 import { toSerializableError } from "@diligent/core/agent";
+import type { UserMessage } from "@diligent/core/message-contract";
 import { getDefaultModelRef, resolveModel, sameModelRef } from "@diligent/core/model-registry";
 import {
   DEFAULT_PROVIDER,
@@ -17,6 +18,7 @@ import type { AgentEvent } from "../agent-event";
 import type { ApprovalOutcome, ApprovalRequest, PermissionEngine } from "../approval/types";
 import { type AuthStoreOptions, loadOAuthTokens } from "../auth/auth-store";
 import type { ProviderAuthPresenter } from "../auth/provider-auth-presenter";
+import { findLatestUserMessage } from "../collab/context-forwarding";
 import type { ChildStopInfo } from "../collab/types";
 import { DEFAULT_DENIAL_BREAKER_THRESHOLD, type DiligentConfig } from "../config/schema";
 import { presentRuntimeError } from "../errors/presentation";
@@ -108,6 +110,8 @@ export interface CreateAgentArgs {
   ) => Promise<UserInputResponse>;
   /** Lazily returns the current session ID for collab parent-session linking. */
   getSessionId?: () => string | undefined;
+  /** Latest user message from the parent session, forwarded into child agents. */
+  getParentUserMessage?: () => UserMessage | undefined;
   /** The thread's current agent, if one already exists. Passed so createAgent can reuse the registry. */
   existingAgent?: RuntimeAgent;
   /** Retain the initial index, including an empty one, across agent rebuilds in this thread. */
@@ -890,6 +894,7 @@ export class DiligentAppServer {
           approve: (request, options) => this.requestApproval(runtime.id, request, options),
           ask: (request, options) => this.requestUserInput(runtime.id, request, options),
           getSessionId: () => runtime.manager.sessionId,
+          getParentUserMessage: () => findLatestUserMessage(runtime.manager.getContext()),
           existingAgent: runtime.agent,
           memorySnapshot,
           shellProcesses: runtime.shellProcesses,

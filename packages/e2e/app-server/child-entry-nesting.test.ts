@@ -17,7 +17,23 @@ test("nested children emit independently attributed durable entries", async () =
     let stream = streams.get(id);
     if (!stream) {
       const last = context.messages.at(-1);
-      const text = last?.role === "user" && typeof last.content === "string" ? last.content : "";
+      const content = last?.role === "user" ? last.content : undefined;
+      let lastTextBlock: { type: "text"; text: string } | undefined;
+      if (Array.isArray(content)) {
+        for (let index = content.length - 1; index >= 0; index--) {
+          const block = content[index];
+          if (block?.type === "text") {
+            lastTextBlock = block;
+            break;
+          }
+        }
+      }
+      let text = "";
+      if (typeof content === "string") {
+        text = content;
+      } else if (lastTextBlock?.type === "text") {
+        text = lastTextBlock.text.replace(/^Parent spawn brief[^:]*:\n\n/, "");
+      }
       if (text === "root task") {
         stream = createToolUseStream(
           [

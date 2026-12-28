@@ -1,6 +1,6 @@
 // @summary AgentStatus, AgentEntry, CollabToolDeps, and CollabEvent types for non-blocking multi-agent collab
 
-import type { Message } from "@diligent/core/message-contract";
+import type { Message, UserMessage } from "@diligent/core/message-contract";
 import type { ModelClass } from "@diligent/core/model-registry";
 import type { ModelRef, SystemSection, ThinkingEffort } from "@diligent/core/provider-contract";
 import type { Tool, ToolOutputFileStore } from "@diligent/core/tool-contract";
@@ -52,6 +52,8 @@ export interface AgentEntry {
   /** Live turn/tool/message progress, reported by `wait` while the agent runs. */
   progress: AgentProgressTracker;
   resumePolicy?: CollabResumePolicy;
+  /** Timestamp of the last parent user message forwarded to this child, used to avoid resending on steer. */
+  lastForwardedParentMessageTimestamp?: number;
 }
 
 /** Security-relevant child policy that must not broaden when a persisted child is resumed. */
@@ -83,6 +85,8 @@ export interface CollabToolDeps {
    */
   depth?: number;
   getParentSessionId?: () => string | undefined;
+  /** Latest user message from the parent session, forwarded into child opening and steering messages. */
+  getParentUserMessage?: () => UserMessage | undefined;
   sessionManagerFactory?: (config: import("../session/manager").SessionManagerConfig) => SessionManager;
   /** Called when collab boundary events fire (spawn/wait/close begin+end). */
   onCollabEvent?: (event: CollabAgentEvent) => void;
