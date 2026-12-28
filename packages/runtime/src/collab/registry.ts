@@ -1,6 +1,6 @@
 // @summary AgentRegistry — spawn/wait/send_input/close lifecycle for non-blocking multi-agent collab
 
-import type { TextBlock } from "@diligent/core/message-contract";
+import type { TextBlock, UserMessage } from "@diligent/core/message-contract";
 import {
   getDefaultEffortForClass,
   type ModelClass,
@@ -25,6 +25,14 @@ import { CodeModeSession } from "../tools/code-mode/session";
 import { assembleModelTools } from "../tools/code-mode/tools";
 import { buildDefaultTools } from "../tools/defaults";
 import { COLLAB_TOOL_NAMES, TOOL_CAPABILITIES } from "../tools/tool-metadata";
+import {
+  FORWARDED_PARENT_STEERING_CONTEXT_LABEL,
+  findLatestUserMessage,
+  forwardableUserBlocks,
+  SPAWN_BRIEF_LABEL,
+  STEERING_MESSAGE_LABEL,
+  withForwardedUserContent,
+} from "./context-forwarding";
 import { NicknamePool } from "./nicknames";
 import { type AgentProgress, AgentProgressTracker, formatAgentProgress } from "./progress";
 import type { AgentEntry, AgentStatus, CollabAgentEvent, CollabResumePolicy, CollabToolDeps } from "./types";
@@ -191,6 +199,7 @@ export class AgentRegistry {
       parentSystemPrompt: next.parentSystemPrompt,
       mode: next.mode,
       getParentSessionId: next.getParentSessionId,
+      getParentUserMessage: next.getParentUserMessage,
       approve: next.approve,
       ask: next.ask,
       streamFn: next.streamFn,
@@ -423,6 +432,7 @@ export class AgentRegistry {
           getUserId: () => userId,
           onChildEntryAppended: onEntryAppended,
           getParentSessionId: () => childManager.sessionId,
+          getParentUserMessage: () => findLatestUserMessage(childManager.getContext()),
           getGoalScope: () => goalScope,
           parentTools: childTools,
           ask: childAsk,
@@ -541,9 +551,13 @@ export class AgentRegistry {
         await childManager.create();
       }
 
-      const userMessage = {
-        role: "user" as const,
-        content: params.prompt,
+      const forwarded = withForwardedUserContent(this.deps.getParentUserMessage?.(), params.prompt, SPAWN_BRIEF_LABEL);
+      if (forwarded.forwardedTimestamp !== undefined) {
+        entry.lastForwardedParentMessageTimestamp = forwarded.forwardedTimestamp;
+      }
+      const userMessage: UserMessage = {
+        role: "user",
+        content: forwarded.content,
         timestamp: Date.now(),
       };
 
@@ -785,7 +799,27 @@ export class AgentRegistry {
       prompt: message,
     });
 
-    entry.sessionManager.steer(message);
+    const parentUserMessage = this.deps.getParentUserMessage?.();
+    const isNewParentMessage =
+      parentUserMessage !== undefined &&
+      (entry.lastForwardedParentMessageTimestamp === undefined ||
+        parentUserMessage.timestamp > entry.lastForwardedParentMessageTimestamp);
+    const parentBlocks = isNewParentMessage ? forwardableUserBlocks(parentUserMessage) : [];
+    if (parentUserMessage && parentBlocks.length > 0) {
+      entry.lastForwardedParentMessageTimestamp = parentUserMessage.timestamp;
+      entry.sessionManager.steer({
+        role: "user",
+        content: [
+          { type: "text", text: FORWARDED_PARENT_STEERING_CONTEXT_LABEL },
+          ...parentBlocks,
+          { type: "text", text: STEERING_MESSAGE_LABEL },
+          { type: "text", text: message },
+        ],
+        timestamp: Date.now(),
+      });
+    } else {
+      entry.sessionManager.steer(message);
+    }
     if (options?.interrupt) entry.sessionManager.interruptTools();
 
     this.emit({

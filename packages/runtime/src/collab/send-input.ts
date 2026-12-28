@@ -22,6 +22,7 @@ export function createSendInputTool(registry: AgentRegistry): Tool<typeof SendIn
     description:
       "Send a steering message to a running sub-agent. By default the agent reads it after its current tool calls finish; " +
       "set interrupt to abort those calls and deliver it immediately. " +
+      "When the user's latest message is new to the child, the runtime automatically forwards that message and its images with the steering message. " +
       "A finished agent cannot receive input: continue it with spawn_agent and resume_id instead.",
     parameters: SendInputParams,
     execute: async (args, _ctx: ToolContext): Promise<ToolResult> => {

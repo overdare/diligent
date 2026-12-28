@@ -19,7 +19,24 @@ async function setup(codeMode: "on" | "only" = "on", permissionEngine?: Permissi
     runtimeConfigOverrides: permissionEngine ? { permissionEngine } : undefined,
     streamFunction: (...args) => {
       const message = args[1].messages.findLast((message) => message.role === "user");
-      const stream = typeof message?.content === "string" ? streams.get(message.content) : undefined;
+      const content = message?.content;
+      let lastTextBlock: { type: "text"; text: string } | undefined;
+      if (Array.isArray(content)) {
+        for (let index = content.length - 1; index >= 0; index--) {
+          const block = content[index];
+          if (block?.type === "text") {
+            lastTextBlock = block;
+            break;
+          }
+        }
+      }
+      let text: string | undefined;
+      if (typeof content === "string") {
+        text = content;
+      } else if (lastTextBlock?.type === "text") {
+        text = lastTextBlock.text.replace(/^Parent spawn brief[^:]*:\n\n/, "");
+      }
+      const stream = text ? streams.get(text) : undefined;
       return (stream ?? createSimpleStream("done"))(...args);
     },
   });

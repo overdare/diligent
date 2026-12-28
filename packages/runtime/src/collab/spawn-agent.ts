@@ -10,7 +10,7 @@ const SpawnAgentParams = z.object({
   message: z
     .string()
     .describe(
-      "The full worker brief for the sub-agent. Include the objective, relevant context, exact scope, and expected deliverable or result shape.",
+      "The full worker brief for the sub-agent. Include the objective, relevant context, exact scope, and expected deliverable or result shape. The runtime automatically forwards the user's latest message and images ahead of the brief; the brief still defines the task scope.",
     ),
   description: z.string().optional().describe("Brief description for status display"),
   agent_type: z.string().optional().describe(formatAgentTypeParameterDescription()),

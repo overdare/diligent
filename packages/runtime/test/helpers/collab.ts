@@ -153,7 +153,7 @@ export interface DeferredChildControl {
   /** Delivers a child event to the registry's subscription. */
   emit(event: AgentEvent): void;
   /** Steering messages received, with whether each was followed by a tool interrupt. */
-  steering: Array<{ message: string; interrupted: boolean }>;
+  steering: Array<{ message: string | Message; interrupted: boolean }>;
 }
 
 /** Create child managers whose completion order is controlled explicitly by a test. */
@@ -207,7 +207,7 @@ export function makeDeferredSessionManagerFactory(): {
         });
       },
       waitForWrites: async () => {},
-      steer: (message: string) => {
+      steer: (message: string | Message) => {
         steering.push({ message, interrupted: false });
       },
       interruptTools: () => {

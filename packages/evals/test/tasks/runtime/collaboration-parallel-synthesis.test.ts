@@ -357,9 +357,21 @@ function delayedMessage(
 
 function regionIndex(context: StreamContext): number | undefined {
   if (!context.systemPrompt.some((section) => section.label === "agent_role")) return undefined;
-  const messages = JSON.stringify(context.messages);
-  if (messages.includes("regions/north/coordination.fact")) return 0;
-  if (messages.includes("regions/south/coordination.fact")) return 1;
+  // The child opening message carries the forwarded parent user message before the brief.
+  // Match only the final text block so the forwarded context cannot select the wrong region.
+  const user = context.messages.findLast((message) => message.role === "user");
+  const content = user?.content;
+  const textBlocks: string[] = [];
+  if (typeof content === "string") {
+    textBlocks.push(content);
+  } else {
+    for (const block of content ?? []) {
+      if (block.type === "text") textBlocks.push(block.text);
+    }
+  }
+  const brief = textBlocks.at(-1) ?? "";
+  if (brief.includes("regions/north/coordination.fact")) return 0;
+  if (brief.includes("regions/south/coordination.fact")) return 1;
   return undefined;
 }
 

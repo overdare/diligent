@@ -164,6 +164,7 @@ export function formatSpawnAgentToolDescription(
     "- Do not duplicate child work. If a child is researching a subsystem or directory, do not search the same area yourself unless you are intentionally taking ownership back. If a child owns a scoped implementation area, do not edit the same area in parallel.\n" +
     "- Do not ask a child agent to spawn or coordinate additional sub-agents unless nested delegation was explicitly enabled for that spawn.\n" +
     "\nPrompt contract:\n" +
+    "- The runtime automatically forwards the user's latest message and attached images ahead of your brief; the brief still defines the task scope and what to do with that context.\n" +
     "- Write the prompt as a worker brief, not a slogan. Include the objective, relevant context, what you already learned, the exact scope, and the expected deliverable.\n" +
     "- Do not delegate understanding itself. Figure out the problem enough that you can name the exact question, files, subsystem, or task slice the child owns.\n" +
     "- State boundaries explicitly: what the child should cover, what it should ignore, and any other agent or parent-owned work it must avoid.\n" +

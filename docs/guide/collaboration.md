@@ -41,6 +41,8 @@ Current parameters are:
 Important current behavior:
 
 - Spawn is non-blocking.
+- The child's opening user message includes the parent session's latest user message content verbatim (its text and `local_image` blocks with the original `path`, `mediaType`, and `fileName`) after a label explaining that the forwarded content is reference context only, followed by the spawn brief as a separate text block labeled as defining the task. This applies to both new sessions and `resume_id`. If there is no parent user message or it has no content blocks, only the brief is sent.
+- Forwarded `local_image` blocks use the same cwd-relative local image loader as the parent session.
 - The runtime emits `collab_spawn_begin`, then an early `collab_spawn_end` with status `running` once the child has been registered.
 - The child may later finish successfully or fail independently of the initial spawn result.
 - Nested delegation is disabled by default unless explicitly enabled for the spawned child.
@@ -85,6 +87,8 @@ Current parameters are:
 Without `interrupt`, the steering is queued through the child session manager and the child reads it at the next turn boundary, after its current tool calls finish.
 
 With `interrupt: true`, the runtime also calls `SessionManager.interruptTools()`, which reaches `Agent.interruptTools()` in core. That aborts only the running tool batch (each aborted call returns its aborted result, so every tool call still has a result); the agent loop keeps running and injects the steering at the start of the next turn. If the child model is still streaming, the tool batch it requests is skipped instead of run. The child's run is not cancelled: its conversation and code mode `store` stay intact, while an interrupted `exec` cell is terminated like any aborted call. Use `close_agent` to stop a child entirely.
+
+When the parent session's latest user message is new to the child (newer than the message delivered at spawn or a previous `send_input`), the steering message delivered to the child also carries that user message's text and `local_image` blocks verbatim after a label explaining that they are reference context only, followed by a label block and the steering message as its own text block. The same parent message is not resent on later `send_input` calls, and the steering `message` itself remains intact.
 
 `send_input` to a finished child (completed, errored, or shutdown) returns an error result with `resume_with: { tool: "spawn_agent", resume_id, message }`; resuming through `spawn_agent` with `resume_id` is the supported way to continue a finished child.
 
